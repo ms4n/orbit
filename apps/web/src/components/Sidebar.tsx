@@ -1,0 +1,360 @@
+import { useState } from "react";
+import {
+  Calendar,
+  Clock,
+  Filter,
+  HelpCircle,
+  Inbox,
+  Layers,
+  LogOut,
+  Monitor,
+  Moon,
+  MoreHorizontal,
+  Palette,
+  Plus,
+  Search,
+  Settings,
+  Sun,
+  SunMedium,
+  Trash2,
+  type IconComponent,
+} from "./ui/Icon";
+import type { Project, SavedView } from "@orbit/shared";
+import type { ThemePreference } from "../hooks/useTheme";
+import { Button, Input, Kbd, ProjectDot } from "./ui";
+import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
+import { ProjectMenu } from "./ProjectMenu";
+
+export type ActiveRoute =
+  | { kind: "inbox" }
+  | { kind: "today" }
+  | { kind: "upcoming" }
+  | { kind: "waiting" }
+  | { kind: "all" }
+  | { kind: "trash" }
+  | { kind: "project"; projectId: string }
+  | { kind: "saved-view"; viewId: string }
+  | { kind: "design-system" };
+
+interface SidebarProps {
+  route: ActiveRoute;
+  projects: Project[];
+  savedViews: SavedView[];
+  /** Open top-level task count per project id. */
+  projectCounts?: Map<string, number>;
+  counts: { inbox: number; today: number; upcoming: number; waiting: number; all: number };
+  themePref: ThemePreference;
+  onCycleTheme: () => void;
+  onSelectRoute: (route: ActiveRoute) => void;
+  onQuickCapture: () => void;
+  onOpenCommandPalette: () => void;
+  onOpenViewBuilder: () => void;
+  onOpenSettings: () => void;
+  onOpenHelp: () => void;
+  onCreateProject: (name: string) => void;
+  onUpdateProject: (id: string, data: { name?: string; color?: string }) => void;
+  onDeleteProject: (id: string) => void;
+  onLogout: () => void;
+}
+
+export function Sidebar({
+  route,
+  projects,
+  savedViews,
+  projectCounts,
+  counts,
+  themePref,
+  onCycleTheme,
+  onSelectRoute,
+  onQuickCapture,
+  onOpenCommandPalette,
+  onOpenViewBuilder,
+  onOpenSettings,
+  onOpenHelp,
+  onCreateProject,
+  onUpdateProject,
+  onDeleteProject,
+  onLogout,
+}: SidebarProps) {
+  const [addingProject, setAddingProject] = useState(false);
+  const [projectName, setProjectName] = useState("");
+
+  const navItems: Array<{
+    key: "inbox" | "today" | "upcoming" | "waiting" | "all";
+    label: string;
+    icon: IconComponent;
+    tint: PaletteKey;
+    count: number;
+  }> = [
+    { key: "inbox", label: "Inbox", icon: Inbox, tint: "blue", count: counts.inbox },
+    { key: "today", label: "Today", icon: SunMedium, tint: "orange", count: counts.today },
+    { key: "upcoming", label: "Upcoming", icon: Calendar, tint: "red", count: counts.upcoming },
+    { key: "waiting", label: "Waiting", icon: Clock, tint: "purple", count: counts.waiting },
+    { key: "all", label: "All", icon: Layers, tint: "indigo", count: counts.all },
+  ];
+
+  return (
+    <aside className="hidden md:flex w-[240px] surface-z1 rounded-[12px] shrink-0 flex-col justify-between py-3 px-2.5 select-none">
+      <div className="space-y-4 overflow-y-auto">
+        {/* Right padding leaves room for the sidebar toggle, which rests there (SidebarToggle) */}
+        <div className="flex items-center justify-between pl-2 pr-[36px] min-h-8">
+          <div className="flex items-center gap-2">
+            <img
+              src="/icons/orbit-logo-64.png"
+              alt=""
+              width={20}
+              height={20}
+              className="w-5 h-5 shrink-0 select-none"
+              draggable={false}
+            />
+            <span className="text-[14px] font-semibold tracking-[-0.02em]">Orbit</span>
+          </div>
+          <div className="flex items-center">
+            <button
+              type="button"
+              onClick={onQuickCapture}
+              title="Quick Capture (N)"
+              aria-label="Quick Capture"
+              aria-keyshortcuts="N"
+              className="h-7 pl-1.5 pr-2 inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-[0_1px_1px_rgba(0,0,0,0.04)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors duration-150 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span className="text-[11px] font-medium leading-none text-[var(--text-tertiary)]">N</span>
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[12.5px] text-[var(--text-tertiary)] hover:border-[var(--border-strong)] cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <Search className="w-3.5 h-3.5" strokeWidth={1.5} /> Search…
+          </span>
+          <Kbd>⌘K</Kbd>
+        </button>
+
+        <nav className="space-y-0.5">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = route.kind === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => onSelectRoute({ kind: item.key })}
+                style={{
+                  backgroundColor: active ? "var(--bg-active)" : undefined,
+                  color: active ? "var(--accent-primary)" : "var(--text-primary)",
+                }}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] orbit-nav-item hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon
+                    className="w-4 h-4"
+                    strokeWidth={1.5}
+                    style={{ color: paletteVar(item.tint) }}
+                  />
+                  {item.label}
+                </span>
+                {item.count > 0 && (
+                  <span className="orbit-meta text-[var(--text-tertiary)]">{item.count}</span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div>
+          <div className="flex items-center justify-between px-2.5 mb-1">
+            <span className="orbit-section-header text-[var(--text-tertiary)]">Smart Views</span>
+            <Button variant="ghost" size="icon" onClick={onOpenViewBuilder} aria-label="New smart view">
+              <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+            </Button>
+          </div>
+          <div className="space-y-0.5">
+            {savedViews
+              .filter((v) => v.pinned)
+              .map((v) => {
+                const active = route.kind === "saved-view" && route.viewId === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => onSelectRoute({ kind: "saved-view", viewId: v.id })}
+                    style={{ backgroundColor: active ? "var(--bg-active)" : undefined }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] orbit-nav-item text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <Filter className="w-3.5 h-3.5 shrink-0" style={{ color: cssColor(v.color) }} strokeWidth={1.5} />
+                    <span className="truncate">{v.name}</span>
+                  </button>
+                );
+              })}
+          </div>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between px-2.5 mb-1">
+            <span className="orbit-section-header text-[var(--text-tertiary)]">Projects</span>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setAddingProject((v) => !v)}
+              aria-label="New project"
+            >
+              <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+            </Button>
+          </div>
+
+          {addingProject && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (projectName.trim()) {
+                  onCreateProject(projectName.trim());
+                  setProjectName("");
+                  setAddingProject(false);
+                }
+              }}
+              className="px-2 mb-1.5"
+            >
+              <Input
+                autoFocus
+                type="text"
+                value={projectName}
+                onChange={(e) => setProjectName(e.target.value)}
+                onBlur={() => setAddingProject(false)}
+                placeholder="Project name..."
+              />
+            </form>
+          )}
+
+          <div className="space-y-0.5">
+            {projects.map((p) => (
+              <ProjectRow
+                key={p.id}
+                project={p}
+                active={route.kind === "project" && route.projectId === p.id}
+                count={projectCounts?.get(p.id) ?? 0}
+                onSelect={() => onSelectRoute({ kind: "project", projectId: p.id })}
+                onUpdate={(data) => onUpdateProject(p.id, data)}
+                onDelete={() => onDeleteProject(p.id)}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-0.5 pt-2 border-t border-[var(--border-hairline)]">
+        <button
+          type="button"
+          onClick={() => onSelectRoute({ kind: "trash" })}
+          style={{ backgroundColor: route.kind === "trash" ? "var(--bg-active)" : undefined }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+        >
+          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} /> Trash
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectRoute({ kind: "design-system" })}
+          style={{ backgroundColor: route.kind === "design-system" ? "var(--bg-active)" : undefined }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+        >
+          <Palette className="w-3.5 h-3.5" strokeWidth={1.5} /> Design System
+        </button>
+
+        <div className="flex items-center justify-between px-1 pt-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onCycleTheme}
+            title={`Theme: ${themePref} (click to cycle)`}
+            aria-label="Cycle theme"
+          >
+            {themePref === "dark" ? (
+              <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
+            ) : themePref === "light" ? (
+              <Sun className="w-3.5 h-3.5" strokeWidth={1.5} />
+            ) : (
+              <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} />
+            )}
+          </Button>
+          <Button variant="ghost" size="icon" onClick={onOpenHelp} title="Shortcuts (?)" aria-label="Shortcuts">
+            <HelpCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </Button>
+          <Button variant="ghost" size="icon" onClick={onOpenSettings} title="Settings" aria-label="Settings">
+            <Settings className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </Button>
+          <Button variant="ghost" size="icon" onClick={onLogout} title="Sign out" aria-label="Sign out">
+            <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </Button>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function ProjectRow({
+  project,
+  active,
+  count,
+  onSelect,
+  onUpdate,
+  onDelete,
+}: {
+  project: Project;
+  active: boolean;
+  count: number;
+  onSelect: () => void;
+  onUpdate: (data: { name?: string; color?: string }) => void;
+  onDelete: () => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  return (
+    <div
+      className="group relative"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenuOpen(true);
+      }}
+    >
+      <button
+        type="button"
+        onClick={onSelect}
+        style={{ backgroundColor: active || menuOpen ? "var(--bg-active)" : undefined }}
+        className="w-full flex items-center gap-2.5 pl-2.5 pr-8 py-1.5 rounded-[8px] orbit-nav-item text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+      >
+        <ProjectDot color={project.color} className="w-2.5 h-2.5" />
+        <span className="truncate flex-1 text-left">{project.name}</span>
+      </button>
+      <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center">
+        {count > 0 && (
+          <span
+            className="orbit-meta text-[var(--text-tertiary)] pr-1 pointer-events-none group-hover:hidden data-[open]:hidden"
+            data-open={menuOpen || undefined}
+          >
+            {count}
+          </span>
+        )}
+        <ProjectMenu
+          project={project}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          onUpdate={onUpdate}
+          onDelete={onDelete}
+        >
+          <button
+            type="button"
+            aria-label={`${project.name} options`}
+            data-open={menuOpen || undefined}
+            className="hidden group-hover:inline-flex data-[open]:inline-flex focus-visible:inline-flex items-center justify-center w-5 h-5 rounded-[5px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </button>
+        </ProjectMenu>
+      </div>
+    </div>
+  );
+}
