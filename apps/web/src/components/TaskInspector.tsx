@@ -24,26 +24,6 @@ import { NotesEditor } from "./editor/NotesEditor";
 import { PANEL_TRANSITION } from "../lib/motion";
 import { Badge, Button, FieldLabel, FloatingPanel, Input, ProgressiveBlurBackdrop, ProjectDot, Select } from "./ui";
 
-const DETAILS_OPEN_KEY = "orbit_details_open";
-
-function useDetailsOpen() {
-  const [open, setOpen] = useState(() => {
-    try {
-      return localStorage.getItem(DETAILS_OPEN_KEY) === "true";
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem(DETAILS_OPEN_KEY, String(open));
-    } catch {
-      /* storage unavailable */
-    }
-  }, [open]);
-  return [open, setOpen] as const;
-}
-
 interface TaskInspectorProps {
   /** "panel" is the desktop side panel; "sheet" fills a phone BottomSheet, which supplies the surface. */
   variant?: "panel" | "sheet";
@@ -87,12 +67,14 @@ export function TaskInspector({
   onDelete,
 }: TaskInspectorProps) {
   const [title, setTitle] = useState("");
-  const [detailsOpen, setDetailsOpen] = useDetailsOpen();
+  // Details always starts folded; the summary line shows what is inside.
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [externalUrl, setExternalUrl] = useState("");
   const [newSubtask, setNewSubtask] = useState("");
   const [remindInput, setRemindInput] = useState("");
 
   useEffect(() => {
+    setDetailsOpen(false);
     if (task) {
       setTitle(task.title);
       setExternalUrl(task.externalUrl ?? "");
