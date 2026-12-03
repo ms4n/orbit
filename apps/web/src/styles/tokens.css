@@ -1,0 +1,460 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   ORBIT DESIGN SYSTEM — "Airy, Pre-Liquid Glass macOS" (Sonoma / Sequoia)
+   Flat-first task surfaces, translucent atmospheric chrome, subtle inner
+   top specular highlights, and 3-stop 120fps progressive edge blurs.
+   ========================================================================== */
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", "Helvetica Neue", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro", "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+
+  --ease-orbit: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-focus: 0ms;        /* J/K selection must be instant */
+  --duration-check: 180ms;      /* Checkbox fill + checkmark draw */
+  --duration-modal-in: 160ms;   /* Spotlight & Inspector entrance */
+  --duration-modal-out: 120ms;  /* Spotlight & Inspector exit */
+
+  --radius-checkbox: 5px;
+  --radius-control: 7px;
+  --radius-row: 9px;
+  --radius-sheet: 12px;
+  --radius-modal: 16px;
+}
+
+/* Light Theme — Apple neutral (white / light gray, no tint) */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #F5F5F7;
+  --bg-sidebar: rgba(245, 245, 247, 0.80);
+  --bg-surface: #FFFFFF;
+  --bg-elevated: rgba(255, 255, 255, 0.82);
+  --bg-hover: rgba(0, 0, 0, 0.03);
+  --bg-active: rgba(0, 0, 0, 0.045);
+  --bg-scrim: rgba(0, 0, 0, 0.14);
+
+  --border-hairline: rgba(0, 0, 0, 0.055);
+  --border-strong: rgba(0, 0, 0, 0.09);
+  --border-highlight: rgba(255, 255, 255, 0.85);
+
+  --text-primary: #1D1D1F;
+  --text-secondary: #86868B;
+  --text-tertiary: #AEAEB2;
+
+  --accent-primary: #1D1D1F;
+  --accent-soft: rgba(0, 0, 0, 0.045);
+  /* macOS keyboard focus ring (system blue). */
+  --focus-ring: #007AFF;
+  --focus-ring-soft: rgba(0, 122, 255, 0.28);
+  --accent-contrast: #FFFFFF;
+
+  --p1-urgent: #FF3B30;
+  --p2-high: #FF9500;
+  --p3-normal: #C7C7CC;
+  --p4-low: #D8D8DC;
+  --status-waiting: #AF52DE;
+  --status-success: #34C759;
+
+  /* Identification palette (Apple system colors) — dots, icons, small accents only */
+  --palette-indigo: #5856D6;
+  --palette-pink: #FF2D55;
+  --palette-blue: #007AFF;
+  --palette-red: #FF3B30;
+  --palette-orange: #FF9500;
+  --palette-green: #34C759;
+  --palette-teal: #30B0C7;
+  --palette-purple: #AF52DE;
+  --palette-yellow: #FFCC00;
+  --palette-gray: #8E8E93;
+
+  --shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px var(--border-hairline);
+  --shadow-popover:
+    inset 0 1px 0 var(--border-highlight),
+    0 4px 12px rgba(0, 0, 0, 0.06),
+    0 18px 38px rgba(0, 0, 0, 0.09);
+  --shadow-palette:
+    inset 0 1px 0 var(--border-highlight),
+    0 14px 48px rgba(0, 0, 0, 0.16),
+    0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+/* Dark Theme — Apple neutral (black / graphite, no tint) */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #161616;
+  --bg-sidebar: rgba(22, 22, 22, 0.72);
+  --bg-surface: #1E1E1E;
+  --bg-elevated: rgba(42, 42, 42, 0.82);
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-active: rgba(255, 255, 255, 0.075);
+  --bg-scrim: rgba(0, 0, 0, 0.40);
+
+  --border-hairline: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.11);
+  --border-highlight: rgba(255, 255, 255, 0.08);
+
+  --text-primary: #EDEDED;
+  --text-secondary: #8E8E93;
+  --text-tertiary: #5E5E62;
+
+  --accent-primary: #EDEDED;
+  --accent-soft: rgba(255, 255, 255, 0.08);
+  --focus-ring: #0A84FF;
+  --focus-ring-soft: rgba(10, 132, 255, 0.4);
+  --accent-contrast: #000000;
+
+  --p1-urgent: #FF453A;
+  --p2-high: #FF9F0A;
+  --p3-normal: #5E5E62;
+  --p4-low: #3E3E42;
+  --status-waiting: #BF5AF2;
+  --status-success: #30D158;
+
+  --palette-indigo: #5E5CE6;
+  --palette-pink: #FF375F;
+  --palette-blue: #0A84FF;
+  --palette-red: #FF453A;
+  --palette-orange: #FF9F0A;
+  --palette-green: #30D158;
+  --palette-teal: #40C8E0;
+  --palette-purple: #BF5AF2;
+  --palette-yellow: #FFD60A;
+  --palette-gray: #98989D;
+
+  --shadow-sheet: 0 1px 3px rgba(0, 0, 0, 0.30), 0 0 0 1px var(--border-hairline);
+  --shadow-popover:
+    inset 0 1px 0 var(--border-highlight),
+    0 8px 26px rgba(0, 0, 0, 0.40),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-palette:
+    inset 0 1px 0 var(--border-highlight),
+    0 24px 68px rgba(0, 0, 0, 0.60),
+    0 0 0 1px rgba(255, 255, 255, 0.10);
+}
+
+@layer base {
+/* Keyboard focus looks like macOS everywhere: a system-blue ring. */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Native selects: our own chevron, inset from the edge like a macOS pop-up button. */
+select:not([multiple]) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2386868B' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 4.75 6 2.5l2.5 2.25M3.5 7.25 6 9.5l2.5-2.25'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px 12px;
+  text-overflow: ellipsis;
+}
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font-family: var(--font-sans);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Optical Typography Hierarchy */
+.orbit-view-title {
+  font-family: var(--font-display);
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+}
+
+.orbit-section-header {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+}
+
+.orbit-task-title {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 450;
+  letter-spacing: -0.01em;
+}
+
+.orbit-meta {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
+
+.orbit-nav-item {
+  font-size: 13.5px;
+  line-height: 18px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 5-Level Spatial Elevation Model */
+.surface-z0 {
+  background: var(--bg-canvas);
+}
+
+.surface-z1 {
+  background: var(--bg-sidebar);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+.surface-z2 {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sheet);
+  border-radius: var(--radius-sheet);
+}
+
+.surface-z3 {
+  background: var(--bg-elevated);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  box-shadow: var(--shadow-popover);
+  border: 1px solid var(--border-hairline);
+}
+
+.surface-z4 {
+  background: var(--bg-elevated);
+  backdrop-filter: blur(28px) saturate(200%);
+  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  box-shadow: var(--shadow-palette);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-modal);
+}
+
+.spotlight-scrim {
+  background: var(--bg-scrim);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+/* 3-Stop 120fps Progressive Blur Ramp Layers */
+.pblur-container {
+  position: relative;
+}
+
+.pblur-ramp-top,
+.pblur-ramp-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  z-index: 15;
+}
+
+/* Stays inside the header: content is only blurred once it scrolls beneath it,
+   never while it sits below the header at rest. */
+.pblur-ramp-top {
+  top: 0;
+  bottom: 0;
+}
+
+.pblur-ramp-bottom {
+  bottom: 0;
+  top: -28px;
+}
+
+.pblur-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Top progressive ramp: 4px -> 10px -> 20px + soft surface scrim */
+.pblur-ramp-top .pblur-l1 {
+  backdrop-filter: blur(4px) saturate(135%);
+  -webkit-backdrop-filter: blur(4px) saturate(135%);
+  mask-image: linear-gradient(to bottom, black 0%, black 60%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 60%, transparent 100%);
+}
+
+.pblur-ramp-top .pblur-l2 {
+  backdrop-filter: blur(10px) saturate(155%);
+  -webkit-backdrop-filter: blur(10px) saturate(155%);
+  mask-image: linear-gradient(to bottom, black 0%, black 42%, transparent 82%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 42%, transparent 82%);
+}
+
+.pblur-ramp-top .pblur-l3 {
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--bg-surface) 82%, transparent) 0%,
+    color-mix(in srgb, var(--bg-surface) 58%, transparent) 46%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to bottom, black 0%, black 30%, transparent 72%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 30%, transparent 72%);
+}
+
+/* Bottom progressive ramp: 4px -> 10px -> 20px + soft upward scrim */
+.pblur-ramp-bottom .pblur-l1 {
+  backdrop-filter: blur(4px) saturate(135%);
+  -webkit-backdrop-filter: blur(4px) saturate(135%);
+  mask-image: linear-gradient(to top, black 0%, black 60%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to top, black 0%, black 60%, transparent 100%);
+}
+
+.pblur-ramp-bottom .pblur-l2 {
+  backdrop-filter: blur(10px) saturate(155%);
+  -webkit-backdrop-filter: blur(10px) saturate(155%);
+  mask-image: linear-gradient(to top, black 0%, black 42%, transparent 82%);
+  -webkit-mask-image: linear-gradient(to top, black 0%, black 42%, transparent 82%);
+}
+
+.pblur-ramp-bottom .pblur-l3 {
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--bg-surface) 88%, transparent) 0%,
+    color-mix(in srgb, var(--bg-surface) 64%, transparent) 48%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to top, black 0%, black 34%, transparent 76%);
+  -webkit-mask-image: linear-gradient(to top, black 0%, black 34%, transparent 76%);
+}
+
+/* Sticky wrapper utilities */
+.progressive-blur-top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.progressive-blur-bottom {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Reduced Transparency Accessibility Fallback */
+@media (prefers-reduced-transparency: reduce) {
+  .surface-z1,
+  .surface-z3,
+  .surface-z4,
+  .spotlight-scrim,
+  .pblur-layer {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    mask-image: none !important;
+    -webkit-mask-image: none !important;
+  }
+  .surface-z3,
+  .surface-z4,
+  .pblur-l3 {
+    background: var(--bg-surface) !important;
+  }
+}
+
+/* Keyboard Shortcut Keycap */
+.kbd-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 18px;
+  height: 18px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 500;
+  letter-spacing: 0;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--bg-surface) 85%, transparent);
+  box-shadow: 0 1px 0 var(--border-hairline);
+}
+
+/* Modifier symbols (⌘ ⌥ ⇧ …) render optically smaller than letters; nudge them up to cap height */
+.kbd-glyph {
+  font-size: 1.1em;
+  line-height: 1;
+}
+
+/* Motion Keyframes */
+@keyframes orbitSpotlightIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes orbitCheckDraw {
+  from {
+    stroke-dashoffset: 20;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-spotlight-in {
+  animation: orbitSpotlightIn var(--duration-modal-in) var(--ease-orbit) forwards;
+}
+
+.animate-check-draw {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 0;
+  animation: orbitCheckDraw var(--duration-check) var(--ease-orbit) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spotlight-in,
+  .animate-check-draw {
+    animation: none;
+  }
+}
+
+/* Quiet macOS Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+}
