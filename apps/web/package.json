@@ -34,7 +34,8 @@
     "motion": "^14.14.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "vaul": "1.1.2"
+    "vaul": "1.1.2",
+    "workbox-window": "7.4.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
