@@ -9,6 +9,11 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
+      workbox: {
+        // Server routes must reach the worker: the offline fallback would
+        // answer them with the app shell (sign-in would just reload the page).
+        navigateFallbackDenylist: [/^\/auth\//, /^\/api\//, /^\/mcp/, /^\/\.well-known\//],
+      },
       includeAssets: ["orbit-icon.png", "apple-touch-icon.png", "icons/*.png"],
       manifest: {
         name: "Orbit — Personal Task OS",
