@@ -17,7 +17,14 @@ import type {
   UpdateProjectInput,
   UpdateTaskInput,
 } from "@orbit/shared";
+import type { AccountProfile } from "@orbit/shared";
 import { enqueueOfflineMutation } from "./offline-queue";
+import { accountHeaders, checkAccountResponse, getActiveAccount } from "./account";
+
+export interface SessionInfo {
+  user: AccountProfile;
+  accounts: AccountProfile[];
+}
 
 export class UnauthorizedError extends Error {
   constructor() {
@@ -37,7 +44,7 @@ export class ConflictError extends Error {
 
 async function request<T>(
   path: string,
-  init?: RequestInit & { queueOffline?: boolean }
+  init?: RequestInit & { queueOffline?: boolean; anyAccount?: boolean }
 ): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase() as "GET" | "POST" | "PATCH" | "DELETE";
   const idempotencyKey =
@@ -50,21 +57,26 @@ async function request<T>(
       method,
       body: typeof init.body === "string" ? init.body : undefined,
       createdAt: new Date().toISOString(),
+      account: getActiveAccount() ?? undefined,
     });
     return { queued: true } as unknown as T;
   }
 
+  const { queueOffline: _q, anyAccount, headers, ...rest } = init ?? {};
   const res = await fetch(path, {
     credentials: "include",
+    ...rest,
     headers: {
       "Content-Type": "application/json",
       ...(idempotencyKey ? { "X-Idempotency-Key": idempotencyKey } : {}),
-      ...(init?.headers ?? {}),
+      // Requests act as the account on screen; the server refuses them if the session moved on.
+      ...(anyAccount ? {} : accountHeaders()),
+      ...((headers as Record<string, string> | undefined) ?? {}),
     },
-    ...init,
   });
 
   if (res.status === 401) throw new UnauthorizedError();
+  checkAccountResponse(res);
   if (res.status === 409) {
     const body = await res.json().catch(() => ({ error: "Conflict" }));
     throw new ConflictError("", {}, (body as { error?: string }).error);
@@ -214,5 +226,21 @@ export const api = {
       body: JSON.stringify(sub),
     }),
 
-  logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+  /** The active account and every account signed in on this browser. */
+  me: () => request<SessionInfo>("/auth/me", { anyAccount: true }),
+
+  switchAccount: (email: string) =>
+    request<{ ok: boolean } & SessionInfo>("/auth/switch", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+      anyAccount: true,
+    }),
+
+  /** Signs out of the active account (or all). Returns the account now active, if any. */
+  logout: (all = false) =>
+    request<{ ok: boolean; user: AccountProfile | null; accounts: AccountProfile[] }>("/auth/logout", {
+      method: "POST",
+      body: JSON.stringify({ all }),
+      anyAccount: true,
+    }),
 };

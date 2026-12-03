@@ -1,3 +1,5 @@
+import { accountHeaders, checkAccountResponse } from "../../lib/account";
+
 export interface UploadedAttachment {
   url: string;
   name: string;
@@ -15,8 +17,10 @@ export async function uploadAttachment(file: File): Promise<UploadedAttachment> 
   const res = await fetch("/api/v1/attachments", {
     method: "POST",
     credentials: "include",
+    headers: accountHeaders(),
     body: form,
   });
+  checkAccountResponse(res);
   const body = (await res.json().catch(() => null)) as (UploadedAttachment & { error?: string }) | null;
   if (!res.ok || !body?.url) throw new Error(body?.error ?? "Upload failed.");
   return body;

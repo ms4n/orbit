@@ -1,4 +1,5 @@
 import { getLocalToday } from "@orbit/shared";
+import { accountHeaders, checkAccountResponse } from "../../lib/account";
 
 export interface AssistantAction {
   type: "created" | "updated" | "completed" | "deleted" | "project_created";
@@ -19,6 +20,7 @@ const context = () => ({
 });
 
 async function parse(res: Response): Promise<AssistantResult> {
+  checkAccountResponse(res);
   const body = (await res.json().catch(() => ({}))) as Partial<AssistantResult> & { error?: string };
   if (!res.ok) throw new Error(body.error ?? `Request failed (${res.status})`);
   return { transcript: body.transcript ?? "", reply: body.reply ?? "", actions: body.actions ?? [] };
@@ -29,11 +31,21 @@ async function parse(res: Response): Promise<AssistantResult> {
  * the server; the browser never sees it. `key` (e.g. `live:<clip id>`) makes a
  * retry of the same recording return the first result instead of acting twice.
  */
-export async function sendCommand(text: string, signal?: AbortSignal, key?: string): Promise<AssistantResult> {
+export async function sendCommand(
+  text: string,
+  signal?: AbortSignal,
+  key?: string,
+  /** Account to run it as (a saved clip's own); defaults to the one on screen. */
+  account?: string
+): Promise<AssistantResult> {
   const res = await fetch("/api/v1/assistant/command", {
     method: "POST",
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...(key ? { "X-Idempotency-Key": key } : {}) },
+    headers: {
+      "Content-Type": "application/json",
+      ...(key ? { "X-Idempotency-Key": key } : {}),
+      ...accountHeaders(account),
+    },
     body: JSON.stringify({ text, ...context() }),
     signal,
   });
@@ -45,7 +57,12 @@ export async function sendCommand(text: string, signal?: AbortSignal, key?: stri
  * `key` stays the same across retries of one recording, so if an earlier try
  * reached the server the retry gets that result instead of acting twice.
  */
-export async function sendVoice(audio: Blob, signal?: AbortSignal, key?: string): Promise<AssistantResult> {
+export async function sendVoice(
+  audio: Blob,
+  signal?: AbortSignal,
+  key?: string,
+  account?: string
+): Promise<AssistantResult> {
   const form = new FormData();
   form.append("audio", audio, "command");
   const ctx = context();
@@ -54,7 +71,7 @@ export async function sendVoice(audio: Blob, signal?: AbortSignal, key?: string)
   const res = await fetch("/api/v1/assistant/voice", {
     method: "POST",
     credentials: "include",
-    headers: key ? { "X-Idempotency-Key": `voice:${key}` } : undefined,
+    headers: { ...(key ? { "X-Idempotency-Key": `voice:${key}` } : {}), ...accountHeaders(account) },
     body: form,
     signal,
   });

@@ -264,7 +264,7 @@ export function Sidebar({
 
         <div className="flex items-center gap-1 pt-1">
           {user && (
-            <ProfileMenu user={user} onOpenSettings={onOpenSettings} onOpenHelp={onOpenHelp} onLogout={onLogout} />
+            <ProfileMenu user={user} onOpenSettings={onOpenSettings} onOpenHelp={onOpenHelp} />
           )}
           <Button
             variant="ghost"

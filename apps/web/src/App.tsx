@@ -4,6 +4,7 @@ import { getLocalToday, type Task, type TaskPriority } from "@orbit/shared";
 import { useOrbitData } from "./hooks/useOrbitData";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useTheme } from "./hooks/useTheme";
+import { useAccounts } from "./hooks/useAccounts";
 import { SidebarContext, useSidebarState } from "./hooks/useSidebar";
 import { useInspectorWidth } from "./hooks/useInspectorWidth";
 import { SidebarToggle } from "./components/SidebarToggle";
@@ -61,6 +62,7 @@ export function App() {
   } = useOrbitData();
 
   const { preference: themePref, resolved: resolvedTheme, cycleTheme } = useTheme();
+  const { signOut } = useAccounts();
 
   // The Design System page is never linked anywhere. In dev builds it opens at /#design-system for reference.
   const [route, setRoute] = useState<ActiveRoute>(() =>
@@ -297,10 +299,8 @@ export function App() {
         />
     ) : null;
 
-  const logout = async () => {
-    await api.logout();
-    window.location.reload();
-  };
+  // Signs out of the account on screen; the next signed-in account (if any) takes over.
+  const logout = () => void signOut();
 
   return (
     <SidebarContext.Provider value={sidebar}>

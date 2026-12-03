@@ -36,7 +36,9 @@ function failureReason(err: unknown): string {
  * Each keeps one idempotency key per recording, so a retry can't act twice.
  */
 const sendClip = (clip: SavedClip) => (signal: AbortSignal) =>
-  clip.transcript ? sendCommand(clip.transcript, signal, `live:${clip.id}`) : sendVoice(clip.blob, signal, clip.id);
+  clip.transcript
+    ? sendCommand(clip.transcript, signal, `live:${clip.id}`, clip.account)
+    : sendVoice(clip.blob, signal, clip.id, clip.account);
 
 /** The last words of a live transcript, so the newest text is what shows. */
 function captionTail(text: string, max = 96): string {

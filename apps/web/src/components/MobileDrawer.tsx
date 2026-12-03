@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Calendar,
+  Check,
   Clock,
   Filter,
   Inbox,
@@ -15,6 +16,7 @@ import {
   Sun,
   SunMedium,
   Trash2,
+  UserPlus,
   X,
   type IconComponent,
 } from "./ui/Icon";
@@ -25,6 +27,8 @@ import { Button, ProjectDot, cn } from "./ui";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
 import { PANEL_FADE, SHEET_SPRING } from "../lib/motion";
 import { Avatar, type ProfileUser } from "./ProfileMenu";
+import { CLOSE_MOBILE_MENU_EVENT } from "./AccountMenuButton";
+import { useAccounts } from "../hooks/useAccounts";
 
 interface MobileDrawerProps {
   open: boolean;
@@ -84,8 +88,16 @@ export function MobileDrawer({
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // The avatar button's double tap closes the drawer while it switches accounts.
+    window.addEventListener(CLOSE_MOBILE_MENU_EVENT, onClose);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener(CLOSE_MOBILE_MENU_EVENT, onClose);
+    };
   }, [open, onClose]);
+
+  const { accounts, switchTo, addAccount, signOutAll } = useAccounts();
+  const accountList = accounts.length > 0 ? accounts : user ? [user] : [];
 
   const go = (next: ActiveRoute) => {
     onSelectRoute(next);
@@ -216,12 +228,41 @@ export function MobileDrawer({
 
             <div className="shrink-0 px-2 pt-2 pb-1 border-t border-[var(--border-hairline)] space-y-0.5">
               {user && (
-                <DrawerRow
-                  quiet
-                  onClick={leaveTo(onOpenSettings)}
-                  icon={<Avatar user={user} size={22} />}
-                  label={user.name ?? user.email.split("@")[0]!}
-                />
+                <div role="group" aria-label="Accounts" className="space-y-0.5 pb-1">
+                  {accountList.map((a) => {
+                    const active = a.email.toLowerCase() === user.email.toLowerCase();
+                    return (
+                      <button
+                        key={a.email}
+                        type="button"
+                        aria-current={active ? "true" : undefined}
+                        onClick={() => {
+                          if (active) return;
+                          onClose();
+                          void switchTo(a.email);
+                        }}
+                        className="w-full h-11 flex items-center gap-3 px-3 rounded-[11px] text-left cursor-pointer active:bg-[var(--bg-active)] transition-colors duration-100"
+                      >
+                        <Avatar user={a} size={28} />
+                        <span className="flex-1 min-w-0">
+                          <span className="block truncate text-[15px] font-medium leading-[19px] text-[var(--text-primary)]">
+                            {a.name ?? a.email.split("@")[0]}
+                          </span>
+                          <span className="block truncate text-[12px] leading-[15px] text-[var(--text-tertiary)]">
+                            {a.email}
+                          </span>
+                        </span>
+                        {active && <Check className="w-4 h-4 shrink-0 text-[var(--focus-ring)]" strokeWidth={2} />}
+                      </button>
+                    );
+                  })}
+                  <DrawerRow
+                    quiet
+                    onClick={leaveTo(addAccount)}
+                    icon={<UserPlus className="w-[18px] h-[18px]" strokeWidth={1.6} />}
+                    label="Add account"
+                  />
+                </div>
               )}
               <DrawerRow
                 quiet
@@ -245,10 +286,18 @@ export function MobileDrawer({
               />
               <DrawerRow
                 quiet
-                onClick={onLogout}
+                onClick={leaveTo(onLogout)}
                 icon={<LogOut className="w-[18px] h-[18px]" strokeWidth={1.6} />}
-                label="Sign out"
+                label={accountList.length > 1 && user ? `Sign out of ${user.name ?? user.email.split("@")[0]}` : "Sign out"}
               />
+              {accountList.length > 1 && (
+                <DrawerRow
+                  quiet
+                  onClick={leaveTo(() => void signOutAll())}
+                  icon={<LogOut className="w-[18px] h-[18px]" strokeWidth={1.6} />}
+                  label="Sign out of all accounts"
+                />
+              )}
             </div>
           </motion.aside>
         </div>

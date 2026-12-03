@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import { perAccountKey } from "../lib/account";
 
-const STORAGE_KEY = "orbit_collapsed_sections";
+/** Per account: it lists that account's section ids. */
+const storageKey = () => perAccountKey("orbit_collapsed_sections");
 
 function readStored(): Set<string> {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
+    const raw = JSON.parse(localStorage.getItem(storageKey()) ?? "[]");
     return new Set(Array.isArray(raw) ? raw.filter((v) => typeof v === "string") : []);
   } catch {
     return new Set();
@@ -17,7 +19,7 @@ export function useCollapsedSections() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(collapsed)));
+      localStorage.setItem(storageKey(), JSON.stringify(Array.from(collapsed)));
     } catch {
       /* storage unavailable: keep the in-memory state */
     }

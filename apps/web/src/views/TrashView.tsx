@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { RotateCcw, Trash2 } from "../components/ui/Icon";
-import { MenuGlyph } from "../components/ui/ViewIcons";
+import { AccountMenuButton } from "../components/AccountMenuButton";
 import type { Task } from "@orbit/shared";
 import { api } from "../lib/api";
 import { Button, StickyBlurHeader, TaskSheet } from "../components/ui";
@@ -33,15 +33,7 @@ export function TrashView({
     <TaskSheet>
       <StickyBlurHeader>
         <div className="flex items-center gap-1 md:gap-0">
-          <Button
-            variant="ghost"
-            size="touch"
-            onClick={onOpenMobileMenu}
-            className="md:hidden -ml-2"
-            aria-label="Open menu"
-          >
-            <MenuGlyph className="w-[22px] h-[22px]" strokeWidth={1.8} />
-          </Button>
+          <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
           <div className="flex items-baseline gap-2.5">
             <h1 className="orbit-view-title">Trash</h1>
             <span className="text-[15px] md:text-[16px] font-medium text-[var(--text-tertiary)] tabular-nums">

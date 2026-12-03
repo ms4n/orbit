@@ -5,7 +5,8 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { ChevronDown, ChevronRight, Plus } from "../components/ui/Icon";
 import { INDICATOR_SPRING, PANEL_TRANSITION } from "../lib/motion";
-import { BoardGlyph, CalendarGlyph, ListGlyph, MenuGlyph } from "../components/ui/ViewIcons";
+import { BoardGlyph, CalendarGlyph, ListGlyph } from "../components/ui/ViewIcons";
+import { AccountMenuButton } from "../components/AccountMenuButton";
 import { useCollapsedSections } from "../hooks/useCollapsedSections";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import {
@@ -360,15 +361,7 @@ export function TaskListView({
       >
         <div className="flex items-center justify-between gap-2 md:gap-3">
           <div className="min-w-0 flex items-center gap-1 md:gap-2.5">
-            <Button
-              variant="ghost"
-              size="touch"
-              onClick={onOpenMobileMenu}
-              className="md:hidden -ml-2 shrink-0"
-              aria-label="Open menu"
-            >
-              <MenuGlyph className="w-[22px] h-[22px]" strokeWidth={1.8} />
-            </Button>
+            <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
             <div className="min-w-0 flex items-baseline gap-2 md:gap-2.5">
               {titleColor && (
                 <ProjectDot color={titleColor} className="w-3 h-3 self-center" />

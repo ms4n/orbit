@@ -13,9 +13,10 @@ import {
   type UpdateTaskInput,
 } from "@orbit/shared";
 import { api, ConflictError, UnauthorizedError } from "../lib/api";
+import { ACCOUNT_MISMATCH_EVENT, AccountMismatchError, getActiveAccount, setActiveAccount } from "../lib/account";
 import {
+  countQueuedForActive,
   flushOfflineQueue,
-  getOfflineQueue,
   loadBootstrapCache,
   saveBootstrapCache,
 } from "../lib/offline-queue";
@@ -83,20 +84,43 @@ export function useOrbitData() {
         qc.setQueryData(BOOTSTRAP_KEY, cached);
       }
     });
-    getOfflineQueue().then((q) => setQueuedCount(q.length));
+    countQueuedForActive().then(async (count) => {
+      setQueuedCount(count);
+      // Changes queued in this account while another one was on screen go out now.
+      if (count > 0 && navigator.onLine) setQueuedCount((await flushOfflineQueue()).remaining);
+    });
   }, [qc]);
 
   const bootstrapQuery = useQuery({
     queryKey: BOOTSTRAP_KEY,
     queryFn: async () => {
-      const data = await api.getBootstrap();
+      let data: BootstrapPayload;
+      try {
+        data = await api.getBootstrap();
+      } catch (err) {
+        // First load with a stale account remembered (e.g. just signed in to another one):
+        // nothing is on screen yet, so adopt the session's account and load it.
+        if (!(err instanceof AccountMismatchError) || qc.getQueryData(BOOTSTRAP_KEY)) throw err;
+        setActiveAccount((await api.me()).user.email);
+        data = await api.getBootstrap();
+      }
       await saveBootstrapCache(data);
+      // The payload must be the account this tab shows (the request carried it, so the
+      // server already checked); the first load after sign-in just records it.
+      const shown = getActiveAccount();
+      const email = data.user.email.toLowerCase();
+      if (!shown) setActiveAccount(email);
+      else if (shown !== email) {
+        window.dispatchEvent(new Event(ACCOUNT_MISMATCH_EVENT));
+        throw new AccountMismatchError();
+      }
       return data;
     },
     staleTime: 10_000,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
-    retry: (count, err) => !(err instanceof UnauthorizedError) && count < 2,
+    retry: (count, err) =>
+      !(err instanceof UnauthorizedError) && !(err instanceof AccountMismatchError) && count < 2,
   });
 
   // Visibility sync + online queue replay
@@ -181,7 +205,7 @@ export function useOrbitData() {
       if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
     },
     onSettled: async () => {
-      setQueuedCount((await getOfflineQueue()).length);
+      setQueuedCount(await countQueuedForActive());
       if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
     },
   });
@@ -219,7 +243,7 @@ export function useOrbitData() {
       if (err instanceof ConflictError) setConflict(err);
     },
     onSettled: async () => {
-      setQueuedCount((await getOfflineQueue()).length);
+      setQueuedCount(await countQueuedForActive());
       if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
     },
   });
@@ -263,7 +287,7 @@ export function useOrbitData() {
       if (ctx?.prevCompleted) restoreCompleted(qc, ctx.prevCompleted);
     },
     onSettled: async () => {
-      setQueuedCount((await getOfflineQueue()).length);
+      setQueuedCount(await countQueuedForActive());
       if (navigator.onLine) {
         qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
         qc.invalidateQueries({ queryKey: COMPLETED_KEY });
@@ -328,7 +352,7 @@ export function useOrbitData() {
       if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
     },
     onSettled: async () => {
-      setQueuedCount((await getOfflineQueue()).length);
+      setQueuedCount(await countQueuedForActive());
       if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
     },
   });

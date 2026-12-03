@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { useAccounts } from "../hooks/useAccounts";
 import { Popover, PopoverContent, PopoverTrigger, cn } from "./ui";
-import { HelpCircle, LogOut, Settings } from "./ui/Icon";
+import { Check, HelpCircle, LogOut, Settings, UserPlus } from "./ui/Icon";
 
 export interface ProfileUser {
   email: string;
@@ -10,7 +11,7 @@ export interface ProfileUser {
 
 function initials(user: ProfileUser) {
   const source = user.name?.trim() || user.email;
-  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  const parts = source.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
 }
 
@@ -49,22 +50,27 @@ export function Avatar({ user, size = 24, className }: { user: ProfileUser; size
 const ITEM =
   "w-full flex items-center gap-2 h-7 px-2 rounded-[6px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer";
 
+const displayName = (user: ProfileUser) => user.name ?? user.email.split("@")[0];
+
 /**
  * The account row at the foot of the sidebar: photo, name and email. Clicking
- * it opens a small menu with settings, shortcuts and sign out.
+ * it opens a menu listing the accounts signed in on this browser (pick one to
+ * switch), "Add account", settings, shortcuts and sign out. Double-clicking
+ * the row switches straight to the next account.
  */
 export function ProfileMenu({
   user,
   onOpenSettings,
   onOpenHelp,
-  onLogout,
 }: {
   user: ProfileUser;
   onOpenSettings: () => void;
   onOpenHelp: () => void;
-  onLogout: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { accounts, switchTo, switchNext, addAccount, signOut, signOutAll } = useAccounts();
+  const list = accounts.length > 0 ? accounts : [user];
+  const multiple = list.length > 1;
   const pick = (fn: () => void) => () => {
     setOpen(false);
     fn();
@@ -75,28 +81,53 @@ export function ProfileMenu({
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label={`Account: ${user.name ?? user.email}`}
-          className="flex-1 min-w-0 flex items-center gap-2 h-9 pl-1.5 pr-2 rounded-[8px] text-left hover:bg-[var(--bg-hover)] data-[state=open]:bg-[var(--bg-active)] transition-colors duration-150 cursor-pointer"
+          aria-label={`Account: ${user.name ?? user.email}${multiple ? ". Double-click to switch account" : ""}`}
+          title={multiple ? "Double-click to switch account" : undefined}
+          onDoubleClick={() => {
+            if (!multiple) return;
+            setOpen(false);
+            switchNext();
+          }}
+          className="flex-1 min-w-0 flex items-center gap-2 h-9 pl-1.5 pr-2 rounded-[8px] text-left hover:bg-[var(--bg-hover)] data-[state=open]:bg-[var(--bg-active)] transition-colors duration-150 cursor-pointer select-none"
         >
           <Avatar user={user} size={24} />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[12.5px] font-medium leading-[15px] text-[var(--text-primary)]">
-              {user.name ?? user.email.split("@")[0]}
+              {displayName(user)}
             </span>
             <span className="block truncate text-[11px] leading-[14px] text-[var(--text-tertiary)]">{user.email}</span>
           </span>
         </button>
       </PopoverTrigger>
-      <PopoverContent className="w-[220px] p-1.5" align="start" sideOffset={6}>
-        <div className="flex items-center gap-2.5 px-2 pt-1 pb-2">
-          <Avatar user={user} size={32} />
-          <div className="min-w-0">
-            <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-              {user.name ?? user.email.split("@")[0]}
-            </div>
-            <div className="truncate text-[11.5px] text-[var(--text-tertiary)]">{user.email}</div>
-          </div>
+      <PopoverContent className="w-[244px] p-1.5" align="start" sideOffset={6}>
+        <div role="group" aria-label="Accounts" className="space-y-px">
+          {list.map((a) => {
+            const active = a.email.toLowerCase() === user.email.toLowerCase();
+            return (
+              <button
+                key={a.email}
+                type="button"
+                aria-current={active ? "true" : undefined}
+                onClick={pick(() => {
+                  if (!active) void switchTo(a.email);
+                })}
+                className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-[6px] text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <Avatar user={a} size={28} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12.5px] font-medium leading-[16px] text-[var(--text-primary)]">
+                    {displayName(a)}
+                  </span>
+                  <span className="block truncate text-[11px] leading-[14px] text-[var(--text-tertiary)]">{a.email}</span>
+                </span>
+                {active && <Check className="w-3.5 h-3.5 shrink-0 text-[var(--focus-ring)]" strokeWidth={2} />}
+              </button>
+            );
+          })}
         </div>
+        <button type="button" className={cn(ITEM, "mt-0.5")} onClick={pick(addAccount)}>
+          <UserPlus className="w-3.5 h-3.5 text-[var(--text-tertiary)]" strokeWidth={1.6} /> Add account
+        </button>
         <div className="my-1 mx-1 h-px bg-[var(--border-hairline)]" />
         <button type="button" className={ITEM} onClick={pick(onOpenSettings)}>
           <Settings className="w-3.5 h-3.5 text-[var(--text-tertiary)]" strokeWidth={1.6} /> Settings &amp; MCP
@@ -105,9 +136,15 @@ export function ProfileMenu({
           <HelpCircle className="w-3.5 h-3.5 text-[var(--text-tertiary)]" strokeWidth={1.6} /> Keyboard shortcuts
         </button>
         <div className="my-1 mx-1 h-px bg-[var(--border-hairline)]" />
-        <button type="button" className={cn(ITEM, "text-[var(--p1-urgent)]")} onClick={pick(onLogout)}>
-          <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} /> Sign out
+        <button type="button" className={cn(ITEM, "text-[var(--p1-urgent)]")} onClick={pick(() => void signOut())}>
+          <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} />
+          <span className="truncate">{multiple ? `Sign out of ${displayName(user)}` : "Sign out"}</span>
         </button>
+        {multiple && (
+          <button type="button" className={cn(ITEM, "text-[var(--text-secondary)]")} onClick={pick(() => void signOutAll())}>
+            <LogOut className="w-3.5 h-3.5 text-[var(--text-tertiary)]" strokeWidth={1.6} /> Sign out of all accounts
+          </button>
+        )}
       </PopoverContent>
     </Popover>
   );

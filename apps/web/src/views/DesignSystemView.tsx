@@ -327,7 +327,7 @@ export function DesignSystemView() {
             <Avatar user={USER} size={32} />
             <Avatar user={{ email: "orbit@orbit.dev" }} size={40} />
             <div className="w-[240px] flex">
-              <ProfileMenu user={USER} onOpenSettings={noop} onOpenHelp={noop} onLogout={noop} />
+              <ProfileMenu user={USER} onOpenSettings={noop} onOpenHelp={noop} />
             </div>
           </div>
           <Rule>
