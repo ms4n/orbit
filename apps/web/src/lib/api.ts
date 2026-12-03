@@ -1,0 +1,218 @@
+import type {
+  ActivityLogEntry,
+  ApiToken,
+  BootstrapPayload,
+  BulkUpdateTasksInput,
+  CreateProjectInput,
+  CreateSectionInput,
+  CreateTaskInput,
+  FilterGroup,
+  ImportPayloadInput,
+  Label,
+  Project,
+  Reminder,
+  SavedView,
+  Section,
+  Task,
+  UpdateProjectInput,
+  UpdateTaskInput,
+} from "@orbit/shared";
+import { enqueueOfflineMutation } from "./offline-queue";
+
+export class UnauthorizedError extends Error {
+  constructor() {
+    super("Unauthorized");
+  }
+}
+
+export class ConflictError extends Error {
+  constructor(
+    public taskId: string,
+    public attemptedPatch: UpdateTaskInput,
+    message = "Version conflict: task was modified on another device"
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(
+  path: string,
+  init?: RequestInit & { queueOffline?: boolean }
+): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase() as "GET" | "POST" | "PATCH" | "DELETE";
+  const idempotencyKey =
+    method !== "GET" ? crypto.randomUUID() : undefined;
+
+  if (!navigator.onLine && init?.queueOffline && method !== "GET" && idempotencyKey) {
+    await enqueueOfflineMutation({
+      idempotencyKey,
+      path,
+      method,
+      body: typeof init.body === "string" ? init.body : undefined,
+      createdAt: new Date().toISOString(),
+    });
+    return { queued: true } as unknown as T;
+  }
+
+  const res = await fetch(path, {
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...(idempotencyKey ? { "X-Idempotency-Key": idempotencyKey } : {}),
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+
+  if (res.status === 401) throw new UnauthorizedError();
+  if (res.status === 409) {
+    const body = await res.json().catch(() => ({ error: "Conflict" }));
+    throw new ConflictError("", {}, (body as { error?: string }).error);
+  }
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error((body as { error?: string }).error ?? `Request failed (${res.status})`);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  getBootstrap: () => request<BootstrapPayload>("/api/v1/bootstrap"),
+
+  listTasks: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return request<{ tasks: Task[] }>(`/api/v1/tasks?${qs}`);
+  },
+
+  searchTasks: (q: string) =>
+    request<{ tasks: Task[] }>(`/api/v1/search?q=${encodeURIComponent(q)}`),
+
+  createTask: (input: CreateTaskInput) =>
+    request<{ task: Task }>("/api/v1/tasks", {
+      method: "POST",
+      body: JSON.stringify(input),
+      queueOffline: true,
+    }),
+
+  updateTask: async (id: string, input: UpdateTaskInput) => {
+    try {
+      return await request<{ task: Task }>(`/api/v1/tasks/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify(input),
+        queueOffline: true,
+      });
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        throw new ConflictError(id, input, err.message);
+      }
+      throw err;
+    }
+  },
+
+  bulkUpdateTasks: (input: BulkUpdateTasksInput) =>
+    request<{ ok: boolean; count: number }>("/api/v1/tasks/bulk", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  completeTask: (id: string, today?: string) =>
+    request<{ task: Task; nextOccurrence: Task | null }>(
+      `/api/v1/tasks/${id}/complete${today ? `?today=${today}` : ""}`,
+      { method: "POST", queueOffline: true }
+    ),
+
+  reopenTask: (id: string) =>
+    request<{ task: Task }>(`/api/v1/tasks/${id}/reopen`, { method: "POST" }),
+
+  restoreTask: (id: string) =>
+    request<{ task: Task }>(`/api/v1/tasks/${id}/restore`, { method: "POST" }),
+
+  deleteTask: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/tasks/${id}`, { method: "DELETE", queueOffline: true }),
+
+  permanentlyDeleteTask: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/tasks/${id}/permanent`, { method: "DELETE" }),
+
+  createProject: (input: CreateProjectInput) =>
+    request<{ project: Project }>("/api/v1/projects", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  updateProject: (id: string, input: UpdateProjectInput) =>
+    request<{ project: Project }>(`/api/v1/projects/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+
+  deleteProject: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/projects/${id}`, { method: "DELETE" }),
+
+  createSection: (input: CreateSectionInput) =>
+    request<{ section: Section }>("/api/v1/sections", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  updateSection: (id: string, name: string) =>
+    request<{ section: Section }>(`/api/v1/sections/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
+
+  deleteSection: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/sections/${id}`, { method: "DELETE" }),
+
+  createLabel: (name: string, color?: string) =>
+    request<{ label: Label }>("/api/v1/labels", {
+      method: "POST",
+      body: JSON.stringify({ name, color }),
+    }),
+
+  createSavedView: (input: { name: string; color?: string; filterAst: FilterGroup; pinned?: boolean }) =>
+    request<{ view: SavedView }>("/api/v1/views", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  deleteSavedView: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/views/${id}`, { method: "DELETE" }),
+
+  listApiTokens: () => request<{ tokens: ApiToken[] }>("/api/v1/tokens"),
+
+  createApiToken: (name: string) =>
+    request<{ token: ApiToken; plaintext: string }>("/api/v1/tokens", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+
+  revokeApiToken: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/tokens/${id}`, { method: "DELETE" }),
+
+  listActivity: () => request<{ entries: ActivityLogEntry[] }>("/api/v1/activity"),
+
+  importWorkspace: (payload: ImportPayloadInput) =>
+    request<Record<string, unknown>>("/api/v1/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  createReminder: (taskId: string, remindAt: string) =>
+    request<{ reminder: Reminder }>("/api/v1/reminders", {
+      method: "POST",
+      body: JSON.stringify({ taskId, remindAt }),
+    }),
+
+  deleteReminder: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/reminders/${id}`, { method: "DELETE" }),
+
+  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
+    request<{ ok: boolean }>("/api/v1/push/subscribe", {
+      method: "POST",
+      body: JSON.stringify(sub),
+    }),
+
+  logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+};
