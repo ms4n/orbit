@@ -1,0 +1,79 @@
+import { RotateCcw, WifiOff, AlertTriangle } from "./ui/Icon";
+import type { ConflictError } from "../lib/api";
+import type { UndoAction } from "../hooks/useOrbitData";
+import { Button, Kbd } from "./ui";
+
+export function UndoToast({
+  action,
+  onUndo,
+  onDismiss,
+}: {
+  action: UndoAction | null;
+  onUndo: () => void;
+  onDismiss: () => void;
+}) {
+  if (!action) return null;
+  return (
+    <div className="fixed bottom-16 md:bottom-5 right-5 z-40">
+      <div className="surface-z3 animate-spotlight-in rounded-[10px] px-3.5 py-2 flex items-center gap-3 text-[13px]">
+        <span className="text-[var(--text-primary)] max-w-[240px] truncate">{action.label}</span>
+        <Button size="sm" variant="subtle" onClick={onUndo}>
+          <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
+          Undo <Kbd className="ml-1">⌘Z</Kbd>
+        </Button>
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="text-[11px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer"
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function StatusBanners({
+  isOffline,
+  queuedCount,
+  conflict,
+  onReloadLatest,
+  onForceOverwrite,
+}: {
+  isOffline: boolean;
+  queuedCount: number;
+  conflict: ConflictError | null;
+  onReloadLatest: () => void;
+  onForceOverwrite: () => void;
+}) {
+  if (!isOffline && queuedCount === 0 && !conflict) return null;
+
+  return (
+    <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 items-center">
+      {(isOffline || queuedCount > 0) && (
+        <div className="surface-z3 rounded-full px-3.5 py-1.5 flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+          <WifiOff className="w-3.5 h-3.5 text-[var(--p2-high)]" strokeWidth={1.5} />
+          <span>
+            {isOffline ? "Offline mode — changes queued locally" : "Syncing queued changes..."}
+            {queuedCount > 0 ? ` (${queuedCount})` : ""}
+          </span>
+        </div>
+      )}
+
+      {conflict && (
+        <div className="surface-z3 rounded-[10px] px-3.5 py-2 flex items-center gap-3 text-[12.5px]">
+          <AlertTriangle className="w-4 h-4 text-[var(--p1-urgent)] shrink-0" strokeWidth={1.5} />
+          <span className="text-[var(--text-primary)]">
+            Sync conflict: this task changed on another device.
+          </span>
+          <Button size="sm" variant="subtle" onClick={onReloadLatest}>
+            Reload Latest
+          </Button>
+          <Button size="sm" variant="primary" onClick={onForceOverwrite}>
+            Force Save
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
