@@ -27,23 +27,20 @@ function Glyph({ active, strokeWidth = 1.6, children, ...rest }: GlyphProps & { 
 }
 
 /**
- * Every glyph fills the same 18 x 16 box (x 3-21, y 4-20) so they sit as
- * equals side by side. Outline only, like the rest of the app: dots are
+ * Every glyph is the same 18 x 16 rounded box (x 3-21, y 4-20), divided
+ * differently: rows for the list, columns for the board, a header and days
+ * for the calendar. So the three always match in height and width. Outline only, like the rest of the app: dots are
  * zero-length strokes with round caps.
  */
 const FRAME = { x: 3, y: 4, width: 18, height: 16, rx: 4 } as const;
 const DOT = 2.4;
 
-/** Rows: a dot and a line, three times, spanning the full box. */
+/** List: the frame split into three rows. */
 export function ListGlyph({ active, ...props }: GlyphProps) {
   return (
     <Glyph active={active} {...props}>
-      {[5, 12, 19].map((y) => (
-        <g key={y}>
-          <path d={`M4.2 ${y}h.01`} strokeWidth={DOT} />
-          <path d={`M8.5 ${y}H20.2`} />
-        </g>
-      ))}
+      <rect {...FRAME} />
+      <path d="M3 9.33H21M3 14.67H21" />
     </Glyph>
   );
 }

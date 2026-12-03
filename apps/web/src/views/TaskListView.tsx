@@ -459,7 +459,7 @@ export function TaskListView({
           initial={isDesktop ? false : { opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={PANEL_TRANSITION}
-          className="max-w-[760px] mx-auto px-2 sm:px-6 space-y-6"
+          className="max-w-[760px] mx-auto px-3 sm:px-6 space-y-6"
         >
           {totalCount === 0 && sections.length <= 1 ? (
             <div className="py-14 text-center space-y-1.5">
