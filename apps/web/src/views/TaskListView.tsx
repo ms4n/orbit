@@ -1,0 +1,638 @@
+import { useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { DndContext, closestCenter, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { CalendarDays, ChevronDown, ChevronRight, Columns3, List, Menu, Plus } from "../components/ui/Icon";
+import { PANEL_TRANSITION } from "../lib/motion";
+import { useCollapsedSections } from "../hooks/useCollapsedSections";
+import {
+  InlineAddTask,
+  ProjectSectionHeader,
+  SECTION_END_PREFIX,
+  SECTION_HEAD_PREFIX,
+} from "./ProjectSectionParts";
+import {
+  addDays,
+  classifyUpcomingBucket,
+  evaluateFilterAst,
+  isOverdue,
+  isWithinNext48Hours,
+  midpointOrder,
+  parseLocalDate,
+  type Project,
+  type SavedView,
+  type Section,
+  type Task,
+  type TaskStatus,
+  type UpdateTaskInput,
+} from "@orbit/shared";
+import { api } from "../lib/api";
+import { TaskRow } from "../components/TaskRow";
+import { TaskContextMenu } from "../components/TaskContextMenu";
+import {
+  Button,
+  Checkbox,
+  Kbd,
+  ProgressRing,
+  ProjectDot,
+  SectionHeader,
+  StickyBlurHeader,
+  TaskSheet,
+} from "../components/ui";
+import { KanbanView } from "./KanbanView";
+import { CalendarView } from "./CalendarView";
+
+export interface TaskSection {
+  id: string;
+  label: string;
+  tasks: Task[];
+  /**
+   * Set only for a project that has sections: the sectionId its tasks carry
+   * (null for "General"). Such sections can be collapsed, renamed, deleted
+   * and dragged between.
+   */
+  sectionId?: string | null;
+  /** Project color dot shown in the section header (All view). */
+  color?: string;
+}
+
+function SortableTaskRow(props: Parameters<typeof TaskRow>[0]) {
+  const { attributes, listeners, setNodeRef, transform, transition } = useSortable({
+    id: props.task.id,
+  });
+  return (
+    <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }}>
+      <TaskRow {...props} dragHandleProps={{ ...attributes, ...listeners }} />
+    </div>
+  );
+}
+
+export function buildSections(
+  kind: "inbox" | "today" | "upcoming" | "waiting" | "all" | "project" | "saved-view",
+  tasks: Task[],
+  todayIso: string,
+  options?: {
+    projectId?: string;
+    projectSections?: Section[];
+    savedView?: SavedView;
+    /** Projects in sidebar order; used by the "all" view to group tasks. */
+    projects?: Project[];
+  }
+): { sections: TaskSection[]; flatTasks: Task[] } {
+  const topTasks = tasks.filter((t) => !t.parentTaskId);
+  let sections: TaskSection[] = [];
+
+  if (kind === "all") {
+    const open = topTasks.filter((t) => !t.completedAt && !t.deletedAt);
+    const projects = options?.projects ?? [];
+    const known = new Set(projects.map((p) => p.id));
+    const unassigned = open.filter((t) => !t.projectId || !known.has(t.projectId));
+    for (const p of projects) {
+      const projectTasks = open.filter((t) => t.projectId === p.id);
+      if (projectTasks.length > 0) {
+        sections.push({ id: `all:${p.id}`, label: p.name, tasks: projectTasks, color: p.color });
+      }
+    }
+    if (unassigned.length > 0) {
+      sections.push({ id: "all:none", label: "No Project", tasks: unassigned });
+    }
+  } else if (kind === "inbox") {
+    sections = [{ id: "inbox", label: "", tasks: topTasks.filter((t) => !t.projectId && !t.scheduledDate) }];
+  } else if (kind === "waiting") {
+    sections = [{ id: "waiting", label: "", tasks: topTasks.filter((t) => t.status === "waiting") }];
+  } else if (kind === "saved-view" && options?.savedView) {
+    const matched = topTasks.filter((t) => evaluateFilterAst(t, options.savedView!.filterAst, todayIso));
+    sections = [{ id: options.savedView.id, label: "", tasks: matched }];
+  } else if (kind === "project" && options?.projectId) {
+    const projectTasks = topTasks.filter((t) => t.projectId === options.projectId);
+    const secs = options.projectSections ?? [];
+    if (secs.length === 0) {
+      sections = [{ id: options.projectId, label: "", tasks: projectTasks }];
+    } else {
+      // Tasks whose section no longer exists fall back to General.
+      const known = new Set(secs.map((s) => s.id));
+      const unsectioned = projectTasks.filter((t) => !t.sectionId || !known.has(t.sectionId));
+      sections.push({ id: "unsectioned", label: "General", tasks: unsectioned, sectionId: null });
+      for (const s of secs) {
+        sections.push({
+          id: s.id,
+          label: s.name,
+          tasks: projectTasks.filter((t) => t.sectionId === s.id),
+          sectionId: s.id,
+        });
+      }
+    }
+  } else if (kind === "today") {
+    const overdue = topTasks.filter((t) => isOverdue(t.scheduledDate, todayIso) || isOverdue(t.deadline, todayIso));
+    const overdueIds = new Set(overdue.map((t) => t.id));
+    const dueToday = topTasks.filter((t) => !overdueIds.has(t.id) && t.scheduledDate === todayIso);
+    const todayIds = new Set([...overdueIds, ...dueToday.map((t) => t.id)]);
+    const soonDeadlines = topTasks.filter((t) => !todayIds.has(t.id) && isWithinNext48Hours(t.deadline, todayIso));
+
+    if (overdue.length > 0) sections.push({ id: "overdue", label: "Overdue", tasks: overdue });
+    sections.push({ id: "today", label: overdue.length > 0 ? "Today" : "", tasks: dueToday });
+    if (soonDeadlines.length > 0) {
+      sections.push({ id: "deadlines", label: "Upcoming Deadlines (48h)", tasks: soonDeadlines });
+    }
+  } else if (kind === "upcoming") {
+    const buckets: Record<"tomorrow" | "this_week" | "next_week" | "later", Task[]> = {
+      tomorrow: [],
+      this_week: [],
+      next_week: [],
+      later: [],
+    };
+    for (const t of topTasks) {
+      if (!t.scheduledDate) continue;
+      const b = classifyUpcomingBucket(t.scheduledDate, todayIso);
+      if (b) buckets[b].push(t);
+    }
+    const labels: Array<[keyof typeof buckets, string]> = [
+      ["tomorrow", "Tomorrow"],
+      ["this_week", "This Week"],
+      ["next_week", "Next Week"],
+      ["later", "Later"],
+    ];
+    for (const [key, label] of labels) {
+      if (buckets[key].length > 0) sections.push({ id: key, label, tasks: buckets[key] });
+    }
+  }
+
+  return { sections, flatTasks: sections.flatMap((s) => s.tasks) };
+}
+
+interface TaskListViewProps {
+  routeKind: "inbox" | "today" | "upcoming" | "waiting" | "all" | "project" | "saved-view";
+  /** Project color dot shown next to the title (project view). */
+  titleColor?: string;
+  title: string;
+  sections: TaskSection[];
+  flatTasks: Task[];
+  subtasksMap: Map<string, Task[]>;
+  projectMap: Map<string, Project>;
+  todayIso: string;
+  calendarTasks: Task[];
+  onCreateOnDate: (iso: string) => void;
+  focusedTaskId: string | null;
+  selectedTaskId: string | null;
+  multiSelectedIds: Set<string>;
+  progress?: { completed: number; total: number };
+  activeProjectId?: string;
+  onOpenMobileMenu: () => void;
+  /** For the row right-click menu. */
+  projects?: Project[];
+  onUpdateTask?: (id: string, data: UpdateTaskInput) => void;
+  onDeleteTask?: (id: string) => void;
+  onInlineCreate: (title: string, sectionId?: string | null) => void;
+  onCreateSection?: (projectId: string, name: string) => void;
+  onRenameSection?: (id: string, name: string) => void;
+  onDeleteSection?: (id: string) => void;
+  /** Moves a task within or between project sections. */
+  onMoveTask?: (
+    id: string,
+    patch: { sortOrder: string; sectionId?: string | null },
+    version: number
+  ) => void;
+  onFocusTask: (id: string) => void;
+  onSelectTask: (id: string, shiftKey: boolean) => void;
+  onCompleteTask: (id: string) => void;
+  onReopenTask: (id: string) => void;
+  onReorderTask: (id: string, newSortOrder: string, version: number) => void;
+  onMoveStatus: (id: string, status: TaskStatus, version: number) => void;
+}
+
+const EMPTY_COPY: Record<string, string> = {
+  inbox: "Inbox zero.",
+  today: "All clear for today.",
+  upcoming: "Nothing scheduled ahead.",
+  waiting: "Nothing waiting on others.",
+  all: "No open tasks anywhere.",
+  project: "No open tasks in this project.",
+  "saved-view": "No tasks match this filter.",
+};
+
+export function TaskListView({
+  routeKind,
+  title,
+  titleColor,
+  sections,
+  flatTasks,
+  subtasksMap,
+  projectMap,
+  todayIso,
+  calendarTasks,
+  onCreateOnDate,
+  focusedTaskId,
+  selectedTaskId,
+  multiSelectedIds,
+  progress,
+  activeProjectId,
+  onOpenMobileMenu,
+  projects,
+  onUpdateTask,
+  onDeleteTask,
+  onInlineCreate,
+  onCreateSection,
+  onRenameSection,
+  onDeleteSection,
+  onMoveTask,
+  onFocusTask,
+  onSelectTask,
+  onCompleteTask,
+  onReopenTask,
+  onReorderTask,
+  onMoveStatus,
+}: TaskListViewProps) {
+  const [displayMode, setDisplayMode] = useState<"list" | "kanban" | "calendar">("list");
+  const [addingSection, setAddingSection] = useState(false);
+  const [sectionName, setSectionName] = useState("");
+  const [showCompleted, setShowCompleted] = useState(false);
+  const [completedTasks, setCompletedTasks] = useState<Task[]>([]);
+  const totalCount = flatTasks.length;
+  const collapsedSections = useCollapsedSections();
+  /** The scheduled date a section already states, so rows needn't repeat it. */
+  const impliedDate = (section: TaskSection): string | undefined => {
+    if (routeKind === "today" && section.id === "today") return todayIso;
+    if (routeKind === "upcoming" && section.id === "tomorrow") return addDays(todayIso, 1);
+    return undefined;
+  };
+  const hasProjectSections = sections.some((sec) => sec.sectionId !== undefined);
+  const isFolded = (sec: TaskSection) =>
+    sec.sectionId !== undefined && collapsedSections.isCollapsed(sec.id);
+  // Folded sections' rows aren't mounted, so keep them out of the sortable list.
+  const sortableIds = useMemo(
+    () => sections.filter((sec) => !isFolded(sec)).flatMap((sec) => sec.tasks.map((t) => t.id)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sections, collapsedSections.isCollapsed]
+  );
+
+  useEffect(() => {
+    setShowCompleted(false);
+    setCompletedTasks([]);
+  }, [routeKind, activeProjectId]);
+
+  useEffect(() => {
+    if (!showCompleted) return;
+    const params: Record<string, string> = { view: "completed", limit: "30" };
+    if (activeProjectId) params.projectId = activeProjectId;
+    api
+      .listTasks(params)
+      .then((res) => setCompletedTasks(res.tasks))
+      .catch(() => {});
+  }, [showCompleted, activeProjectId]);
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    if (hasProjectSections) {
+      handleSectionDragEnd(event);
+      return;
+    }
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const oldIdx = flatTasks.findIndex((t) => t.id === active.id);
+    const newIdx = flatTasks.findIndex((t) => t.id === over.id);
+    if (oldIdx === -1 || newIdx === -1) return;
+    const moved = flatTasks[oldIdx]!;
+    const prev =
+      newIdx > 0 ? flatTasks[newIdx - (newIdx > oldIdx ? 0 : 1)]?.sortOrder ?? null : null;
+    const next =
+      newIdx < flatTasks.length - 1
+        ? flatTasks[newIdx + (newIdx > oldIdx ? 1 : 0)]?.sortOrder ?? null
+        : null;
+    onReorderTask(moved.id, midpointOrder(prev, next), moved.version);
+  };
+
+  /** Reorders within a section, or moves a task to another section. */
+  const handleSectionDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || !onMoveTask) return;
+    const moved = flatTasks.find((t) => t.id === active.id);
+    if (!moved) return;
+    const sectionOf = (taskId: string) => sections.find((sec) => sec.tasks.some((t) => t.id === taskId));
+    const overId = String(over.id);
+
+    let target: TaskSection | undefined;
+    let index: number;
+    let list: Task[];
+    if (overId.startsWith(SECTION_HEAD_PREFIX) || overId.startsWith(SECTION_END_PREFIX)) {
+      const toHead = overId.startsWith(SECTION_HEAD_PREFIX);
+      const id = overId.slice((toHead ? SECTION_HEAD_PREFIX : SECTION_END_PREFIX).length);
+      target = sections.find((sec) => sec.id === id);
+      if (!target) return;
+      list = target.tasks.filter((t) => t.id !== moved.id);
+      index = toHead ? 0 : list.length;
+    } else {
+      if (overId === active.id) return;
+      target = sectionOf(overId);
+      if (!target) return;
+      list = target.tasks.filter((t) => t.id !== moved.id);
+      if (sectionOf(moved.id) === target) {
+        // Same section: the dragged row takes the hovered row's place.
+        index = target.tasks.findIndex((t) => t.id === overId);
+      } else {
+        index = list.findIndex((t) => t.id === overId);
+      }
+    }
+    if (target.sectionId === undefined) return;
+
+    const prev = list[index - 1]?.sortOrder ?? null;
+    const next = list[index]?.sortOrder ?? null;
+    const sectionChanged = sectionOf(moved.id) !== target;
+    onMoveTask(
+      moved.id,
+      {
+        sortOrder: midpointOrder(prev, next),
+        ...(sectionChanged ? { sectionId: target.sectionId } : {}),
+      },
+      moved.version
+    );
+  };
+
+  const todaySubtitle =
+    routeKind === "today"
+      ? parseLocalDate(todayIso).toLocaleDateString(undefined, {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+        })
+      : null;
+
+  return (
+    <TaskSheet>
+      <StickyBlurHeader
+        className="pt-[max(1.75rem,env(safe-area-inset-top))]"
+        innerClassName={displayMode === "list" ? undefined : "max-w-[912px]"}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onOpenMobileMenu}
+              className="md:hidden -ml-1"
+              aria-label="Open menu"
+            >
+              <Menu className="w-4 h-4" strokeWidth={1.75} />
+            </Button>
+            <div className="flex items-baseline gap-2.5">
+              {titleColor && (
+                <ProjectDot color={titleColor} className="w-3 h-3 self-center" />
+              )}
+              <h1 className="orbit-view-title">{title}</h1>
+              {todaySubtitle && (
+                <span className="hidden sm:inline orbit-meta text-[var(--text-tertiary)]">
+                  {todaySubtitle}
+                </span>
+              )}
+              {/* The progress ring already shows done/total, so skip the bare count there. */}
+              {!progress && totalCount > 0 && (
+                <span className="text-[15px] font-medium text-[var(--text-tertiary)] tabular-nums">
+                  {totalCount}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            {progress && <ProgressRing completed={progress.completed} total={progress.total} />}
+
+            <div className="inline-flex items-center p-0.5 rounded-[8px] bg-[var(--bg-hover)] border border-[var(--border-hairline)]">
+              {(
+                [
+                  ["list", List, "List view"],
+                  ["kanban", Columns3, "Kanban view"],
+                  ["calendar", CalendarDays, "Calendar view"],
+                ] as const
+              ).map(([mode, Icon, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  title={label}
+                  onClick={() => setDisplayMode(mode)}
+                  style={{
+                    backgroundColor: displayMode === mode ? "var(--bg-surface)" : undefined,
+                    color: displayMode === mode ? "var(--text-primary)" : "var(--text-tertiary)",
+                  }}
+                  className="p-1.5 rounded-[6px] cursor-pointer"
+                >
+                  <Icon className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </StickyBlurHeader>
+
+      {displayMode === "kanban" ? (
+        <KanbanView
+          tasks={flatTasks}
+          onSelectTask={(id) => onSelectTask(id, false)}
+          onCompleteTask={onCompleteTask}
+          onMoveStatus={onMoveStatus}
+        />
+      ) : displayMode === "calendar" ? (
+        <CalendarView
+          tasks={calendarTasks}
+          todayIso={todayIso}
+          onSelectTask={(id) => onSelectTask(id, false)}
+          onCreateOnDate={onCreateOnDate}
+        />
+      ) : (
+        <div className="max-w-[760px] mx-auto px-3 sm:px-6 space-y-6">
+          {totalCount === 0 && sections.length <= 1 ? (
+            <div className="py-14 text-center space-y-1.5">
+              <p className="text-[14px] text-[var(--text-secondary)]">
+                {EMPTY_COPY[routeKind] ?? "All clear."}
+              </p>
+              <p className="orbit-meta text-[var(--text-tertiary)]">
+                Press <Kbd className="mx-0.5">N</Kbd> to capture or <Kbd className="mx-0.5">?</Kbd> for shortcuts.
+              </p>
+            </div>
+          ) : (
+            <DndContext collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+              <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
+                {sections.map((section) => {
+                  const rows = (
+                    <div className="space-y-0.5 pt-0.5">
+                      {section.tasks.map((task) => (
+                        <TaskContextMenu
+                          key={task.id}
+                          task={task}
+                          projects={projects ?? []}
+                          todayIso={todayIso}
+                          onOpen={(id) => onSelectTask(id, false)}
+                          onComplete={onCompleteTask}
+                          onUpdate={(id, data) => onUpdateTask?.(id, data)}
+                          onDelete={(id) => onDeleteTask?.(id)}
+                        >
+                        <SortableTaskRow
+                          task={task}
+                          project={
+                            // Grouped views already say which project a row belongs to.
+                            task.projectId && routeKind !== "project" && routeKind !== "all"
+                              ? projectMap.get(task.projectId)
+                              : undefined
+                          }
+                          subtasks={subtasksMap.get(task.id)}
+                          onOpenTask={(id) => onSelectTask(id, false)}
+                          todayIso={todayIso}
+                          hideScheduledDate={impliedDate(section)}
+                          focused={focusedTaskId === task.id}
+                          selected={selectedTaskId === task.id}
+                          multiSelected={multiSelectedIds.has(task.id)}
+                          onFocus={() => onFocusTask(task.id)}
+                          onSelect={(shift) => onSelectTask(task.id, shift)}
+                          onComplete={onCompleteTask}
+                        />
+                        </TaskContextMenu>
+                      ))}
+                    </div>
+                  );
+
+                  if (section.sectionId === undefined) {
+                    return (
+                      <section key={section.id} className="space-y-1">
+                        {section.label && (
+                          <SectionHeader
+                            title={section.label}
+                            count={section.tasks.length}
+                            dotColor={section.color}
+                          />
+                        )}
+                        {rows}
+                      </section>
+                    );
+                  }
+
+                  const folded = isFolded(section);
+                  return (
+                    <section key={section.id} className="space-y-1">
+                      <ProjectSectionHeader
+                        id={section.id}
+                        title={section.label}
+                        count={section.tasks.length}
+                        collapsed={folded}
+                        editable={section.sectionId !== null}
+                        onToggle={() => collapsedSections.toggle(section.id)}
+                        onRename={(name) => onRenameSection?.(section.id, name)}
+                        onDelete={() => onDeleteSection?.(section.id)}
+                      />
+                      <AnimatePresence initial={false}>
+                        {!folded && (
+                          <motion.div
+                            key="rows"
+                            initial={{ height: 0, opacity: 0 }}
+                            animate={{ height: "auto", opacity: 1 }}
+                            exit={{ height: 0, opacity: 0 }}
+                            transition={PANEL_TRANSITION}
+                            className="overflow-hidden"
+                          >
+                            {rows}
+                            <InlineAddTask
+                              dropId={`${SECTION_END_PREFIX}${section.id}`}
+                              onCreate={(title) => onInlineCreate(title, section.sectionId)}
+                            />
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </section>
+                  );
+                })}
+              </SortableContext>
+            </DndContext>
+          )}
+
+          {/* Quiet inline quick-add row (each project section has its own) */}
+          {!hasProjectSections && <InlineAddTask onCreate={(title) => onInlineCreate(title)} />}
+
+          {/* Add Section in Project View */}
+          {activeProjectId && onCreateSection && (
+            <div className="px-2.5">
+              {addingSection ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (sectionName.trim()) {
+                      onCreateSection(activeProjectId, sectionName.trim());
+                      setSectionName("");
+                      setAddingSection(false);
+                    }
+                  }}
+                  className="flex items-center gap-2.5 py-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[var(--text-tertiary)]" strokeWidth={1.75} />
+                  <input
+                    autoFocus
+                    value={sectionName}
+                    maxLength={80}
+                    onChange={(e) => setSectionName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        setSectionName("");
+                        setAddingSection(false);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (!sectionName.trim()) setAddingSection(false);
+                    }}
+                    placeholder="Section name… (Enter to add)"
+                    className="flex-1 bg-transparent orbit-section-header text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:font-normal outline-none"
+                  />
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAddingSection(true)}
+                  className="inline-flex items-center gap-2 py-1.5 text-[13px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" strokeWidth={1.75} /> Add section
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Quiet Per-View Completed History Toggle */}
+          <div className="pt-2 px-2.5 border-t border-[var(--border-hairline)]">
+            <button
+              type="button"
+              onClick={() => setShowCompleted((v) => !v)}
+              className="inline-flex items-center gap-1.5 orbit-meta text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
+            >
+              {showCompleted ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+              {showCompleted ? "Hide completed" : "Show completed"}
+            </button>
+
+            {showCompleted && (
+              <div className="mt-2 space-y-1">
+                {completedTasks.length === 0 ? (
+                  <p className="orbit-meta text-[var(--text-tertiary)] py-2">No completed tasks yet.</p>
+                ) : (
+                  completedTasks.map((ct) => (
+                    <div
+                      key={ct.id}
+                      className="flex items-center gap-2.5 px-2 py-1.5 rounded-[8px] text-[var(--text-tertiary)]"
+                    >
+                      <Checkbox
+                        checked
+                        priority={ct.priority}
+                        aria-label={`Reopen ${ct.title}`}
+                        onCheckedChange={() => {
+                          onReopenTask(ct.id);
+                          setCompletedTasks((prev) => prev.filter((x) => x.id !== ct.id));
+                        }}
+                      />
+                      <span className="orbit-task-title line-through truncate">{ct.title}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </TaskSheet>
+  );
+}
