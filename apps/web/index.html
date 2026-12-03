@@ -15,10 +15,28 @@
           .querySelector('meta[name="viewport"]')
           .setAttribute("content", "width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover");
       }
+      // Installed on an iPhone, the app fills the glass, so its corners should
+      // follow the screen's. iOS doesn't expose that radius, so look it up by
+      // screen size (points); unknown tall screens get a typical value.
+      (function () {
+        var n = navigator;
+        var standalone = n.standalone || (window.matchMedia && matchMedia("(display-mode: standalone)").matches);
+        if (!/iPhone|iPod/.test(n.userAgent) || !standalone) return;
+        var w = Math.min(screen.width, screen.height), h = Math.max(screen.width, screen.height);
+        var radii = {
+          "375x812": 41, "414x896": 40, "390x844": 47.33, "428x926": 53.33,
+          "393x852": 55, "430x932": 55, "402x874": 62, "440x956": 62, "420x912": 62
+        };
+        var r = radii[w + "x" + h] || (h / w > 2 ? 47 : 0);
+        var root = document.documentElement;
+        root.classList.add("ios-standalone");
+        if (r) root.style.setProperty("--screen-r", r + "px");
+      })();
     </script>
     <meta name="theme-color" content="#F5F5F7" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <!-- Installed on iPhone: the app runs under the status bar (immersive), padded by the safe area. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Orbit" />
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
     <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png" />

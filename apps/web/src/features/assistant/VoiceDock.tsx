@@ -440,6 +440,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
       <div className="voice-frame" data-active={active} data-phase={phase} aria-hidden="true">
         <div />
       </div>
+      <div className="status-shade" aria-hidden="true" />
 
       <AnimatePresence>
         {!hidden && (
