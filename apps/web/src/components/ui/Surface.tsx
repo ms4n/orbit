@@ -11,7 +11,7 @@ export function TaskSheet({ className, children, ...props }: HTMLAttributes<HTML
       <main
         className={cn(
           // Phones: scroll clear of the floating tab bar and the orb beside it.
-          "h-full overflow-y-auto pb-[calc(env(safe-area-inset-bottom)+7.5rem)] md:pb-28",
+          "h-full overflow-y-auto pb-[calc(var(--tabbar-bottom)+7.5rem)] md:pb-28",
           className
         )}
         {...props}

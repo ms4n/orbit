@@ -43,8 +43,7 @@
 /* ---- The screen corners ---------------------------------------------- */
 /*
  * The app runs to the screen edges; this only rounds its corners, by painting
- * everything outside a rounded box with a huge spread shadow. Installed on an
- * iPhone the radius is the screen's own (--screen-r, set in index.html).
+ * everything outside a rounded box with a huge spread shadow.
  */
 .voice-frame {
   --frame-r: 18px;
@@ -62,7 +61,7 @@
 .voice-frame > div {
   position: absolute;
   inset: 0;
-  border-radius: max(var(--frame-r), var(--screen-r));
+  border-radius: var(--frame-r);
   box-shadow: 0 0 0 100vmax var(--frame-idle);
 }
 

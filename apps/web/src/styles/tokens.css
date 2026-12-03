@@ -159,19 +159,18 @@ select:not([multiple]) {
 }
 
 /*
- * --screen-r: the iPhone's own screen corner radius when installed (set in
- * index.html), else 0.
- *
  * Floating panels on phones (bottom sheet, menu drawer) sit --float-gap inside
- * the app's rounded edge. Where a panel meets a screen corner its radius is
+ * the app's 18px rounded corners. Where a panel meets a corner its radius is
  * that corner's minus the gap, so the two curves stay parallel (Apple's
  * "concentric" rule for iOS 26 sheets).
  */
 :root {
-  --screen-r: 0px;
+  /* Phone tab bar's distance from the bottom: tucked into the home indicator
+     area (as iOS's own floating tab bars are), never closer than 14px. */
+  --tabbar-bottom: max(calc(env(safe-area-inset-bottom, 0px) - 12px), 14px);
   --float-gap: 6px;
   --float-edge: var(--float-gap);
-  --float-r-top: calc(max(18px, var(--screen-r)) - var(--float-gap));
+  --float-r-top: calc(18px - var(--float-gap));
   --float-r-bottom: var(--float-r-top);
 }
 /* Light theme under a translucent status bar: iOS draws its text white, so

@@ -14,7 +14,7 @@ export function UndoToast({
 }) {
   if (!action) return null;
   return (
-    <div className="fixed bottom-[calc(env(safe-area-inset-bottom)+86px)] md:bottom-5 max-md:inset-x-0 max-md:flex max-md:justify-center md:right-5 z-40 pointer-events-none">
+    <div className="fixed bottom-[calc(var(--tabbar-bottom)+72px)] md:bottom-5 max-md:inset-x-0 max-md:flex max-md:justify-center md:right-5 z-40 pointer-events-none">
       <div className="pointer-events-auto surface-z3 animate-spotlight-in rounded-[10px] max-md:rounded-full px-3.5 py-2 flex items-center gap-3 text-[13px]">
         <span className="text-[var(--text-primary)] max-w-[240px] truncate">{action.label}</span>
         <Button size="sm" variant="subtle" onClick={onUndo}>

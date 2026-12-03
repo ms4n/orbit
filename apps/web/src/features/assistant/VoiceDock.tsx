@@ -462,7 +462,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
         {!hidden && (
           <motion.div
             key="dock"
-            className="fixed z-40 left-1/2 max-md:w-[calc(100%-28px)] bottom-[calc(env(safe-area-inset-bottom)+14px)] md:bottom-5 flex flex-col items-center max-md:items-end gap-2.5 pointer-events-none"
+            className="fixed z-40 left-1/2 max-md:w-[calc(100%-28px)] bottom-[var(--tabbar-bottom)] md:bottom-5 flex flex-col items-center max-md:items-end gap-2.5 pointer-events-none"
             style={{ x: "-50%" }}
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}

@@ -147,7 +147,7 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
       onContextMenu={(e) => e.preventDefault()}
-      className="md:hidden mobile-tabbar fixed z-30 left-3.5 right-[84px] bottom-[calc(env(safe-area-inset-bottom)+14px)] h-[60px] p-[5px] rounded-full flex select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent]"
+      className="md:hidden mobile-tabbar fixed z-30 left-3.5 right-[84px] bottom-[var(--tabbar-bottom)] h-[60px] p-[5px] rounded-full flex select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent]"
     >
       {/* One highlight for the whole bar, so it can glide freely under the finger. */}
       {slot > 0 && activeIndex >= 0 && (

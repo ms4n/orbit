@@ -25,7 +25,7 @@ export function BulkActionBar({
   const today = getLocalToday();
 
   return (
-    <div className="fixed bottom-[calc(env(safe-area-inset-bottom)+86px)] md:bottom-5 left-1/2 -translate-x-1/2 z-40">
+    <div className="fixed bottom-[calc(var(--tabbar-bottom)+72px)] md:bottom-5 left-1/2 -translate-x-1/2 z-40">
       <div className="surface-z3 animate-spotlight-in rounded-full px-3 py-1.5 flex items-center gap-2 text-[12px]">
         <span className="font-semibold text-[var(--accent-primary)] tabular-nums pl-1">
           {selectedIds.length} selected
