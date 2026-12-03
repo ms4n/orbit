@@ -13,6 +13,8 @@ import { OpenAISpeechProvider } from "./openai-speech";
  *   AI_EFFORT     reasoning effort, default low (fast, enough for commands)
  *   STT_PROVIDER  openai (default)
  *   STT_MODEL     default gpt-transcribe
+ *   LIVE_STT_MODEL  live transcription while speaking, default gpt-live-transcribe
+ *                   (used by the /live relay in assistant/live.ts)
  */
 export function createChatProvider(env: Env): ChatProvider {
   const provider = (env.AI_PROVIDER ?? "openai").toLowerCase();

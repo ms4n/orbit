@@ -25,6 +25,8 @@ export interface Env {
   ANTHROPIC_API_KEY?: string;
   STT_PROVIDER?: string;
   STT_MODEL?: string;
+  /** Model for live transcription over the realtime relay (default gpt-live-transcribe). */
+  LIVE_STT_MODEL?: string;
 }
 
 export interface AppVariables {

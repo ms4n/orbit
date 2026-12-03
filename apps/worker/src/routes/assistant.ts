@@ -6,7 +6,10 @@ import { requireAuth } from "../middleware/auth";
 import { runAssistant, transcriptionKeywords } from "../assistant/agent";
 import { createChatProvider, createSpeechProvider } from "../assistant/providers";
 import { AssistantError } from "../assistant/types";
+import { LiveUpstreamError, openLiveRelay } from "../assistant/live";
 
+const SPOKEN_COMMAND_PROMPT =
+  "a short spoken command for a personal task app: adding, rescheduling, completing or noting tasks";
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // ~10 min of compressed speech; the provider caps at 25 MB
 
 const contextSchema = z.object({
@@ -48,7 +51,7 @@ assistantRoutes.post("/voice", async (c) => {
 
   const speech = createSpeechProvider(c.env);
   const transcript = await speech.transcribe(audio, {
-    prompt: "a short spoken command for a personal task app: adding, rescheduling, completing or noting tasks",
+    prompt: SPOKEN_COMMAND_PROMPT,
     keywords: await transcriptionKeywords(c.env.DB),
   });
 
@@ -59,3 +62,38 @@ assistantRoutes.post("/voice", async (c) => {
   });
   return c.json({ transcript, ...result });
 });
+
+/**
+ * Live transcription while you speak: a WebSocket relayed to OpenAI realtime
+ * (see assistant/live.ts). The browser sends PCM16 audio and commits turns;
+ * the finished transcript then goes to POST /command like typed text.
+ */
+assistantRoutes.get("/live", async (c) => {
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") throw new AssistantError("Expected a WebSocket upgrade.", 400);
+  // Browsers always send Origin on a WebSocket; only accept our own pages.
+  const origin = c.req.header("Origin");
+  if (origin && !isOwnOrigin(origin, c.req.header("Host"), c.env.APP_URL)) {
+    return c.json({ error: "Forbidden origin" }, 403);
+  }
+  const apiKey = c.env.OPENAI_API_KEY;
+  if (!apiKey) throw new AssistantError("The assistant isn't set up: OPENAI_API_KEY is missing on the server.", 503);
+  try {
+    return await openLiveRelay(apiKey, {
+      model: c.env.LIVE_STT_MODEL || "gpt-live-transcribe",
+      prompt: SPOKEN_COMMAND_PROMPT,
+      keywords: await transcriptionKeywords(c.env.DB),
+    });
+  } catch (err) {
+    if (err instanceof LiveUpstreamError) throw new AssistantError(err.message, 502);
+    throw err;
+  }
+});
+
+function isOwnOrigin(origin: string, host: string | undefined, appUrl: string): boolean {
+  try {
+    const o = new URL(origin);
+    return o.host === host || o.origin === new URL(appUrl).origin;
+  } catch {
+    return false;
+  }
+}
