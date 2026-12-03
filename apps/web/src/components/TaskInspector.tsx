@@ -171,7 +171,7 @@ export function TaskInspector({
         />
 
         {/* Labels on the left, the project on the right */}
-        <div className="-mt-2 flex items-start justify-between gap-3">
+        <div className="-mt-2 max-md:mt-0 flex items-start max-md:items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <LabelChips
               labels={task.labels}
@@ -230,7 +230,7 @@ export function TaskInspector({
                 onChange={(e) => setNewSubtask(e.target.value)}
                 placeholder="Add subtask"
                 aria-label="Add subtask"
-                className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[13px] max-md:!text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
               />
             </form>
           </div>

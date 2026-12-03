@@ -32,7 +32,7 @@ export function ProjectPicker({ projectId, projects, onChange }: ProjectPickerPr
           type="button"
           title="Move to project"
           aria-label={`Project: ${current?.name ?? "Inbox"}. Move to another project`}
-          className="max-w-[160px] h-6 pl-2 pr-1.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium leading-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors duration-150 cursor-pointer"
+          className="max-w-[160px] h-6 max-md:h-8 pl-2 pr-1.5 max-md:pl-2.5 max-md:pr-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] max-md:text-[13px] font-medium leading-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors duration-150 cursor-pointer"
         >
           {current ? (
             <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(current.color) }} />

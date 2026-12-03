@@ -14,7 +14,7 @@ interface LabelChipsProps {
 }
 
 const chipBase =
-  "inline-flex items-center h-6 rounded-full text-[12px] font-medium leading-none transition-colors duration-150";
+  "inline-flex items-center h-6 max-md:h-8 rounded-full text-[12px] max-md:text-[13px] font-medium leading-none transition-colors duration-150";
 
 /**
  * A task's labels as pills right under its title, with a "+" pill that always
@@ -85,7 +85,9 @@ export function LabelChips({ labels, allLabels, onChange, onCreateLabel }: Label
             className={cn(
               chipBase,
               "gap-1 border border-dashed border-[var(--border-strong)] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:border-[var(--text-tertiary)] cursor-pointer",
-              labels.length === 0 ? "pl-2 pr-2.5" : "w-6 justify-center"
+              // Phones: the same solid pill as the project picker beside it.
+              "max-md:border-solid max-md:border-[var(--border-hairline)] max-md:bg-[var(--bg-surface)] max-md:text-[var(--text-secondary)]",
+              labels.length === 0 ? "pl-2 pr-2.5 max-md:pl-2.5 max-md:pr-3" : "w-6 max-md:w-8 justify-center"
             )}
           >
             <Plus className="w-3 h-3" strokeWidth={2} />
