@@ -36,8 +36,12 @@ export async function sendCommand(text: string, signal?: AbortSignal): Promise<A
   return parse(res);
 }
 
-/** Spoken command: the server transcribes it, then runs it like a typed one. */
-export async function sendVoice(audio: Blob, signal?: AbortSignal): Promise<AssistantResult> {
+/**
+ * Spoken command: the server transcribes it, then runs it like a typed one.
+ * `key` stays the same across retries of one recording, so if an earlier try
+ * reached the server the retry gets that result instead of acting twice.
+ */
+export async function sendVoice(audio: Blob, signal?: AbortSignal, key?: string): Promise<AssistantResult> {
   const form = new FormData();
   form.append("audio", audio, "command");
   const ctx = context();
@@ -46,6 +50,7 @@ export async function sendVoice(audio: Blob, signal?: AbortSignal): Promise<Assi
   const res = await fetch("/api/v1/assistant/voice", {
     method: "POST",
     credentials: "include",
+    headers: key ? { "X-Idempotency-Key": `voice:${key}` } : undefined,
     body: form,
     signal,
   });

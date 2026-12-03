@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { idempotencyMiddleware } from "../middleware/idempotency";
 import { z } from "zod";
 import type { AppBindings } from "../env";
 import { requireAuth } from "../middleware/auth";
@@ -17,6 +18,8 @@ const commandSchema = contextSchema.extend({ text: z.string().trim().min(1).max(
 export const assistantRoutes = new Hono<AppBindings>();
 
 assistantRoutes.use("*", requireAuth);
+// A retried voice clip carries the same key, so it never runs twice.
+assistantRoutes.use("*", idempotencyMiddleware);
 
 assistantRoutes.onError((err, c) => {
   if (err instanceof AssistantError) return c.json({ error: err.message }, err.status);

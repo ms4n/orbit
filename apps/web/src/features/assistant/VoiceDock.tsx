@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useTransform } from "motion/react";
-import { ArrowUp, Square, X } from "../../components/ui/Icon";
+import { ArrowUp, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
 import { sendCommand, sendVoice, type AssistantResult } from "./api";
 import { OrbitOrb } from "./OrbitOrb";
 import { useRecorder } from "./useRecorder";
+import { deleteClip, listClips, saveClip, type SavedClip } from "./voiceBackup";
 
 type Phase = "idle" | "listening" | "thinking";
 /** How the current recording started: held (release sends) or hands-free (tap sends). */
@@ -18,6 +19,17 @@ const DOUBLE_TAP_MS = 300;
 /** Holding V longer than this sends on release; a quick press toggles instead. */
 const KEY_HOLD_MS = 350;
 const LISTEN_COLOR = "#97CD45";
+
+/** A recording that didn't reach the assistant. It stays saved until sent or discarded. */
+type Unsent = { clip: SavedClip; reason: string; open: boolean };
+
+function failureReason(err: unknown): string {
+  if (typeof navigator !== "undefined" && !navigator.onLine) return "You're offline.";
+  if (err instanceof TypeError) return "The connection dropped.";
+  return (err as Error)?.message || "Something went wrong.";
+}
+
+const clipLength = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
 interface VoiceDockProps {
   /** Called after the assistant changed something, so the app can refresh. */
@@ -43,6 +55,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   const [typing, setTyping] = useState(false);
   const [text, setText] = useState("");
   const [bubble, setBubble] = useState<Bubble>(null);
+  const [unsent, setUnsent] = useState<Unsent | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bubbleTimer = useRef<number | null>(null);
@@ -63,18 +76,37 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
     if (b) bubbleTimer.current = window.setTimeout(() => setBubble(null), ms);
   }, []);
 
+  /** Offers the next saved recording that hasn't been sent, if any. */
+  const offerNextUnsent = useCallback((reason = "An earlier recording didn't send.") => {
+    listClips()
+      .then((clips) => {
+        if (clips[0]) setUnsent((cur) => cur ?? { clip: clips[0]!, reason, open: true });
+      })
+      .catch(() => {});
+  }, []);
+
   const run = useCallback(
-    async (request: (signal: AbortSignal) => Promise<AssistantResult>) => {
+    async (request: (signal: AbortSignal) => Promise<AssistantResult>, clip?: SavedClip) => {
       setPhase("thinking");
       showBubble(null);
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       try {
         const result = await request(ctrl.signal);
+        if (clip) {
+          await deleteClip(clip.id).catch(() => {});
+          setUnsent(null);
+          offerNextUnsent();
+        }
         if (result.actions.length) onApplied(result);
         showBubble({ kind: "reply", text: result.reply, transcript: result.transcript });
       } catch (err) {
-        if ((err as Error).name !== "AbortError") {
+        if ((err as Error).name === "AbortError") {
+          // You cancelled it on purpose, so the saved copy isn't needed.
+          if (clip) void deleteClip(clip.id).catch(() => {});
+        } else if (clip) {
+          setUnsent({ clip, reason: failureReason(err), open: true });
+        } else {
           showBubble({ kind: "error", text: (err as Error).message || "something went wrong" }, 8000);
         }
       } finally {
@@ -82,7 +114,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
         setPhase("idle");
       }
     },
-    [onApplied, showBubble]
+    [offerNextUnsent, onApplied, showBubble]
   );
 
   const startListening = useCallback(
@@ -90,6 +122,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
       if (phaseRef.current !== "idle" || startPromise.current) return;
       setMode(how);
       setTyping(false);
+      setUnsent((cur) => (cur ? { ...cur, open: false } : cur));
       showBubble(null);
       const p = recorder
         .start()
@@ -110,6 +143,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   );
 
   const finishListening = useCallback(async () => {
+    const seconds = recorder.elapsed;
     // Released before the mic was ready: wait for it, then stop.
     if (startPromise.current && !(await startPromise.current)) return;
     const audio = await recorder.stop();
@@ -118,8 +152,46 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
       showBubble({ kind: "error", text: "didn't catch that, hold a little longer" }, 4000);
       return;
     }
-    await run((signal) => sendVoice(audio, signal));
+    // Keep a copy on this device first, so a bad connection can't lose it.
+    const clip: SavedClip = { id: crypto.randomUUID(), blob: audio, seconds: Math.max(1, seconds), createdAt: Date.now() };
+    await saveClip(clip).catch(() => {});
+    setUnsent(null);
+    if (!navigator.onLine) {
+      setPhase("idle");
+      setUnsent({ clip, reason: "You're offline.", open: true });
+      return;
+    }
+    await run((signal) => sendVoice(clip.blob, signal, clip.id), clip);
   }, [recorder, run, showBubble]);
+
+  const retryUnsent = useCallback(() => {
+    if (!unsent || phaseRef.current !== "idle") return;
+    const { clip } = unsent;
+    if (!navigator.onLine) {
+      setUnsent({ clip, reason: "Still offline. Try again once you're connected.", open: true });
+      return;
+    }
+    setUnsent(null);
+    void run((signal) => sendVoice(clip.blob, signal, clip.id), clip);
+  }, [run, unsent]);
+
+  const discardUnsent = useCallback(() => {
+    if (!unsent) return;
+    void deleteClip(unsent.clip.id).catch(() => {});
+    setUnsent(null);
+    offerNextUnsent();
+  }, [offerNextUnsent, unsent]);
+
+  // Recordings left over from a failed send or a closed app come back on load.
+  useEffect(() => offerNextUnsent(), [offerNextUnsent]);
+
+  // Say so when the connection returns.
+  useEffect(() => {
+    const onOnline = () =>
+      setUnsent((cur) => (cur ? { ...cur, reason: "You're back online.", open: true } : cur));
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, []);
 
   const cancel = useCallback(() => {
     if (phaseRef.current === "listening" || startPromise.current) recorder.cancel();
@@ -329,6 +401,68 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
               )}
             </AnimatePresence>
 
+            {/* A recording that didn't send: grows out of the orb with a retry. */}
+            <AnimatePresence>
+              {unsent?.open && phase === "idle" && !typing && (
+                <motion.div
+                  key="unsent"
+                  role="alert"
+                  className="pointer-events-auto surface-z3 rounded-[18px] p-3.5 w-[min(340px,calc(100vw-32px))] origin-bottom"
+                  initial={{ opacity: 0, scale: 0.4, y: 40 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.5, y: 36 }}
+                  transition={{ type: "spring", stiffness: 420, damping: 30, mass: 0.8 }}
+                >
+                  <div className="flex items-start gap-3">
+                    <span
+                      className="w-9 h-9 shrink-0 rounded-full inline-flex items-center justify-center"
+                      style={{ backgroundColor: "rgba(151, 205, 69, 0.18)", color: "#4A7F0E" }}
+                    >
+                      <WifiOff className="w-4 h-4" strokeWidth={1.75} />
+                    </span>
+                    <div className="flex-1 min-w-0 pt-0.5">
+                      <p className="text-[14px] font-semibold leading-[18px] text-[var(--text-primary)]">Didn't go through</p>
+                      <p className="mt-0.5 text-[12.5px] leading-[17px] text-[var(--text-secondary)]">
+                        {unsent.reason} Your {clipLength(unsent.clip.seconds)} recording is saved on this device.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setUnsent({ ...unsent, open: false })}
+                      aria-label="Later"
+                      title="Later"
+                      className="w-7 h-7 -mr-1 -mt-1 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" strokeWidth={2} />
+                    </button>
+                  </div>
+                  <motion.div
+                    className="mt-3 flex gap-2"
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: 0.08, duration: 0.18 }}
+                  >
+                    <button
+                      type="button"
+                      onClick={retryUnsent}
+                      className="flex-1 h-10 rounded-full inline-flex items-center justify-center gap-1.5 text-[14px] font-semibold text-white active:scale-[0.97] transition-transform cursor-pointer"
+                      style={{ background: "linear-gradient(180deg, #7FB534 0%, #4A7F0E 100%)" }}
+                    >
+                      <RotateCcw className="w-4 h-4" strokeWidth={2} />
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={discardUnsent}
+                      className="h-10 px-4 rounded-full text-[14px] font-medium text-[var(--text-secondary)] bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-[0.97] transition-transform cursor-pointer"
+                    >
+                      Discard
+                    </button>
+                  </motion.div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
             {/* Typing: a slim field above the orb (tap the orb once, or press /). */}
             <AnimatePresence>
               {typing && phase === "idle" && (
@@ -404,6 +538,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
               )}
             </AnimatePresence>
 
+            <div className="relative pointer-events-auto">
             <motion.button
               type="button"
               aria-label={
@@ -433,6 +568,26 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
                 <OrbitOrb phase={phase} />
               </motion.span>
             </motion.button>
+              {/* An unsent recording is waiting: a small badge brings the retry card back. */}
+              <AnimatePresence>
+                {unsent && !unsent.open && phase === "idle" && (
+                  <motion.button
+                    type="button"
+                    key="unsent-badge"
+                    onClick={() => setUnsent({ ...unsent, open: true })}
+                    aria-label="A recording didn't send. Show retry"
+                    title="A recording didn't send"
+                    className="absolute -top-1 -right-1 w-5 h-5 rounded-full inline-flex items-center justify-center bg-[var(--p2-high)] text-white ring-2 ring-[var(--bg-surface)] cursor-pointer"
+                    initial={{ scale: 0 }}
+                    animate={{ scale: 1 }}
+                    exit={{ scale: 0 }}
+                    transition={SPRING}
+                  >
+                    <RotateCcw className="w-3 h-3" strokeWidth={2.25} />
+                  </motion.button>
+                )}
+              </AnimatePresence>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
