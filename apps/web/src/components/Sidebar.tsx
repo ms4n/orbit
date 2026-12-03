@@ -24,6 +24,7 @@ import type { ThemePreference } from "../hooks/useTheme";
 import { Button, Input, Kbd, ProjectDot } from "./ui";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
 import { ProjectMenu } from "./ProjectMenu";
+import { ProfileMenu, type ProfileUser } from "./ProfileMenu";
 
 export type ActiveRoute =
   | { kind: "inbox" }
@@ -55,6 +56,7 @@ interface SidebarProps {
   onUpdateProject: (id: string, data: { name?: string; color?: string }) => void;
   onDeleteProject: (id: string) => void;
   onLogout: () => void;
+  user?: ProfileUser;
 }
 
 export function Sidebar({
@@ -75,6 +77,7 @@ export function Sidebar({
   onUpdateProject,
   onDeleteProject,
   onLogout,
+  user,
 }: SidebarProps) {
   const [addingProject, setAddingProject] = useState(false);
   const [projectName, setProjectName] = useState("");
@@ -265,10 +268,14 @@ export function Sidebar({
           <Palette className="w-3.5 h-3.5" strokeWidth={1.5} /> Design System
         </button>
 
-        <div className="flex items-center justify-between px-1 pt-1">
+        <div className="flex items-center gap-1 pt-1">
+          {user && (
+            <ProfileMenu user={user} onOpenSettings={onOpenSettings} onOpenHelp={onOpenHelp} onLogout={onLogout} />
+          )}
           <Button
             variant="ghost"
             size="icon"
+            className={user ? "shrink-0" : undefined}
             onClick={onCycleTheme}
             title={`Theme: ${themePref} (click to cycle)`}
             aria-label="Cycle theme"
@@ -281,15 +288,11 @@ export function Sidebar({
               <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} />
             )}
           </Button>
-          <Button variant="ghost" size="icon" onClick={onOpenHelp} title="Shortcuts (?)" aria-label="Shortcuts">
-            <HelpCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </Button>
-          <Button variant="ghost" size="icon" onClick={onOpenSettings} title="Settings" aria-label="Settings">
-            <Settings className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </Button>
-          <Button variant="ghost" size="icon" onClick={onLogout} title="Sign out" aria-label="Sign out">
-            <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </Button>
+          {!user && (
+            <Button variant="ghost" size="icon" onClick={onLogout} title="Sign out" aria-label="Sign out">
+              <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </Button>
+          )}
         </div>
       </div>
     </aside>

@@ -349,6 +349,7 @@ export function App() {
           deleteProject.mutate(id);
         }}
         onLogout={logout}
+        user={bootstrapQuery.data?.user}
       />
       </motion.div>
 
@@ -370,6 +371,7 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenViewBuilder={() => setViewBuilderOpen(true)}
         onLogout={logout}
+        user={bootstrapQuery.data?.user}
       />
 
       {route.kind === "design-system" ? (

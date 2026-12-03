@@ -24,6 +24,7 @@ import type { ActiveRoute } from "./Sidebar";
 import { Button, ProjectDot, cn } from "./ui";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
 import { PANEL_FADE, SHEET_SPRING } from "../lib/motion";
+import { Avatar, type ProfileUser } from "./ProfileMenu";
 
 interface MobileDrawerProps {
   open: boolean;
@@ -41,6 +42,7 @@ interface MobileDrawerProps {
   onOpenSettings: () => void;
   onOpenViewBuilder: () => void;
   onLogout: () => void;
+  user?: ProfileUser;
 }
 
 const NAV_ITEMS: Array<{
@@ -74,6 +76,7 @@ export function MobileDrawer({
   onOpenSettings,
   onOpenViewBuilder,
   onLogout,
+  user,
 }: MobileDrawerProps) {
   useEffect(() => {
     if (!open) return;
@@ -211,6 +214,17 @@ export function MobileDrawer({
             </div>
 
             <div className="shrink-0 px-2 pt-2 pb-1 border-t border-[var(--border-hairline)] space-y-0.5">
+              {user && (
+                <div className="flex items-center gap-3 px-3 pt-1 pb-2">
+                  <Avatar user={user} size={36} />
+                  <div className="min-w-0">
+                    <div className="truncate text-[15px] font-medium leading-5 text-[var(--text-primary)]">
+                      {user.name ?? user.email.split("@")[0]}
+                    </div>
+                    <div className="truncate text-[12.5px] leading-4 text-[var(--text-tertiary)]">{user.email}</div>
+                  </div>
+                </div>
+              )}
               <DrawerRow
                 quiet
                 active={route.kind === "trash"}
