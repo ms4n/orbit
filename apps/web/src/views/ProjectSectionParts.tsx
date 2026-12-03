@@ -192,9 +192,9 @@ export function InlineAddTask({ onCreate, dropId, className }: InlineAddTaskProp
               setTitle("");
             }
           }}
-          className="flex items-center gap-2.5 py-1.5"
+          className="flex items-center gap-2.5 max-md:gap-3 py-1.5 max-md:min-h-11"
         >
-          <span className="w-[18px] h-[18px] rounded-[5px] border-[1.5px] border-dashed border-[var(--border-strong)] shrink-0" />
+          <span className="w-[18px] h-[18px] max-md:w-5 max-md:h-5 max-md:rounded-[6px] rounded-[5px] border-[1.5px] border-dashed border-[var(--border-strong)] shrink-0" />
           <input
             autoFocus
             type="text"
@@ -217,9 +217,9 @@ export function InlineAddTask({ onCreate, dropId, className }: InlineAddTaskProp
         <button
           type="button"
           onClick={() => setAdding(true)}
-          className="inline-flex items-center gap-2 py-1.5 text-[13px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
+          className="inline-flex items-center gap-2 max-md:gap-3 py-1.5 max-md:min-h-11 max-md:w-full text-[13px] max-md:text-[15px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
         >
-          <Plus className="w-3.5 h-3.5" strokeWidth={1.75} /> Add task
+          <Plus className="w-3.5 h-3.5 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.75} /> Add task
         </button>
       )}
     </div>

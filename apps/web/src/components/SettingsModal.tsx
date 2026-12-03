@@ -75,8 +75,9 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
       title="Orbit Settings"
       className="max-w-[620px] p-5 space-y-4"
     >
-      <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-3">
-        <div className="flex items-center gap-1.5">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
+        {/* Phones: the tabs scroll sideways so Done stays reachable. */}
+        <div className="min-w-0 flex items-center gap-1.5 max-md:overflow-x-auto [scrollbar-width:none]">
           {(
             [
               ["mcp", "MCP & Tokens", KeyRound],
@@ -89,6 +90,7 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
               key={id}
               size="sm"
               variant={tab === id ? "subtle" : "ghost"}
+              className="shrink-0 whitespace-nowrap max-md:h-8"
               onClick={() => setTab(id)}
             >
               <Icon className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -96,7 +98,7 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
             </Button>
           ))}
         </div>
-        <Button size="sm" variant="ghost" onClick={onClose}>Done</Button>
+        <Button size="sm" variant="ghost" className="shrink-0 max-md:h-8" onClick={onClose}>Done</Button>
       </div>
 
       {tab === "mcp" && (

@@ -11,6 +11,7 @@ import {
 import { Badge, Button, Kbd, ProjectDot, SpotlightDialog } from "./ui";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/Popover";
 import { paletteVar } from "../lib/colors";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 
 interface QuickCaptureModalProps {
   open: boolean;
@@ -32,6 +33,7 @@ export function QuickCaptureModal({
   onCreate,
 }: QuickCaptureModalProps) {
   const [raw, setRaw] = useState("");
+  const isDesktop = useMediaQuery("(min-width: 768px)");
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [justAdded, setJustAdded] = useState(false);
   const [pickedProjectId, setPickedProjectId] = useState<string | null>(defaultProjectId ?? null);
@@ -176,7 +178,9 @@ export function QuickCaptureModal({
               submit(e.metaKey || e.ctrlKey);
             }
           }}
-          placeholder="New task... (#project, @label, p1–p4, tom, due:fri, 15m, !waiting)"
+          enterKeyHint="done"
+          // The full token hint does not fit a phone; the suggestions below cover it.
+          placeholder={isDesktop ? "New task... (#project, @label, p1–p4, tom, due:fri, 15m, !waiting)" : "New task…  #project  @label  p1  tom"}
           className="w-full bg-transparent text-[15px] leading-[22px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
         />
 
@@ -244,7 +248,7 @@ export function QuickCaptureModal({
       </div>
 
       <div
-        className="flex items-center justify-between px-4 py-2.5 orbit-meta text-[var(--text-secondary)]"
+        className="flex items-center justify-between gap-3 px-4 py-2.5 orbit-meta text-[var(--text-secondary)]"
         style={{ borderTop: "1px solid var(--border-hairline)" }}
       >
         <div className="flex items-center gap-3 min-w-0">
@@ -253,7 +257,7 @@ export function QuickCaptureModal({
               <button
                 type="button"
                 title="Project"
-                className="inline-flex items-center gap-1.5 max-w-[160px] px-2 py-1 -ml-1 rounded-[7px] text-[12px] font-medium text-[var(--text-primary)] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] cursor-pointer"
+                className="inline-flex items-center gap-1.5 max-w-[160px] px-2 py-1 max-md:px-3 max-md:h-9 max-md:text-[13.5px] max-md:rounded-full -ml-1 rounded-[7px] text-[12px] font-medium text-[var(--text-primary)] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] cursor-pointer"
               >
                 {effectiveProject ? (
                   <ProjectDot color={effectiveProject.color} />
@@ -294,10 +298,10 @@ export function QuickCaptureModal({
             </span>
           ) : (
             <>
-              <span>
+              <span className="max-md:hidden">
                 <Kbd>↵</Kbd> Save
               </span>
-              <span>
+              <span className="max-md:hidden">
                 <Kbd>⌘↵</Kbd> Save &amp; next
               </span>
             </>
@@ -306,6 +310,7 @@ export function QuickCaptureModal({
         <Button
           variant="primary"
           size="sm"
+          className="shrink-0 max-md:h-9 max-md:px-4 max-md:text-[13.5px] max-md:rounded-full"
           onClick={() => submit(false)}
           disabled={!parsed.title.trim()}
         >

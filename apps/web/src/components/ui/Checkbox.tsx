@@ -43,7 +43,9 @@ export function Checkbox({
           "background-color var(--duration-check) var(--ease-orbit), border-color var(--duration-check) var(--ease-orbit)",
       }}
       className={cn(
-        "w-[18px] h-[18px] shrink-0 rounded-[5px] border-[1.5px] flex items-center justify-center cursor-pointer",
+        "relative w-[18px] h-[18px] max-md:w-5 max-md:h-5 max-md:rounded-[6px] shrink-0 rounded-[5px] border-[1.5px] flex items-center justify-center cursor-pointer",
+        // Phones: an invisible 44px hit area around the box.
+        "max-md:before:absolute max-md:before:-inset-3 max-md:before:content-['']",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]",
         className
       )}

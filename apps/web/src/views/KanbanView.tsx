@@ -20,7 +20,7 @@ export function KanbanView({
   ];
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 px-6 pb-12 max-w-[960px] mx-auto">
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4 px-4 md:px-6 pb-12 max-w-[960px] mx-auto">
       {columns.map((col) => {
         const items = tasks.filter((t) => t.status === col.key);
         return (

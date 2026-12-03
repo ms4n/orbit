@@ -40,7 +40,7 @@ export function CalendarView({ tasks, todayIso, onSelectTask, onCreateOnDate }: 
   }
 
   return (
-    <div className="px-6 pb-12 max-w-[960px] mx-auto">
+    <div className="px-3 md:px-6 pb-12 max-w-[960px] mx-auto">
       {/* Quiet month toolbar: secondary to the view title above */}
       <div className="flex items-center justify-between mt-1 mb-4">
         <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
@@ -82,7 +82,7 @@ export function CalendarView({ tasks, todayIso, onSelectTask, onCreateOnDate }: 
       {/* Weekday labels sit above the grid, unboxed */}
       <div className="grid grid-cols-7 mb-1.5">
         {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
-          <div key={d} className="px-2 text-[11px] font-medium text-[var(--text-tertiary)]">
+          <div key={d} className="px-2 max-md:px-1.5 text-[11px] font-medium text-[var(--text-tertiary)]">
             {d}
           </div>
         ))}
@@ -110,7 +110,7 @@ export function CalendarView({ tasks, todayIso, onSelectTask, onCreateOnDate }: 
                   : undefined
               }
               className={[
-                "group min-h-[92px] bg-[var(--bg-surface)] p-1.5 space-y-1 transition-colors duration-100",
+                "group min-h-[92px] bg-[var(--bg-surface)] p-1.5 max-md:p-1 space-y-1 transition-colors duration-100",
                 iso
                   ? "cursor-pointer hover:bg-[color-mix(in_srgb,var(--bg-surface)_96%,var(--text-primary))] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                   : "",
@@ -141,7 +141,7 @@ export function CalendarView({ tasks, todayIso, onSelectTask, onCreateOnDate }: 
                     e.stopPropagation();
                     onSelectTask(t.id);
                   }}
-                  className="block w-full text-left truncate px-1.5 py-0.5 rounded-[4px] text-[11px] bg-[var(--accent-soft)] text-[var(--accent-primary)] hover:opacity-80 cursor-pointer"
+                  className="block w-full text-left truncate max-md:text-clip px-1.5 max-md:px-1 py-0.5 rounded-[4px] text-[11px] max-md:text-[10px] bg-[var(--accent-soft)] text-[var(--accent-primary)] hover:opacity-80 cursor-pointer"
                 >
                   {t.title}
                 </button>

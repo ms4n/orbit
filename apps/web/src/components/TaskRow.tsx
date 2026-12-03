@@ -110,8 +110,8 @@ export function TaskRow({
         outline: multiSelected ? "1px solid var(--accent-primary)" : undefined,
       }}
       className={cn(
-        "group flex items-center gap-2.5 px-2.5 rounded-[var(--radius-row)] cursor-pointer select-none",
-        "min-h-[52px] md:min-h-[44px] hover:bg-[var(--bg-hover)]",
+        "group flex items-center gap-2.5 max-md:gap-3 px-2.5 rounded-[var(--radius-row)] cursor-pointer select-none",
+        "min-h-[52px] md:min-h-[44px] max-md:py-2 hover:bg-[var(--bg-hover)] max-md:active:bg-[var(--bg-active)]",
         completing ? "opacity-50" : "opacity-100"
       )}
     >
