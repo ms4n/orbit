@@ -1,0 +1,74 @@
+/**
+ * Provider-neutral contracts for the Orbit assistant.
+ *
+ * The agent, tools and routes only ever talk to these interfaces, so switching
+ * AI vendors means adding one adapter in ./providers and pointing AI_PROVIDER at it.
+ */
+
+export interface JsonSchema {
+  type: "object";
+  properties: Record<string, unknown>;
+  required?: string[];
+  additionalProperties?: boolean;
+}
+
+/** A tool the model may call. `parameters` is plain JSON Schema, accepted by every vendor. */
+export interface ToolSpec {
+  name: string;
+  description: string;
+  parameters: JsonSchema;
+}
+
+export interface ToolCall {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface ToolResult {
+  ok: boolean;
+  /** Sent back to the model as the tool output. */
+  output: unknown;
+}
+
+export type ToolExecutor = (call: ToolCall) => Promise<ToolResult>;
+
+export interface ToolLoopInput {
+  system: string;
+  userText: string;
+  tools: ToolSpec[];
+  execute: ToolExecutor;
+  /** Upper bound on model round-trips, to stop runaway loops. */
+  maxSteps: number;
+}
+
+/** Text + tool-calling model. Each adapter runs the loop in its own native message format. */
+export interface ChatProvider {
+  readonly id: string;
+  readonly model: string;
+  runToolLoop(input: ToolLoopInput): Promise<{ reply: string }>;
+}
+
+/** Speech-to-text for a finished recording. */
+export interface SpeechProvider {
+  readonly id: string;
+  readonly model: string;
+  transcribe(audio: Blob, options?: { prompt?: string; keywords?: string[] }): Promise<string>;
+}
+
+/** Errors safe to show the user. Never include secrets in `message`. */
+export class AssistantError extends Error {
+  constructor(
+    message: string,
+    public status: 400 | 413 | 422 | 500 | 502 | 503 = 502
+  ) {
+    super(message);
+  }
+}
+
+/** What the assistant did, for the UI to show and refresh from. */
+export interface AssistantAction {
+  type: "created" | "updated" | "completed" | "deleted" | "project_created";
+  taskId?: string;
+  title: string;
+  scheduledDate?: string | null;
+}
