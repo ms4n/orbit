@@ -456,7 +456,6 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
         <span />
         <span />
       </motion.div>
-      <div className="status-shade" aria-hidden="true" />
 
       <AnimatePresence>
         {!hidden && (

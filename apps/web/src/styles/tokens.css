@@ -159,33 +159,24 @@ select:not([multiple]) {
 }
 
 /*
- * Floating panels on phones (bottom sheet, menu drawer) sit --float-gap inside
- * the app's 18px rounded corners. Where a panel meets a corner its radius is
- * that corner's minus the gap, so the two curves stay parallel (Apple's
- * "concentric" rule for iOS 26 sheets).
+ * Floating panels on phones (bottom sheet, menu drawer). The app sits in a
+ * 6px frame with 18px top corners; the bottom corners follow the screen's own
+ * curve when the home indicator is there (see .voice-frame). Panels float a
+ * small gap inside that frame, and where a panel meets a frame corner its
+ * radius is the frame's minus the gap, so the two curves stay parallel
+ * (Apple's "concentric" rule for iOS 26 sheets).
  */
 :root {
   /* Phone tab bar's distance from the bottom: tucked into the home indicator
      area (as iOS's own floating tab bars are), never closer than 14px. */
   --tabbar-bottom: max(calc(env(safe-area-inset-bottom, 0px) - 12px), 14px);
-  --float-gap: 6px;
-  --float-edge: var(--float-gap);
+  --float-frame: 6px;
+  --float-gap: 2px;
+  --float-edge: calc(var(--float-frame) + var(--float-gap));
   --float-r-top: calc(18px - var(--float-gap));
-  --float-r-bottom: var(--float-r-top);
-}
-/* Light theme under a translucent status bar: iOS draws its text white, so
-   give it a soft shade to sit on. */
-.status-shade {
-  display: none;
-}
-.ios-standalone[data-theme="light"] .status-shade {
-  display: block;
-  position: fixed;
-  inset: 0 0 auto 0;
-  height: calc(env(safe-area-inset-top) + 10px);
-  z-index: 65;
-  pointer-events: none;
-  background: linear-gradient(rgba(0, 0, 0, 0.32), rgba(0, 0, 0, 0));
+  --float-r-bottom: calc(
+    max(18px, calc(env(safe-area-inset-bottom, 0px) + 14px - var(--float-frame))) - var(--float-gap)
+  );
 }
 
 /*

@@ -40,12 +40,14 @@
   }
 }
 
-/* ---- The screen corners ---------------------------------------------- */
+/* ---- The screen frame ------------------------------------------------- */
 /*
- * The app runs to the screen edges; this only rounds its corners, by painting
- * everything outside a rounded box with a huge spread shadow.
+ * The whole app sits in a thin rounded inset on phones. The inner box paints
+ * everything outside itself with a huge spread shadow. (While Orbit listens,
+ * the bottom glow below shows it, not this frame.)
  */
 .voice-frame {
+  --frame-w: 6px;
   --frame-r: 18px;
   position: fixed;
   inset: 0;
@@ -54,14 +56,23 @@
   overflow: hidden;
 }
 @media (min-width: 768px) {
+  /* Desktop already floats its panels in a padded shell. */
   .voice-frame {
+    --frame-w: 0px;
     --frame-r: 14px;
   }
 }
 .voice-frame > div {
+  /*
+   * Bottom corners follow the phone's screen corners. With the home indicator
+   * (installed app, Face ID iPhones) the page reaches the bottom of the glass,
+   * where the screen's own curve (about inset + 14px) would clip a small radius.
+   * Elsewhere the inset is 0 and this falls back to --frame-r.
+   */
+  --frame-rb: max(var(--frame-r), calc(env(safe-area-inset-bottom, 0px) + 14px - var(--frame-w)));
   position: absolute;
-  inset: 0;
-  border-radius: var(--frame-r);
+  inset: var(--frame-w);
+  border-radius: var(--frame-r) var(--frame-r) var(--frame-rb) var(--frame-rb);
   box-shadow: 0 0 0 100vmax var(--frame-idle);
 }
 
