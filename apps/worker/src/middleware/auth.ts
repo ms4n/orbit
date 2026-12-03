@@ -1,7 +1,21 @@
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { createMiddleware } from "hono/factory";
 import type { Context } from "hono";
-import type { AppBindings, SessionUser } from "../env";
+import type { AppBindings, Env, SessionUser } from "../env";
+
+/** OWNER_EMAIL plus ALLOWED_EMAILS, lowercased. */
+export function allowedEmails(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS">): Set<string> {
+  return new Set(
+    `${env.OWNER_EMAIL ?? ""},${env.ALLOWED_EMAILS ?? ""}`
+      .split(/[\s,]+/)
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+export function isAllowedEmail(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS">, email: string): boolean {
+  return allowedEmails(env).has(email.toLowerCase());
+}
 
 const SESSION_COOKIE = "orbit_session";
 const OAUTH_STATE_COOKIE = "orbit_oauth_state";
@@ -137,7 +151,7 @@ export const requireAuth = createMiddleware<AppBindings>(async (c, next) => {
     return c.json({ error: "Session expired" }, 401);
   }
 
-  if (payload.email.toLowerCase() !== c.env.OWNER_EMAIL.toLowerCase()) {
+  if (!isAllowedEmail(c.env, payload.email)) {
     clearSessionCookie(c);
     return c.json({ error: "Forbidden: account not allowlisted" }, 403);
   }

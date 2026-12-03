@@ -11,6 +11,8 @@ export interface Env {
   ASSETS?: Fetcher;
   APP_URL: string;
   OWNER_EMAIL: string;
+  /** More Google accounts allowed to sign in, comma or space separated. They share the owner's data. */
+  ALLOWED_EMAILS?: string;
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   SESSION_SECRET: string;
