@@ -71,7 +71,7 @@ export function BottomSheet({ label, onClose, children }: BottomSheetProps) {
           className="fixed inset-x-0 bottom-0 z-50 flex flex-col px-[var(--float-edge)] pb-[var(--float-edge)] outline-none max-h-[calc(100dvh-env(safe-area-inset-top)-36px)]"
         >
           <Drawer.Title className="sr-only">{label}</Drawer.Title>
-          <div className="surface-z3 flex-1 min-h-0 flex flex-col overflow-hidden rounded-t-[22px] rounded-b-[var(--float-r-bottom)] pb-[max(calc(env(safe-area-inset-bottom)-var(--float-edge)),8px)]">
+          <div className="surface-z3 flex-1 min-h-0 flex flex-col overflow-hidden rounded-t-[22px] rounded-b-[var(--float-r-bottom)] pb-[max(calc(env(safe-area-inset-bottom)-var(--float-edge)-8px),8px)]">
             <div className="shrink-0 h-6 flex items-center justify-center cursor-grab active:cursor-grabbing">
               <span className="w-9 h-[5px] rounded-full bg-[var(--text-tertiary)] opacity-60" />
             </div>

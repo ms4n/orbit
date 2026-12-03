@@ -127,7 +127,7 @@ export function MobileDrawer({
             role="dialog"
             aria-label="Menu"
             // Floats inside the app frame: each corner runs parallel to the frame corner beside it.
-            className="surface-z3 absolute inset-y-[var(--float-edge)] left-[var(--float-edge)] w-[300px] max-w-[84vw] rounded-t-[var(--float-r-top)] rounded-b-[var(--float-r-bottom)] flex flex-col overflow-hidden touch-pan-y select-none pl-[2px] pt-[max(calc(env(safe-area-inset-top)-var(--float-edge)),2px)] pb-[max(calc(env(safe-area-inset-bottom)-var(--float-edge)),4px)]"
+            className="surface-z3 absolute inset-y-[var(--float-edge)] left-[var(--float-edge)] w-[300px] max-w-[84vw] rounded-t-[var(--float-r-top)] rounded-b-[var(--float-r-bottom)] flex flex-col overflow-hidden touch-pan-y select-none pl-[2px] pt-[max(calc(env(safe-area-inset-top)-var(--float-edge)),2px)] pb-[max(calc(env(safe-area-inset-bottom)-var(--float-edge)-8px),4px)]"
             initial={{ x: "calc(-100% - 12px)" }}
             animate={{ x: 0 }}
             exit={{ x: "calc(-100% - 12px)" }}

@@ -168,7 +168,7 @@ select:not([multiple]) {
  */
 :root {
   --float-frame: 6px;
-  --float-gap: 4px;
+  --float-gap: 2px;
   --float-edge: calc(var(--float-frame) + var(--float-gap));
   --float-r-top: calc(18px - var(--float-gap));
   --float-r-bottom: calc(
