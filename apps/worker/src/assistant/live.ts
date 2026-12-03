@@ -71,7 +71,8 @@ export async function openLiveRelay(apiKey: string, options: LiveOptions): Promi
     let detail = "";
     try {
       const body = (await res.json()) as { error?: { message?: string } };
-      detail = body.error?.message ?? "";
+      // A 401's message quotes part of the key, so it is never logged.
+      if (res.status !== 401) detail = body.error?.message ?? "";
     } catch {}
     console.error(`[assistant] live upstream refused (${res.status})${detail ? `: ${detail}` : ""}`);
     throw new LiveUpstreamError(res.status === 401 ? "The AI provider rejected the API key." : `AI provider error (${res.status})`);

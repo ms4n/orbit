@@ -92,9 +92,10 @@ async function toAssistantError(res: Response): Promise<AssistantError> {
   let detail = "";
   try {
     const body = (await res.json()) as { error?: { message?: string } };
-    detail = body.error?.message ?? "";
+    // A 401's message quotes part of the key, so it is never logged or returned.
+    if (res.status !== 401) detail = body.error?.message ?? "";
   } catch {}
-  console.error(`[assistant] OpenAI ${res.status}: ${detail}`);
+  console.error(`[assistant] OpenAI ${res.status}${detail ? `: ${detail}` : ""}`);
   if (res.status === 401) return new AssistantError("The AI provider rejected the API key.", 502);
   if (res.status === 429) return new AssistantError("The AI provider is rate limiting us. Try again in a moment.", 503);
   return new AssistantError(`AI provider error (${res.status})${detail ? `: ${detail}` : ""}`, 502);
