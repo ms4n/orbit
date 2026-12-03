@@ -31,7 +31,8 @@ export function SpotlightDialog({
             "w-[calc(100%-2rem)] max-w-[560px] overflow-hidden focus:outline-none",
             // Phones: sit near the top so the keyboard never covers it, and scroll if tall.
             "top-[calc(env(safe-area-inset-top)+20px)] md:top-[22vh]",
-            "max-md:max-h-[calc(100dvh-env(safe-area-inset-top)-40px)] max-md:overflow-y-auto",
+            // The bottom margin clears the home indicator, so the corners never meet the screen's curve.
+            "max-md:max-h-[calc(100dvh-env(safe-area-inset-top)-20px-max(env(safe-area-inset-bottom),20px))] max-md:overflow-y-auto",
             className
           )}
         >
