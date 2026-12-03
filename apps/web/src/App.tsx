@@ -32,6 +32,7 @@ import { TaskListView, buildSections } from "./views/TaskListView";
 import { nextProjectColor } from "./lib/colors";
 import { VoiceDock } from "./features/assistant";
 import { TrashView } from "./views/TrashView";
+import { haptic } from "./lib/haptics";
 
 export function App() {
   const {
@@ -388,7 +389,10 @@ export function App() {
       ) : route.kind === "trash" ? (
         <TrashView
           onRestored={() => bootstrapQuery.refetch()}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenMobileMenu={() => {
+            haptic("light");
+            setMobileMenuOpen(true);
+          }}
         />
       ) : (
         <TaskListView
@@ -409,7 +413,10 @@ export function App() {
           selectedTaskId={selectedTaskId}
           multiSelectedIds={multiSelectedIds}
           activeProjectId={route.kind === "project" ? route.projectId : undefined}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenMobileMenu={() => {
+            haptic("light");
+            setMobileMenuOpen(true);
+          }}
           onQuickCapture={() => setQuickCaptureOpen(true)}
           projects={projects}
           onUpdateTask={(id, data) => updateTask.mutate({ id, data })}

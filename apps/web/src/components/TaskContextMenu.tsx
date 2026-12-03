@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import * as Menu from "@radix-ui/react-context-menu";
 import { addDays, type Project, type Task, type TaskPriority, type UpdateTaskInput } from "@orbit/shared";
 import { cssColor } from "../lib/colors";
 import { cn } from "./ui";
+import { haptic } from "../lib/haptics";
 import { Calendar, CalendarDays, Check, ChevronRight, Flag, Folder, Inbox, Sun, Trash2 } from "./ui/Icon";
 
 interface TaskContextMenuProps {
@@ -59,9 +60,11 @@ export function TaskContextMenu({
     { label: "Next week", date: addDays(todayIso, 7), icon: Calendar },
   ];
 
+  const press = useLongPress();
+
   return (
     <Menu.Root>
-      <Menu.Trigger asChild>
+      <Menu.Trigger asChild {...press}>
         <div>{children}</div>
       </Menu.Trigger>
       <Menu.Portal>
@@ -163,4 +166,54 @@ export function TaskContextMenu({
       </Menu.Portal>
     </Menu.Root>
   );
+}
+
+/** How long a finger rests on a task before its menu opens (Radix waits 700ms). */
+const LONG_PRESS_MS = 380;
+/** A finger can drift this far and still count as holding still. */
+const LONG_PRESS_SLOP = 10;
+
+/**
+ * A quicker touch long-press for the menu. When it fires it sends the row a
+ * `contextmenu` event at the finger, which opens the Radix menu there, plays a
+ * firm tick, and swallows the click that lifting the finger would otherwise
+ * send (so the task doesn't open as well). Mouse right-click is untouched.
+ */
+function useLongPress() {
+  const state = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
+  const firedAt = useRef(0);
+
+  const clear = () => {
+    if (state.current) window.clearTimeout(state.current.timer);
+    state.current = null;
+  };
+
+  return {
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.pointerType === "mouse") return;
+      clear();
+      const target = e.currentTarget;
+      const { clientX: x, clientY: y } = e;
+      const timer = window.setTimeout(() => {
+        state.current = null;
+        firedAt.current = Date.now();
+        haptic("medium");
+        target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      }, LONG_PRESS_MS);
+      state.current = { timer, x, y, fired: false };
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const s = state.current;
+      if (s && Math.hypot(e.clientX - s.x, e.clientY - s.y) > LONG_PRESS_SLOP) clear();
+    },
+    onPointerUp: clear,
+    onPointerCancel: clear,
+    onClickCapture: (e: React.MouseEvent) => {
+      // The lift after a long press is not a tap.
+      if (Date.now() - firedAt.current < 800) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+  };
 }

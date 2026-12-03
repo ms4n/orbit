@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import { haptic, type Haptic } from "../lib/haptics";
 import {
   getLocalToday,
   type BootstrapPayload,
@@ -157,6 +158,7 @@ export function useOrbitData() {
 
   const triggerUndo = useCallback(async () => {
     if (!undoToast) return;
+    haptic("light");
     const action = undoToast;
     setUndoToast(null);
     await action.undo();
@@ -495,12 +497,12 @@ export function useOrbitData() {
     undoToast,
     dismissUndo: () => setUndoToast(null),
     triggerUndo,
-    createTask,
+    createTask: withHaptic(createTask, "light"),
     updateTask,
     bulkUpdateTasks,
-    completeTask,
-    reopenTask,
-    deleteTask,
+    completeTask: withHaptic(completeTask, "medium"),
+    reopenTask: withHaptic(reopenTask, "light"),
+    deleteTask: withHaptic(deleteTask, "medium"),
     createProject,
     updateProject,
     deleteProject,
@@ -512,4 +514,25 @@ export function useOrbitData() {
     createReminder,
     deleteReminder,
   };
+}
+
+/**
+ * The same mutation, with a haptic played the moment it is called: while the
+ * tap is still being handled, which iOS needs for its tick.
+ */
+function withHaptic<TData, TError, TVars, TCtx>(
+  m: UseMutationResult<TData, TError, TVars, TCtx>,
+  kind: Haptic
+): UseMutationResult<TData, TError, TVars, TCtx> {
+  return {
+    ...m,
+    mutate: ((...args: Parameters<typeof m.mutate>) => {
+      haptic(kind);
+      m.mutate(...args);
+    }) as typeof m.mutate,
+    mutateAsync: ((...args: Parameters<typeof m.mutateAsync>) => {
+      haptic(kind);
+      return m.mutateAsync(...args);
+    }) as typeof m.mutateAsync,
+  } as UseMutationResult<TData, TError, TVars, TCtx>;
 }

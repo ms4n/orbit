@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePresence } from "motion/react";
 import { Drawer } from "vaul";
+import { haptic } from "../../lib/haptics";
 
 interface BottomSheetProps {
   label: string;
@@ -54,6 +55,7 @@ export function BottomSheet({ label, onClose, children }: BottomSheetProps) {
       open={open}
       onOpenChange={(next) => {
         if (next) return;
+        haptic("light");
         setOpen(false);
         onClose();
       }}

@@ -15,10 +15,17 @@
           .querySelector('meta[name="viewport"]')
           .setAttribute("content", "width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover");
       }
+      // Installed on an iPhone (the light-theme status bar shade keys off this).
+      (function () {
+        var n = navigator;
+        var standalone = n.standalone || (window.matchMedia && matchMedia("(display-mode: standalone)").matches);
+        if (/iPhone|iPod/.test(n.userAgent) && standalone) document.documentElement.classList.add("ios-standalone");
+      })();
     </script>
     <meta name="theme-color" content="#F5F5F7" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <!-- Installed on iPhone: the app runs under the status bar, padded by the safe area. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Orbit" />
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
     <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png" />

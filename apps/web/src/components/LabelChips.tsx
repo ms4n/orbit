@@ -3,6 +3,7 @@ import type { Label } from "@orbit/shared";
 import { cssColor } from "../lib/colors";
 import { Popover, PopoverContent, PopoverTrigger, cn } from "./ui";
 import { Check, Plus, X } from "./ui/Icon";
+import { haptic } from "../lib/haptics";
 
 interface LabelChipsProps {
   /** Labels on this task. */
@@ -30,6 +31,7 @@ export function LabelChips({ labels, allLabels, onChange, onCreateLabel }: Label
   const exact = allLabels.find((l) => l.name.toLowerCase() === clean.toLowerCase());
 
   const toggle = (id: string) => {
+    haptic("light");
     const next = new Set(attached);
     if (next.has(id)) next.delete(id);
     else next.add(id);

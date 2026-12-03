@@ -46,6 +46,7 @@ import {
 } from "../components/ui";
 import { KanbanView } from "./KanbanView";
 import { CalendarView } from "./CalendarView";
+import { haptic } from "../lib/haptics";
 
 export interface TaskSection {
   id: string;
@@ -402,7 +403,10 @@ export function TaskListView({
                     key={mode}
                     type="button"
                     title={label}
-                    onClick={() => setDisplayMode(mode)}
+                    onClick={() => {
+                      if (!on) haptic("light");
+                      setDisplayMode(mode);
+                    }}
                     aria-label={label}
                     aria-pressed={on}
                     className={cn(

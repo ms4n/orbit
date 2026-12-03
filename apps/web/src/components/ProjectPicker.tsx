@@ -3,6 +3,7 @@ import type { Project } from "@orbit/shared";
 import { cssColor } from "../lib/colors";
 import { Popover, PopoverContent, PopoverTrigger, cn } from "./ui";
 import { Check, ChevronDown, Inbox } from "./ui/Icon";
+import { haptic } from "../lib/haptics";
 
 interface ProjectPickerProps {
   projectId: string | null;
@@ -22,7 +23,10 @@ export function ProjectPicker({ projectId, projects, onChange }: ProjectPickerPr
 
   const pick = (id: string | null) => {
     setOpen(false);
-    if (id !== projectId) onChange(id);
+    if (id !== projectId) {
+      haptic("light");
+      onChange(id);
+    }
   };
 
   return (

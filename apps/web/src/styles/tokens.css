@@ -178,6 +178,20 @@ select:not([multiple]) {
   );
   --float-r-top: var(--float-r-bottom);
 }
+/* Light theme under the translucent status bar: iOS draws its text white, so
+   give it a soft shade to sit on. */
+.status-shade {
+  display: none;
+}
+.ios-standalone[data-theme="light"] .status-shade {
+  display: block;
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: calc(env(safe-area-inset-top) + 10px);
+  z-index: 65;
+  pointer-events: none;
+  background: linear-gradient(rgba(0, 0, 0, 0.32), rgba(0, 0, 0, 0));
+}
 
 /*
  * Installed desktop app (Chrome/Edge) with Window Controls Overlay: the app

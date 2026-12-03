@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useSpring, useTransform } from "motion/react";
+import { AnimatePresence, motion, useMotionValueEvent, useSpring, useTransform } from "motion/react";
+import { haptic } from "../../lib/haptics";
 import { ArrowUp, Mic, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
 import { sendCommand, sendVoice, type AssistantResult } from "./api";
 import { classifyMicError, micSettingsSteps, requestMic, type MicProblem } from "./micPermission";
@@ -95,6 +96,24 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
 
   // The orb swells a little with your voice.
   const voiceScale = useTransform(recorder.level, (v) => 1 + v * 0.08);
+  // A light tick on each beat of your voice (a rise after a dip), at most a few
+  // per second, so you can feel it listening without it buzzing.
+  const voiceBeat = useRef({ armed: true, last: 0 });
+  useMotionValueEvent(recorder.level, "change", (v) => {
+    if (phaseRef.current !== "listening") return;
+    const beat = voiceBeat.current;
+    if (v < 0.14) {
+      beat.armed = true;
+      return;
+    }
+    const now = performance.now();
+    if (beat.armed && v > 0.3 && now - beat.last > 220) {
+      beat.armed = false;
+      beat.last = now;
+      haptic("light");
+    }
+  });
+
   // The bottom glow rises with your voice, smoothed so it flows rather than flickers.
   const glowLevel = useSpring(useTransform(recorder.level, (v) => Math.min(1, v * 1.6)), {
     stiffness: 180,
@@ -130,6 +149,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
           offerNextUnsent();
         }
         if (result.actions.length) onApplied(result);
+        haptic("success");
         showBubble({ kind: "reply", text: result.reply, transcript: result.transcript });
       } catch (err) {
         if ((err as Error).name === "AbortError") {
@@ -138,6 +158,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
         } else if (clip) {
           setUnsent({ clip, reason: failureReason(err), open: true });
         } else {
+          haptic("warning");
           showBubble({ kind: "error", text: (err as Error).message || "something went wrong" }, 8000);
         }
       } finally {
@@ -152,6 +173,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   const startListening = useCallback(
     (how: Mode) => {
       if (phaseRef.current !== "idle" || startPromise.current) return;
+      haptic("medium");
       setMode(how);
       setTyping(false);
       setUnsent((cur) => (cur ? { ...cur, open: false } : cur));
@@ -184,6 +206,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   const finishListening = useCallback(async () => {
     if (finishing.current) return;
     finishing.current = true;
+    haptic("light");
     const gen = generation.current;
     try {
       const seconds = recorder.elapsed;
@@ -255,6 +278,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   }, []);
 
   const cancel = useCallback(() => {
+    haptic("light");
     generation.current++;
     if (phaseRef.current === "listening" || startPromise.current) recorder.cancel();
     cancelLive();
@@ -445,6 +469,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
       <div className="voice-frame" aria-hidden="true">
         <div />
       </div>
+      <div className="status-shade" aria-hidden="true" />
       <motion.div
         className="voice-glow"
         data-active={active}
