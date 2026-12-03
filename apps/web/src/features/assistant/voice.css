@@ -40,17 +40,14 @@
   }
 }
 
-/* ---- The screen frame ------------------------------------------------- */
+/* ---- The screen corners ---------------------------------------------- */
 /*
- * At rest the app runs to the screen edges and only its corners are rounded.
- * While Orbit is listening or working a green frame grows in, so it is
- * obvious at a glance on a phone. The inner box paints everything outside
- * itself with a huge spread shadow.
+ * The app runs to the screen edges; this only rounds its corners, by painting
+ * everything outside a rounded box with a huge spread shadow. Installed on an
+ * iPhone the radius is the screen's own (--screen-r, set in index.html).
  */
 .voice-frame {
-  --frame-w: 0px;
   --frame-r: 18px;
-  --frame-c: var(--frame-idle);
   position: fixed;
   inset: 0;
   z-index: 70;
@@ -58,57 +55,108 @@
   overflow: hidden;
 }
 @media (min-width: 768px) {
-  /* Desktop already floats its panels in a padded shell. */
   .voice-frame {
-    --frame-w: 0px;
     --frame-r: 14px;
   }
 }
-.voice-frame[data-active="true"] {
-  --frame-w: 10px;
-  --frame-c: #97cd45;
-}
-@media (min-width: 768px) {
-  .voice-frame[data-active="true"] {
-    --frame-w: 8px;
-  }
-}
 .voice-frame > div {
-  /*
-   * Installed on an iPhone the page fills the glass, so the inner corners are
-   * concentric with the screen's: its radius (--screen-r, set in index.html)
-   * minus the frame width, which keeps the green band even all the way round.
-   * Elsewhere --screen-r is 0 and this is --frame-r.
-   */
   position: absolute;
-  inset: var(--frame-w);
-  border-radius: max(var(--frame-r), calc(var(--screen-r) - var(--frame-w)));
-  box-shadow:
-    0 0 0 100vmax var(--frame-c),
-    inset 0 0 0 0 rgba(151, 205, 69, 0);
-  transition:
-    inset 320ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    border-radius 320ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 320ms ease;
+  inset: 0;
+  border-radius: max(var(--frame-r), var(--screen-r));
+  box-shadow: 0 0 0 100vmax var(--frame-idle);
 }
-.voice-frame[data-active="true"] > div {
-  box-shadow:
-    0 0 0 100vmax var(--frame-c),
-    inset 0 0 28px 2px rgba(151, 205, 69, 0.55);
+
+/* ---- The voice glow --------------------------------------------------- */
+/*
+ * While Orbit listens or works, a soft green wave rises from the bottom of
+ * the screen. Three blurred blobs drift past each other so it ripples, and
+ * --level (the mic's loudness, 0 to 1, set from VoiceDock) lifts and swells
+ * them as you speak. While it works on your request it breathes gently.
+ */
+.voice-glow {
+  --level: 0;
+  position: fixed;
+  inset: auto 0 0 0;
+  height: min(46vh, 420px);
+  z-index: 25;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 450ms ease;
 }
-.voice-frame[data-phase="listening"] > div {
-  animation: voice-frame-breathe 1.8s ease-in-out infinite;
+.voice-glow[data-active="true"] {
+  opacity: 1;
 }
-@keyframes voice-frame-breathe {
-  50% {
-    box-shadow:
-      0 0 0 100vmax var(--frame-c),
-      inset 0 0 40px 6px rgba(151, 205, 69, 0.7);
-  }
+/* A soft wash from the bottom edge that the waves sit on; louder is brighter. */
+.voice-glow::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(120, 190, 60, 0.5), rgba(120, 190, 60, 0.18) 35%, rgba(120, 190, 60, 0) 75%);
+  opacity: calc(0.55 + var(--level) * 0.45);
+  transition: opacity 120ms linear;
+}
+.voice-glow > span {
+  position: absolute;
+  left: -25%;
+  right: -25%;
+  bottom: -22%;
+  height: 92%;
+  border-radius: 50%;
+  filter: blur(34px);
+  transform-origin: 50% 100%;
+  /* The voice lifts the wave; the keyframes only drift it sideways. */
+  transform: translateY(calc((1 - var(--level)) * 10%)) scaleY(calc(0.9 + var(--level) * 0.55));
+  transition: transform 120ms linear;
+}
+.voice-glow > span:nth-child(1) {
+  background: radial-gradient(closest-side, rgba(151, 205, 69, 0.95), rgba(151, 205, 69, 0));
+  animation: voice-glow-drift-a 6.5s ease-in-out infinite alternate;
+}
+.voice-glow > span:nth-child(2) {
+  left: -45%;
+  right: 5%;
+  height: 78%;
+  background: radial-gradient(closest-side, rgba(84, 168, 48, 0.85), rgba(84, 168, 48, 0));
+  animation: voice-glow-drift-b 8s ease-in-out infinite alternate;
+}
+.voice-glow > span:nth-child(3) {
+  left: 5%;
+  right: -45%;
+  height: 72%;
+  background: radial-gradient(closest-side, rgba(205, 235, 120, 0.75), rgba(205, 235, 120, 0));
+  animation: voice-glow-drift-c 7.2s ease-in-out infinite alternate;
+}
+[data-theme="light"] .voice-glow > span {
+  filter: blur(30px) saturate(1.2);
+}
+.voice-glow[data-phase="thinking"] > span {
+  /* No voice now: breathe instead. */
+  transform: translateY(8%) scaleY(1);
+  animation-duration: 3.2s, 3.2s;
+}
+.voice-glow[data-phase="thinking"] {
+  animation: voice-glow-breathe 1.8s ease-in-out infinite;
+}
+@keyframes voice-glow-drift-a {
+  from { translate: -8% 0; }
+  to { translate: 8% 0; }
+}
+@keyframes voice-glow-drift-b {
+  from { translate: -6% 4%; }
+  to { translate: 14% -2%; }
+}
+@keyframes voice-glow-drift-c {
+  from { translate: 10% -2%; }
+  to { translate: -12% 4%; }
+}
+@keyframes voice-glow-breathe {
+  50% { opacity: 0.6; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .voice-frame > div {
-    transition: none;
+  .voice-glow > span,
+  .voice-glow {
     animation: none !important;
+    transition: opacity 200ms ease;
   }
 }

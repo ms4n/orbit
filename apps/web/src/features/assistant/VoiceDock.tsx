@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useTransform } from "motion/react";
+import { AnimatePresence, motion, useSpring, useTransform } from "motion/react";
 import { ArrowUp, Mic, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
 import { sendCommand, sendVoice, type AssistantResult } from "./api";
 import { classifyMicError, micSettingsSteps, requestMic, type MicProblem } from "./micPermission";
@@ -95,6 +95,11 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
 
   // The orb swells a little with your voice.
   const voiceScale = useTransform(recorder.level, (v) => 1 + v * 0.08);
+  // The bottom glow rises with your voice, smoothed so it flows rather than flickers.
+  const glowLevel = useSpring(useTransform(recorder.level, (v) => Math.min(1, v * 1.6)), {
+    stiffness: 180,
+    damping: 22,
+  });
 
   const showBubble = useCallback((b: Bubble, ms = 6000) => {
     if (bubbleTimer.current) window.clearTimeout(bubbleTimer.current);
@@ -437,9 +442,20 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
 
   return (
     <>
-      <div className="voice-frame" data-active={active} data-phase={phase} aria-hidden="true">
+      <div className="voice-frame" aria-hidden="true">
         <div />
       </div>
+      <motion.div
+        className="voice-glow"
+        data-active={active}
+        data-phase={phase}
+        aria-hidden="true"
+        style={{ "--level": glowLevel } as unknown as React.CSSProperties}
+      >
+        <span />
+        <span />
+        <span />
+      </motion.div>
       <div className="status-shade" aria-hidden="true" />
 
       <AnimatePresence>
