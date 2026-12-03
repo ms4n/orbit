@@ -565,10 +565,8 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
               transition={SPRING}
               className="pointer-events-auto relative w-[60px] h-[60px] md:w-10 md:h-10 rounded-full cursor-pointer select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] md:drop-shadow-[0_6px_14px_rgba(73,126,13,0.35)]"
             >
-              {/* On phones the orb sits in a disc of the tab bar's own glass, inset like the active tab. */}
-              <span aria-hidden className="md:hidden mobile-tabbar absolute inset-0 rounded-full" />
               <motion.span
-                className="absolute inset-0 max-md:inset-[5px] block rounded-full max-md:drop-shadow-[0_2px_5px_rgba(73,126,13,0.3)]"
+                className="absolute inset-0 max-md:inset-[2px] block rounded-full max-md:drop-shadow-[0_4px_10px_rgba(73,126,13,0.32)]"
                 style={{ scale: voiceScale }}
               >
                 <OrbitOrb phase={phase} />

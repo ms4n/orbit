@@ -3,8 +3,9 @@ import { AnimatePresence, motion } from "motion/react";
 import { DndContext, closestCenter, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { CalendarDays, ChevronDown, ChevronRight, Columns3, List, Menu, Plus } from "../components/ui/Icon";
-import { PANEL_TRANSITION } from "../lib/motion";
+import { ChevronDown, ChevronRight, Plus } from "../components/ui/Icon";
+import { INDICATOR_SPRING, PANEL_TRANSITION } from "../lib/motion";
+import { BoardGlyph, CalendarGlyph, ListGlyph, MenuGlyph } from "../components/ui/ViewIcons";
 import { useCollapsedSections } from "../hooks/useCollapsedSections";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import {
@@ -40,6 +41,7 @@ import {
   SectionHeader,
   StickyBlurHeader,
   TaskSheet,
+  cn,
 } from "../components/ui";
 import { KanbanView } from "./KanbanView";
 import { CalendarView } from "./CalendarView";
@@ -375,7 +377,7 @@ export function TaskListView({
               className="md:hidden -ml-2 shrink-0"
               aria-label="Open menu"
             >
-              <Menu className="w-5 h-5" strokeWidth={1.75} />
+              <MenuGlyph className="w-[22px] h-[22px]" strokeWidth={1.8} />
             </Button>
             <div className="min-w-0 flex items-baseline gap-2 md:gap-2.5">
               {titleColor && (
@@ -399,30 +401,43 @@ export function TaskListView({
           <div className="shrink-0 flex items-center gap-2.5 md:gap-3">
             {progress && <ProgressRing completed={progress.completed} total={progress.total} />}
 
-            <div className="inline-flex items-center p-0.5 rounded-[8px] bg-[var(--bg-hover)] border border-[var(--border-hairline)]">
+            <div
+              role="group"
+              aria-label="View"
+              className="inline-flex items-center p-[3px] rounded-full md:rounded-[9px] bg-[var(--bg-hover)] border border-[var(--border-hairline)]"
+            >
               {(
                 [
-                  ["list", List, "List view"],
-                  ["kanban", Columns3, "Kanban view"],
-                  ["calendar", CalendarDays, "Calendar view"],
+                  ["list", ListGlyph, "List view"],
+                  ["kanban", BoardGlyph, "Board view"],
+                  ["calendar", CalendarGlyph, "Calendar view"],
                 ] as const
-              ).map(([mode, Icon, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  title={label}
-                  onClick={() => setDisplayMode(mode)}
-                  style={{
-                    backgroundColor: displayMode === mode ? "var(--bg-surface)" : undefined,
-                    color: displayMode === mode ? "var(--text-primary)" : "var(--text-tertiary)",
-                  }}
-                  aria-label={label}
-                  aria-pressed={displayMode === mode}
-                  className="p-2 md:p-1.5 rounded-[7px] md:rounded-[6px] cursor-pointer"
-                >
-                  <Icon className="w-4 h-4 md:w-3.5 md:h-3.5" strokeWidth={1.5} />
-                </button>
-              ))}
+              ).map(([mode, Glyph, label]) => {
+                const on = displayMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    title={label}
+                    onClick={() => setDisplayMode(mode)}
+                    aria-label={label}
+                    aria-pressed={on}
+                    className={cn(
+                      "relative w-9 h-[30px] md:w-8 md:h-6 rounded-full md:rounded-[6px] flex items-center justify-center cursor-pointer transition-colors duration-150",
+                      on ? "text-[var(--text-primary)]" : "text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+                    )}
+                  >
+                    {on && (
+                      <motion.span
+                        layoutId="view-mode-pill"
+                        transition={INDICATOR_SPRING}
+                        className="mobile-tabbar-active absolute inset-0 rounded-full md:rounded-[6px]"
+                      />
+                    )}
+                    <Glyph active={on} className="relative w-[18px] h-[18px] md:w-4 md:h-4" />
+                  </button>
+                );
+              })}
             </div>
 
             {/* Phones have no N key: quick capture lives here, by the title. */}

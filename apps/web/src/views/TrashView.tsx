@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Menu, RotateCcw, Trash2 } from "../components/ui/Icon";
+import { RotateCcw, Trash2 } from "../components/ui/Icon";
+import { MenuGlyph } from "../components/ui/ViewIcons";
 import type { Task } from "@orbit/shared";
 import { api } from "../lib/api";
 import { Button, StickyBlurHeader, TaskSheet } from "../components/ui";
@@ -39,7 +40,7 @@ export function TrashView({
             className="md:hidden -ml-2"
             aria-label="Open menu"
           >
-            <Menu className="w-5 h-5" strokeWidth={1.75} />
+            <MenuGlyph className="w-[22px] h-[22px]" strokeWidth={1.8} />
           </Button>
           <div className="flex items-baseline gap-2.5">
             <h1 className="orbit-view-title">Trash</h1>
