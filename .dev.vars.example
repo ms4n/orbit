@@ -1,0 +1,9 @@
+# Copy this file to .dev.vars for local development.
+# For production, set these via `wrangler secret put <NAME>`.
+GOOGLE_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
+SESSION_SECRET=replace-with-at-least-32-random-bytes-hex
+OWNER_EMAIL=you@example.com
+APP_URL=http://localhost:8787
+# Set DEV_BYPASS_AUTH=true ONLY for local offline UI testing without Google OAuth
+DEV_BYPASS_AUTH=false
