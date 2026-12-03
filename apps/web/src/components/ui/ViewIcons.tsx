@@ -34,7 +34,7 @@ export function ListGlyph({ active, ...props }: GlyphProps) {
     <Glyph active={active} {...props}>
       {[6.5, 12, 17.5].map((y) => (
         <g key={y}>
-          <circle cx="5.25" cy={y} r="1.35" fill="currentColor" stroke="none" />
+          <circle cx="5" cy={y} r="1.5" fill="currentColor" stroke="none" />
           <path d={`M9.5 ${y}H20`} />
         </g>
       ))}
@@ -42,36 +42,37 @@ export function ListGlyph({ active, ...props }: GlyphProps) {
   );
 }
 
-/** Board: three columns hanging from the same top edge, different depths. */
+/** The frame the board and calendar share, so the two read as siblings. */
+const FRAME = { x: 3, y: 4, width: 18, height: 16, rx: 4 } as const;
+
+/** Board: the shared frame split into three columns, a card at the head of each. */
 export function BoardGlyph({ active, ...props }: GlyphProps) {
-  const cols = [
-    { x: 3.5, h: 16 },
-    { x: 9.75, h: 10.5 },
-    { x: 16, h: 13.5 },
-  ];
   return (
     <Glyph active={active} {...props}>
-      {cols.map((c) => (
-        <rect key={c.x} x={c.x} y="4" width="4.5" height={c.h} rx="1.6" {...(active ? SOFT_FILL : {})} />
+      <rect {...FRAME} {...(active ? SOFT_FILL : {})} />
+      <path d="M9 4V20M15 4V20" />
+      {[6, 12, 18].map((cx) => (
+        <rect key={cx} x={cx - 1.4} y="7" width="2.8" height="2.8" rx="0.9" fill="currentColor" stroke="none" />
       ))}
     </Glyph>
   );
 }
 
-/** Calendar: a page with binder rings, a header rule and a few days marked. */
+/** Calendar: a solid header band over a grid of days. */
 export function CalendarGlyph({ active, ...props }: GlyphProps) {
   return (
     <Glyph active={active} {...props}>
-      <rect x="3.5" y="5" width="17" height="15.5" rx="3" {...(active ? SOFT_FILL : {})} />
-      <path d="M3.5 9.75H20.5M8 3.25V6.5M16 3.25V6.5" />
+      <rect {...FRAME} {...(active ? SOFT_FILL : {})} />
+      <path d="M3 9.5V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v1.5Z" fill="currentColor" />
+      <path d="M7 4V2.75M17 4V2.75" />
       {[
-        [8, 13.5],
-        [12, 13.5],
-        [16, 13.5],
-        [8, 17],
-        [12, 17],
+        [7.5, 13],
+        [12, 13],
+        [16.5, 13],
+        [7.5, 16.5],
+        [12, 16.5],
       ].map(([cx, cy]) => (
-        <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="1.05" fill="currentColor" stroke="none" />
+        <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="1.2" fill="currentColor" stroke="none" />
       ))}
     </Glyph>
   );
