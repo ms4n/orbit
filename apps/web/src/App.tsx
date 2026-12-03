@@ -1,0 +1,571 @@
+import { useMemo, useState } from "react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
+import { getLocalToday, type Task, type TaskPriority } from "@orbit/shared";
+import { useOrbitData } from "./hooks/useOrbitData";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useTheme } from "./hooks/useTheme";
+import { SidebarContext, useSidebarState } from "./hooks/useSidebar";
+import { useInspectorWidth } from "./hooks/useInspectorWidth";
+import { SidebarToggle } from "./components/SidebarToggle";
+import { useMediaQuery } from "./hooks/useMediaQuery";
+import { PANEL_TRANSITION } from "./lib/motion";
+import { UnauthorizedError, api } from "./lib/api";
+import { Sidebar, type ActiveRoute } from "./components/Sidebar";
+import { MobileNav } from "./components/MobileNav";
+import { MobileDrawer } from "./components/MobileDrawer";
+import { TaskInspector } from "./components/TaskInspector";
+import { QuickCaptureModal } from "./components/QuickCaptureModal";
+import { ReschedulePopover } from "./components/ReschedulePopover";
+import { CommandPalette } from "./components/CommandPalette";
+import { KeyboardHelpModal } from "./components/KeyboardHelpModal";
+import { BulkActionBar } from "./components/BulkActionBar";
+import { StatusBanners, UndoToast } from "./components/UndoToast";
+import { SmartViewBuilderModal } from "./components/SmartViewBuilderModal";
+import { SettingsModal } from "./components/SettingsModal";
+import { SignInScreen } from "./components/SignInScreen";
+import { TaskListView, buildSections } from "./views/TaskListView";
+import { nextProjectColor } from "./lib/colors";
+import { VoiceDock } from "./features/assistant";
+import { DesignSystemView } from "./views/DesignSystemView";
+import { TrashView } from "./views/TrashView";
+
+export function App() {
+  const {
+    bootstrapQuery,
+    isOffline,
+    queuedCount,
+    conflict,
+    dismissConflict,
+    forceResolveConflict,
+    undoToast,
+    dismissUndo,
+    triggerUndo,
+    createTask,
+    updateTask,
+    bulkUpdateTasks,
+    completeTask,
+    deleteTask,
+    createProject,
+    updateProject,
+    deleteProject,
+    createSection,
+    renameSection,
+    deleteSection,
+    createSavedView,
+    createReminder,
+    deleteReminder,
+  } = useOrbitData();
+
+  const { preference: themePref, resolved: resolvedTheme, cycleTheme } = useTheme();
+
+  const [route, setRoute] = useState<ActiveRoute>({ kind: "today" });
+  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [multiSelectedIds, setMultiSelectedIds] = useState<Set<string>>(new Set());
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [quickCaptureDate, setQuickCaptureDate] = useState<string | null>(null);
+  const sidebar = useSidebarState();
+  const isDesktop = useMediaQuery("(min-width: 768px)");
+  const inspector = useInspectorWidth(sidebar.collapsed ? 0 : 248);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [rescheduleOpen, setRescheduleOpen] = useState(false);
+  const [viewBuilderOpen, setViewBuilderOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [completedTodayCount, setCompletedTodayCount] = useState(0);
+
+  const todayIso = getLocalToday();
+
+  const tasks = bootstrapQuery.data?.tasks ?? [];
+  const projects = bootstrapQuery.data?.projects ?? [];
+  const sections = bootstrapQuery.data?.sections ?? [];
+  const labels = bootstrapQuery.data?.labels ?? [];
+  const savedViews = bootstrapQuery.data?.savedViews ?? [];
+  const reminders = bootstrapQuery.data?.reminders ?? [];
+
+  const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+
+  const subtasksMap = useMemo(() => {
+    const map = new Map<string, Task[]>();
+    for (const t of tasks) {
+      if (!t.parentTaskId) continue;
+      const list = map.get(t.parentTaskId);
+      if (list) list.push(t);
+      else map.set(t.parentTaskId, [t]);
+    }
+    for (const list of map.values()) list.sort((a, b) => (a.sortOrder < b.sortOrder ? -1 : 1));
+    return map;
+  }, [tasks]);
+
+  const counts = useMemo(
+    () => ({
+      inbox: buildSections("inbox", tasks, todayIso).flatTasks.length,
+      today: buildSections("today", tasks, todayIso).flatTasks.length,
+      upcoming: buildSections("upcoming", tasks, todayIso).flatTasks.length,
+      waiting: buildSections("waiting", tasks, todayIso).flatTasks.length,
+      all: buildSections("all", tasks, todayIso, { projects }).flatTasks.length,
+    }),
+    [tasks, projects, todayIso]
+  );
+
+  const projectCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of tasks) {
+      if (t.parentTaskId || !t.projectId || t.completedAt || t.deletedAt) continue;
+      map.set(t.projectId, (map.get(t.projectId) ?? 0) + 1);
+    }
+    return map;
+  }, [tasks]);
+
+  const { sections: viewSections, flatTasks } = useMemo(() => {
+    if (route.kind === "design-system" || route.kind === "trash") {
+      return { sections: [], flatTasks: [] };
+    }
+    if (route.kind === "project") {
+      return buildSections("project", tasks, todayIso, {
+        projectId: route.projectId,
+        projectSections: sections.filter((s) => s.projectId === route.projectId),
+      });
+    }
+    if (route.kind === "saved-view") {
+      const sv = savedViews.find((v) => v.id === route.viewId);
+      return buildSections("saved-view", tasks, todayIso, { savedView: sv });
+    }
+    if (route.kind === "all") {
+      return buildSections("all", tasks, todayIso, { projects });
+    }
+    return buildSections(route.kind, tasks, todayIso);
+  }, [route, tasks, projects, sections, savedViews, todayIso]);
+
+  // Calendar shows every dated task (not just the current list), so newly scheduled
+  // future tasks appear on their day. Project and smart-view routes stay scoped.
+  const calendarTasks = useMemo(() => {
+    if (route.kind === "project" || route.kind === "saved-view") return flatTasks;
+    return tasks.filter((t) => !t.parentTaskId && !t.completedAt && !t.deletedAt);
+  }, [route.kind, flatTasks, tasks]);
+
+  const selectedTask = useMemo(
+    () => tasks.find((t) => t.id === selectedTaskId) ?? null,
+    [tasks, selectedTaskId]
+  );
+
+  const focusedTask = useMemo(
+    () => flatTasks.find((t) => t.id === focusedTaskId) ?? flatTasks[0] ?? null,
+    [flatTasks, focusedTaskId]
+  );
+
+  const handleComplete = (id: string) => {
+    completeTask.mutate(id);
+    if (route.kind === "today") setCompletedTodayCount((n) => n + 1);
+  };
+
+  const toggleMultiSelect = (id: string) => {
+    setMultiSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  useKeyboardShortcuts({
+    disabled:
+      quickCaptureOpen ||
+      commandPaletteOpen ||
+      rescheduleOpen ||
+      viewBuilderOpen ||
+      settingsOpen ||
+      helpOpen,
+    onQuickCapture: () => setQuickCaptureOpen(true),
+    onCommandPalette: () => setCommandPaletteOpen(true),
+    onToggleSidebar: sidebar.toggle,
+    onHelp: () => setHelpOpen(true),
+    onUndo: () => {
+      triggerUndo();
+    },
+    onMoveFocus: (delta) => {
+      if (flatTasks.length === 0) return;
+      const idx = flatTasks.findIndex((t) => t.id === focusedTaskId);
+      const nextIdx = idx === -1 ? 0 : Math.max(0, Math.min(flatTasks.length - 1, idx + delta));
+      setFocusedTaskId(flatTasks[nextIdx]!.id);
+    },
+    onOpenInspector: () => {
+      if (focusedTask) setSelectedTaskId(focusedTask.id);
+    },
+    onCompleteFocused: () => {
+      if (focusedTask) handleComplete(focusedTask.id);
+    },
+    onRescheduleFocused: () => {
+      if (focusedTask) {
+        setFocusedTaskId(focusedTask.id);
+        setRescheduleOpen(true);
+      }
+    },
+    onCyclePriority: () => {
+      if (!focusedTask) return;
+      const next = ((focusedTask.priority % 4) + 1) as TaskPriority;
+      updateTask.mutate({ id: focusedTask.id, data: { priority: next, version: focusedTask.version } });
+    },
+    onSetPriority: (priority) => {
+      if (!focusedTask) return;
+      updateTask.mutate({ id: focusedTask.id, data: { priority, version: focusedTask.version } });
+    },
+    onToggleWaiting: () => {
+      if (!focusedTask) return;
+      updateTask.mutate({
+        id: focusedTask.id,
+        data: { status: focusedTask.status === "waiting" ? "open" : "waiting", version: focusedTask.version },
+      });
+    },
+    onToggleMultiSelect: () => {
+      if (focusedTask) toggleMultiSelect(focusedTask.id);
+    },
+    onNavigate: (view) => {
+      setRoute({ kind: view });
+      setFocusedTaskId(null);
+      setMultiSelectedIds(new Set());
+    },
+    onEscape: () => {
+      if (quickCaptureOpen) setQuickCaptureOpen(false);
+      else if (commandPaletteOpen) setCommandPaletteOpen(false);
+      else if (rescheduleOpen) setRescheduleOpen(false);
+      else if (viewBuilderOpen) setViewBuilderOpen(false);
+      else if (settingsOpen) setSettingsOpen(false);
+      else if (helpOpen) setHelpOpen(false);
+      else if (multiSelectedIds.size > 0) setMultiSelectedIds(new Set());
+      else if (selectedTaskId) setSelectedTaskId(null);
+    },
+  });
+
+  if (bootstrapQuery.error instanceof UnauthorizedError) return <SignInScreen />;
+  if (bootstrapQuery.isLoading) {
+    return (
+      <div className="h-full flex items-center justify-center text-[13px] text-[var(--text-tertiary)]">
+        Loading Orbit...
+      </div>
+    );
+  }
+
+  const viewTitle =
+    route.kind === "project"
+      ? projectMap.get(route.projectId)?.name ?? "Project"
+      : route.kind === "saved-view"
+        ? savedViews.find((v) => v.id === route.viewId)?.name ?? "Smart View"
+        : route.kind === "design-system"
+          ? "Design System"
+          : route.kind.charAt(0).toUpperCase() + route.kind.slice(1);
+
+  const selectedIdsArr = Array.from(multiSelectedIds);
+
+  return (
+    <SidebarContext.Provider value={sidebar}>
+    <MotionConfig reducedMotion="user">
+    <div className="h-full flex md:gap-2 md:p-2 surface-z0 overflow-hidden">
+      <StatusBanners
+        isOffline={isOffline}
+        queuedCount={queuedCount}
+        conflict={conflict}
+        onReloadLatest={dismissConflict}
+        onForceOverwrite={forceResolveConflict}
+      />
+
+      <SidebarToggle />
+
+      <motion.div
+        className="hidden md:flex shrink-0 justify-end overflow-hidden"
+        initial={false}
+        animate={{
+          width: sidebar.collapsed ? 0 : 240,
+          marginRight: sidebar.collapsed ? -8 : 0,
+          opacity: sidebar.collapsed ? 0 : 1,
+        }}
+        transition={PANEL_TRANSITION}
+        aria-hidden={sidebar.collapsed}
+        inert={sidebar.collapsed}
+      >
+      <Sidebar
+        route={route}
+        projects={projects}
+        savedViews={savedViews}
+        projectCounts={projectCounts}
+        counts={counts}
+        themePref={themePref}
+        onCycleTheme={cycleTheme}
+        onSelectRoute={(next) => {
+          setRoute(next);
+          setFocusedTaskId(null);
+          setMultiSelectedIds(new Set());
+        }}
+        onQuickCapture={() => setQuickCaptureOpen(true)}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onOpenViewBuilder={() => setViewBuilderOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
+        onCreateProject={(name) =>
+          createProject.mutate({ name, color: nextProjectColor(projects.map((p) => p.color)) })
+        }
+        onUpdateProject={(id, data) => updateProject.mutate({ id, data })}
+        onDeleteProject={(id) => {
+          if (route.kind === "project" && route.projectId === id) setRoute({ kind: "all" });
+          deleteProject.mutate(id);
+        }}
+        onLogout={async () => {
+          await api.logout();
+          window.location.reload();
+        }}
+      />
+      </motion.div>
+
+      <MobileDrawer
+        open={mobileMenuOpen}
+        route={route}
+        projects={projects}
+        savedViews={savedViews}
+        themePref={themePref}
+        onClose={() => setMobileMenuOpen(false)}
+        onSelectRoute={(next) => {
+          setRoute(next);
+          setFocusedTaskId(null);
+        }}
+        onCycleTheme={cycleTheme}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenViewBuilder={() => setViewBuilderOpen(true)}
+      />
+
+      {route.kind === "design-system" ? (
+        <DesignSystemView />
+      ) : route.kind === "trash" ? (
+        <TrashView onRestored={() => bootstrapQuery.refetch()} />
+      ) : (
+        <TaskListView
+          routeKind={route.kind}
+          title={viewTitle}
+          titleColor={route.kind === "project" ? projectMap.get(route.projectId)?.color : undefined}
+          sections={viewSections}
+          flatTasks={flatTasks}
+          subtasksMap={subtasksMap}
+          projectMap={projectMap}
+          todayIso={todayIso}
+          calendarTasks={calendarTasks}
+          onCreateOnDate={(iso) => {
+            setQuickCaptureDate(iso);
+            setQuickCaptureOpen(true);
+          }}
+          focusedTaskId={focusedTaskId}
+          selectedTaskId={selectedTaskId}
+          multiSelectedIds={multiSelectedIds}
+          activeProjectId={route.kind === "project" ? route.projectId : undefined}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          projects={projects}
+          onUpdateTask={(id, data) => updateTask.mutate({ id, data })}
+          onDeleteTask={(id) => {
+            deleteTask.mutate(id);
+            if (selectedTaskId === id) setSelectedTaskId(null);
+          }}
+          onInlineCreate={(title, sectionId) =>
+            createTask.mutate({
+              title,
+              status: route.kind === "waiting" ? "waiting" : "open",
+              priority: 3,
+              projectId: route.kind === "project" ? route.projectId : null,
+              sectionId: route.kind === "project" ? sectionId ?? null : null,
+              scheduledDate: route.kind === "today" ? todayIso : null,
+            })
+          }
+          onCreateSection={(projectId, name) => createSection.mutate({ projectId, name })}
+          onRenameSection={(id, name) => renameSection.mutate({ id, name })}
+          onDeleteSection={(id) => deleteSection.mutate(id)}
+          onMoveTask={(id, patch, version) => updateTask.mutate({ id, data: { ...patch, version } })}
+          progress={
+            route.kind === "today"
+              ? { completed: completedTodayCount, total: counts.today + completedTodayCount }
+              : undefined
+          }
+          onFocusTask={setFocusedTaskId}
+          onSelectTask={(id, shift) => {
+            if (shift) toggleMultiSelect(id);
+            else setSelectedTaskId(id);
+          }}
+          onCompleteTask={handleComplete}
+          onReopenTask={async (id) => {
+            await api.reopenTask(id);
+            bootstrapQuery.refetch();
+          }}
+          onReorderTask={(id, sortOrder, version) =>
+            updateTask.mutate({ id, data: { sortOrder, version } })
+          }
+          onMoveStatus={(id, status, version) =>
+            updateTask.mutate({ id, data: { status, version } })
+          }
+        />
+      )}
+
+      <AnimatePresence initial={false}>
+      {route.kind !== "design-system" && route.kind !== "trash" && selectedTask && (
+        <motion.div
+          key="inspector"
+          className="md:flex md:justify-start md:shrink-0 md:overflow-hidden"
+          initial={isDesktop ? { width: 0, marginLeft: -8, opacity: 0 } : { opacity: 0 }}
+          // The wrapper swallows the shell's 8px gap (marginLeft -8) and redraws
+          // it as its own left padding, so the resize handle can live in the gap.
+          animate={
+            isDesktop
+              ? { width: inspector.width + 8, marginLeft: -8, opacity: 1 }
+              : { opacity: 1 }
+          }
+          exit={isDesktop ? { width: 0, marginLeft: -8, opacity: 0 } : { opacity: 0 }}
+          transition={inspector.resizing ? { duration: 0 } : PANEL_TRANSITION}
+        >
+        <div
+          className="relative md:h-full md:shrink-0 md:pl-2"
+          style={isDesktop ? { width: inspector.width + 8 } : undefined}
+        >
+        {isDesktop && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize inspector (drag, or double-click to reset)"
+            aria-valuenow={inspector.width}
+            aria-valuemin={inspector.minWidth}
+            aria-valuemax={inspector.maxWidth}
+            tabIndex={0}
+            {...inspector.handleProps}
+            className="group/resize absolute inset-y-0 left-0 z-40 w-2 cursor-col-resize outline-none"
+          >
+            <span
+              data-active={inspector.resizing || undefined}
+              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-10 w-[3px] rounded-full bg-[var(--border-strong)] opacity-0 transition-opacity duration-150 group-hover/resize:opacity-100 group-focus-visible/resize:opacity-100 data-[active]:opacity-100"
+            />
+          </div>
+        )}
+        <TaskInspector
+          task={selectedTask}
+          parentTask={
+            selectedTask?.parentTaskId
+              ? tasks.find((t) => t.id === selectedTask.parentTaskId) ?? null
+              : null
+          }
+          subtasks={selectedTask ? subtasksMap.get(selectedTask.id) ?? [] : []}
+          reminders={selectedTask ? reminders.filter((r) => r.taskId === selectedTask.id) : []}
+          projects={projects}
+          sections={sections}
+          allLabels={labels}
+          onClose={() => setSelectedTaskId(null)}
+          onUpdate={(id, data) => updateTask.mutate({ id, data })}
+          onCreateLabel={async (name) => {
+            const res = await api.createLabel(name);
+            bootstrapQuery.refetch();
+            return res.label;
+          }}
+          onCreateSubtask={(input) => createTask.mutate(input)}
+          onCompleteSubtask={(id) => completeTask.mutate(id)}
+          onOpenTask={(id) => setSelectedTaskId(id)}
+          onAddReminder={(taskId, remindAt) => createReminder.mutate({ taskId, remindAt })}
+          onDeleteReminder={(id) => deleteReminder.mutate(id)}
+          onDelete={(id) => deleteTask.mutate(id)}
+        />
+        </div>
+        </motion.div>
+      )}
+      </AnimatePresence>
+
+      <MobileNav
+        route={route}
+        onSelectRoute={setRoute}
+        onQuickCapture={() => setQuickCaptureOpen(true)}
+      />
+
+      <BulkActionBar
+        selectedIds={selectedIdsArr}
+        projects={projects}
+        onClear={() => setMultiSelectedIds(new Set())}
+        onBulkReschedule={(scheduledDate) => {
+          bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { scheduledDate } });
+          setMultiSelectedIds(new Set());
+        }}
+        onBulkMoveProject={(projectId) => {
+          bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { projectId } });
+          setMultiSelectedIds(new Set());
+        }}
+        onBulkPriority={(priority) => {
+          bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { priority } });
+          setMultiSelectedIds(new Set());
+        }}
+        onBulkDelete={() => {
+          bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { delete: true } });
+          setMultiSelectedIds(new Set());
+        }}
+      />
+
+      <VoiceDock
+        onApplied={() => void bootstrapQuery.refetch()}
+        hidden={multiSelectedIds.size > 0 || (!isDesktop && !!selectedTask)}
+        shortcutsEnabled={
+          !(quickCaptureOpen || commandPaletteOpen || rescheduleOpen || viewBuilderOpen || settingsOpen || helpOpen)
+        }
+      />
+
+      <UndoToast action={undoToast} onUndo={triggerUndo} onDismiss={dismissUndo} />
+
+      <QuickCaptureModal
+        open={quickCaptureOpen}
+        projects={projects}
+        labels={labels}
+        defaultProjectId={route.kind === "project" ? route.projectId : null}
+        defaultScheduledDate={quickCaptureDate ?? (route.kind === "today" ? todayIso : null)}
+        onClose={() => {
+          setQuickCaptureOpen(false);
+          setQuickCaptureDate(null);
+        }}
+        onCreate={(input) => createTask.mutate(input)}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        tasks={tasks}
+        projects={projects}
+        savedViews={savedViews}
+        theme={resolvedTheme}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectRoute={(next) => setRoute(next)}
+        onSelectTask={(id) => setSelectedTaskId(id)}
+        onQuickCapture={() => setQuickCaptureOpen(true)}
+        onToggleTheme={cycleTheme}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenViewBuilder={() => setViewBuilderOpen(true)}
+      />
+
+      <KeyboardHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+
+      <ReschedulePopover
+        open={rescheduleOpen}
+        onClose={() => setRescheduleOpen(false)}
+        onPickDate={(date) => {
+          if (focusedTask) {
+            updateTask.mutate({
+              id: focusedTask.id,
+              data: { scheduledDate: date, version: focusedTask.version },
+            });
+          }
+        }}
+      />
+
+      <SmartViewBuilderModal
+        open={viewBuilderOpen}
+        tasks={tasks}
+        projects={projects}
+        onClose={() => setViewBuilderOpen(false)}
+        onSave={(input) => createSavedView.mutate(input)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onRefreshData={() => bootstrapQuery.refetch()}
+      />
+    </div>
+    </MotionConfig>
+    </SidebarContext.Provider>
+  );
+}
