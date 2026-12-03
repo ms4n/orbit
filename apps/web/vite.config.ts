@@ -16,7 +16,7 @@ export default defineConfig({
       },
       includeAssets: ["orbit-icon.png", "apple-touch-icon.png", "icons/*.png"],
       manifest: {
-        name: "Orbit — Personal Task OS",
+        name: "Orbit",
         short_name: "Orbit",
         description: "Fast, airy personal task OS for engineering leaders.",
         display: "standalone",

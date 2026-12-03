@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { motion } from "motion/react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { animate, motion, useMotionValue } from "motion/react";
 import { Calendar, Clock, Inbox, SunMedium, type IconComponent } from "./ui/Icon";
 import type { ActiveRoute } from "./Sidebar";
 import { paletteVar, type PaletteKey } from "../lib/colors";
@@ -30,40 +30,73 @@ const PAD = 5;
  * Floating tab bar for phones. It stops short of the right edge, where the
  * voice orb (VoiceDock) sits as a round button of the same height.
  *
- * Like iOS, you can press anywhere on the bar and slide: the highlight
- * follows your finger and lifting it opens that tab. A plain tap still works.
+ * Like iOS, you can press anywhere on the bar and slide: the highlight glides
+ * with your finger, and only when you lift it does it settle on the nearest
+ * tab and open it. A plain tap still works.
  */
 export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
   const navRef = useRef<HTMLElement>(null);
   const press = useRef<{ x: number; id: number; timer: number } | null>(null);
-  /** The tab under the finger while sliding; null when not sliding. */
-  const [slideIndex, setSlideIndex] = useState<number | null>(null);
+  /** Width of one tab, measured from the bar. */
+  const [slot, setSlot] = useState(0);
+  /** Set while the finger is sliding the highlight. */
+  const [sliding, setSliding] = useState(false);
+  /** The tab nearest the highlight while sliding (tints its icon and label). */
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  /** The highlight's offset from the first tab, in px. */
+  const x = useMotionValue(0);
 
   const activeIndex = TABS.findIndex((t) => t.key === route.kind);
-  const shownIndex = slideIndex ?? activeIndex;
+  const shownIndex = hoverIndex ?? activeIndex;
 
-  const indexAt = (clientX: number) => {
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const measure = () => setSlot((nav.clientWidth - PAD * 2) / TABS.length);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, []);
+
+  // At rest the highlight sits on the current page; a route change glides it there.
+  const placed = useRef(false);
+  useEffect(() => {
+    if (!slot || sliding || activeIndex < 0) return;
+    const target = activeIndex * slot;
+    if (!placed.current) {
+      placed.current = true;
+      x.set(target);
+      return;
+    }
+    const controls = animate(x, target, INDICATOR_SPRING);
+    return () => controls.stop();
+  }, [activeIndex, slot, sliding, x]);
+
+  /** Centre the highlight under the finger, kept inside the bar. */
+  const follow = (clientX: number) => {
     const rect = navRef.current!.getBoundingClientRect();
-    const slot = (rect.width - PAD * 2) / TABS.length;
-    return Math.min(TABS.length - 1, Math.max(0, Math.floor((clientX - rect.left - PAD) / slot)));
-  };
-
-  const moveTo = (index: number) => {
-    setSlideIndex((prev) => {
-      if (prev !== index && prev !== null) navigator.vibrate?.(6);
-      return index;
+    const raw = clientX - rect.left - PAD - slot / 2;
+    const next = Math.min((TABS.length - 1) * slot, Math.max(0, raw));
+    x.set(next);
+    const nearest = Math.round(next / slot);
+    setHoverIndex((prev) => {
+      if (prev !== null && prev !== nearest) navigator.vibrate?.(6);
+      return nearest;
     });
   };
 
   const beginSlide = (clientX: number) => {
-    if (!press.current) return;
+    if (!press.current || !slot) return;
     window.clearTimeout(press.current.timer);
     try {
       navRef.current?.setPointerCapture(press.current.id);
     } catch {
       // The pointer is already gone; the slide still works without capture.
     }
-    moveTo(indexAt(clientX));
+    x.stop();
+    setSliding(true);
+    follow(clientX);
   };
 
   const endPress = () => {
@@ -73,34 +106,37 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    const x = e.clientX;
+    const clientX = e.clientX;
     press.current = {
-      x,
+      x: clientX,
       id: e.pointerId,
-      timer: window.setTimeout(() => beginSlide(x), HOLD_MS),
+      timer: window.setTimeout(() => beginSlide(clientX), HOLD_MS),
     };
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
     if (!press.current) return;
-    if (slideIndex !== null) moveTo(indexAt(e.clientX));
+    if (sliding) follow(e.clientX);
     else if (Math.abs(e.clientX - press.current.x) > SLIDE_START_PX) beginSlide(e.clientX);
   };
 
   const onPointerUp = () => {
     endPress();
-    if (slideIndex === null) return; // a plain tap: the tab's own click handles it
-    const tab = TABS[slideIndex]!;
-    setSlideIndex(null);
+    if (!sliding) return; // a plain tap: the tab's own click handles it
+    const index = Math.round(x.get() / slot);
+    const tab = TABS[index]!;
+    // Settle on the tab under the finger, then open it.
+    animate(x, index * slot, INDICATOR_SPRING);
+    setSliding(false);
+    setHoverIndex(null);
     if (tab.key !== route.kind) onSelectRoute({ kind: tab.key });
   };
 
   const onPointerCancel = () => {
     endPress();
-    setSlideIndex(null);
+    setSliding(false);
+    setHoverIndex(null);
   };
-
-  const sliding = slideIndex !== null;
 
   return (
     <nav
@@ -113,6 +149,17 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
       onContextMenu={(e) => e.preventDefault()}
       className="md:hidden mobile-tabbar fixed z-30 left-3.5 right-[84px] bottom-[calc(env(safe-area-inset-bottom)+14px)] h-[60px] p-[5px] rounded-full flex select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent]"
     >
+      {/* One highlight for the whole bar, so it can glide freely under the finger. */}
+      {slot > 0 && activeIndex >= 0 && (
+        <motion.span
+          aria-hidden
+          className="mobile-tabbar-active absolute top-[5px] bottom-[5px] left-[5px] rounded-full pointer-events-none"
+          style={{ x, width: slot }}
+          // While sliding it lifts a little, like a lens under the finger.
+          animate={{ scale: sliding ? 1.08 : 1 }}
+          transition={INDICATOR_SPRING}
+        />
+      )}
       {TABS.map((tab, i) => {
         const Icon = tab.icon;
         const active = route.kind === tab.key;
@@ -129,22 +176,13 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
             transition={INDICATOR_SPRING}
             className="relative flex-1 min-w-0 h-full rounded-full flex flex-col items-center justify-center gap-[3px] cursor-pointer"
           >
-            {shown && (
-              <motion.span
-                layoutId="mobile-tab-active"
-                className="mobile-tabbar-active absolute inset-0 rounded-full"
-                // While sliding the highlight lifts a little, like a lens under the finger.
-                animate={{ scale: sliding ? 1.08 : 1 }}
-                transition={INDICATOR_SPRING}
-              />
-            )}
             <Icon
-              className="relative w-5 h-5"
+              className="relative w-5 h-5 transition-colors duration-150"
               strokeWidth={shown ? 1.9 : 1.6}
               style={{ color: shown ? paletteVar(tab.tint) : "var(--text-secondary)" }}
             />
             <span
-              className="relative text-[10px] leading-[12px] font-medium tracking-[0.01em]"
+              className="relative text-[10px] leading-[12px] font-medium tracking-[0.01em] transition-colors duration-150"
               style={{ color: shown ? "var(--text-primary)" : "var(--text-secondary)" }}
             >
               {tab.label}
