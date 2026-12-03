@@ -29,6 +29,8 @@
 [data-theme="light"] {
   color-scheme: light;
   --bg-canvas: #F5F5F7;
+  /* Colour around the app's rounded inset on phones. */
+  --frame-idle: #E3E3E8;
   --bg-sidebar: rgba(245, 245, 247, 0.80);
   --bg-surface: #FFFFFF;
   --bg-elevated: rgba(255, 255, 255, 0.82);
@@ -85,6 +87,7 @@
 [data-theme="dark"] {
   color-scheme: dark;
   --bg-canvas: #161616;
+  --frame-idle: #000000;
   --bg-sidebar: rgba(22, 22, 22, 0.72);
   --bg-surface: #1E1E1E;
   --bg-elevated: rgba(42, 42, 42, 0.82);
