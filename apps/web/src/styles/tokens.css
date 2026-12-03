@@ -158,6 +158,28 @@ select:not([multiple]) {
 }
 }
 
+/*
+ * Installed desktop app (Chrome/Edge) with Window Controls Overlay: the app
+ * draws under the title bar, so leave room for the traffic lights and keep a
+ * strip to drag the window by. Zero everywhere else.
+ */
+:root {
+  --titlebar-h: 0px;
+}
+@media (display-mode: window-controls-overlay) {
+  :root {
+    --titlebar-h: env(titlebar-area-height, 33px);
+  }
+}
+.titlebar-drag {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: var(--titlebar-h);
+  z-index: 60;
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+
 html,
 body,
 #root {

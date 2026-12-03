@@ -20,6 +20,8 @@ export default defineConfig({
         short_name: "Orbit",
         description: "Fast, airy personal task OS for engineering leaders.",
         display: "standalone",
+        // Desktop: draw under the title bar instead of showing Chrome's app frame.
+        display_override: ["window-controls-overlay", "standalone"],
         background_color: "#F5F5F7",
         theme_color: "#F5F5F7",
         start_url: "/",

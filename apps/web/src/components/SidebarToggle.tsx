@@ -30,7 +30,7 @@ export function SidebarToggle() {
       animate={{ x: collapsed ? 0 : OPEN_OFFSET_X }}
       transition={PANEL_SPRING}
       whileTap={{ scale: 0.92 }}
-      className="hidden md:inline-flex fixed left-[18px] top-[22px] z-40 w-7 h-7 items-center justify-center rounded-[8px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors duration-150 cursor-pointer"
+      className="hidden md:inline-flex fixed left-[18px] top-[calc(22px+var(--titlebar-h))] z-40 w-7 h-7 items-center justify-center rounded-[8px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors duration-150 cursor-pointer"
     >
       <PanelLeft className="w-4 h-4" strokeWidth={1.5} />
     </motion.button>
