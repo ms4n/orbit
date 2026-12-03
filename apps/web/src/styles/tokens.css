@@ -160,8 +160,8 @@ select:not([multiple]) {
 
 /*
  * Floating panels on phones (bottom sheet, menu drawer). The app sits in a
- * 6px frame with 18px top corners; the bottom corners follow the screen's own
- * curve when the home indicator is there (see .voice-frame). Panels float a
+ * 6px frame whose four corners follow the screen's own curve when the home
+ * indicator is there, else 18px (see .voice-frame). Panels float a
  * small gap inside that frame, and where a panel meets a frame corner its
  * radius is the frame's minus the gap, so the two curves stay parallel
  * (Apple's "concentric" rule for iOS 26 sheets).
@@ -173,10 +173,10 @@ select:not([multiple]) {
   --float-frame: 6px;
   --float-gap: 2px;
   --float-edge: calc(var(--float-frame) + var(--float-gap));
-  --float-r-top: calc(18px - var(--float-gap));
   --float-r-bottom: calc(
     max(18px, calc(env(safe-area-inset-bottom, 0px) + 14px - var(--float-frame))) - var(--float-gap)
   );
+  --float-r-top: var(--float-r-bottom);
 }
 
 /*
