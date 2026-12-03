@@ -1,4 +1,4 @@
-import { and, eq, type SQL } from "drizzle-orm";
+import { and, eq, inArray, type SQL } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import type { SQLiteColumn, SQLiteTable, SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 
@@ -36,9 +36,35 @@ export class AccountDb {
     return and(eq(table.userId, this.accountId), ...conds)!;
   }
 
-  /** SELECT * FROM table WHERE user_id = account AND ...conds (chain orderBy/limit). */
+  /**
+   * SELECT * FROM table WHERE user_id = account AND ...conds (chain orderBy/limit).
+   * Not $dynamic(): a later .where() would replace the account filter, so the
+   * builder must refuse a second one.
+   */
   select<T extends OwnedTable>(table: T, ...conds: Cond[]) {
-    return this.#db.select().from(table).where(this.mine(table, ...conds)).$dynamic();
+    return this.#db.select().from(table).where(this.mine(table, ...conds));
+  }
+
+  /**
+   * This account's rows whose `column` is one of `ids`. D1 allows at most 100
+   * bound values per query and user_id takes one, so long lists go in chunks.
+   */
+  async selectIn<T extends OwnedTable>(table: T, column: SQLiteColumn, ids: readonly string[], ...conds: Cond[]) {
+    const rows: T["$inferSelect"][] = [];
+    for (const part of chunk(ids)) {
+      rows.push(...((await this.select(table, inArray(column, [...part]), ...conds)) as T["$inferSelect"][]));
+    }
+    return rows;
+  }
+
+  /** UPDATE this account's rows whose `column` is one of `ids`, in chunks (see selectIn). */
+  async updateIn<T extends OwnedTable>(
+    table: T,
+    set: Omit<SQLiteUpdateSetSource<T>, "userId">,
+    column: SQLiteColumn,
+    ids: readonly string[]
+  ) {
+    for (const part of chunk(ids)) await this.update(table, set, inArray(column, [...part]));
   }
 
   /** INSERT with user_id set to this account (it can't be passed in). */
@@ -62,4 +88,10 @@ export class AccountDb {
 
   /** Runs built statements (from this class) in one D1 batch. */
   batch: ReturnType<typeof drizzle>["batch"] = (queries) => this.#db.batch(queries);
+}
+
+/** Leaves room for user_id and a few extra conditions under D1's 100-value cap. */
+const CHUNK = 80;
+function* chunk(ids: readonly string[]) {
+  for (let i = 0; i < ids.length; i += CHUNK) yield ids.slice(i, i + CHUNK);
 }

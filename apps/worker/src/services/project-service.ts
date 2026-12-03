@@ -1,4 +1,4 @@
-import { asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { asc, desc, eq, isNull, lte, sql } from "drizzle-orm";
 import {
   evaluateFilterAst,
   getLocalToday,
@@ -391,7 +391,7 @@ export class ProjectService {
     if (due.length === 0) return 0;
 
     const taskIds = Array.from(new Set(due.map((r) => r.taskId)));
-    const taskRows = await this.db.select(tasks, inArray(tasks.id, taskIds));
+    const taskRows = await this.db.selectIn(tasks, tasks.id, taskIds);
     const titles = new Map(taskRows.map((t) => [t.id, t.title]));
     const subs = await this.db.select(pushSubscriptions);
     let sent = 0;

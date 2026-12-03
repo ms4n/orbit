@@ -91,7 +91,9 @@ async function request<T>(
 }
 
 export const api = {
-  getBootstrap: () => request<BootstrapPayload>("/api/v1/bootstrap"),
+  /** `as`: fetch for that account before this tab switches to it (default: the one on screen). */
+  getBootstrap: (as?: string) =>
+    request<BootstrapPayload>("/api/v1/bootstrap", as ? { headers: accountHeaders(as) } : undefined),
 
   listTasks: (params: Record<string, string>) => {
     const qs = new URLSearchParams(params).toString();

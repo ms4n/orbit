@@ -82,17 +82,19 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     async (email: string, announce: boolean) => {
       const next = email.toLowerCase();
       const cached = await loadBootstrapCache(next);
-      setActiveAccount(next);
+      // The old screen stays on its old account until the remount below, so a
+      // write it sends meanwhile gets a 412 instead of landing in `next`.
       let fresh: BootstrapPayload | undefined;
       if (!cached) {
         try {
-          fresh = await api.getBootstrap();
+          fresh = await api.getBootstrap(next);
           await saveBootstrapCache(fresh);
         } catch {
           /* the remounted app fetches it and shows its own loading/sign-in state */
         }
       }
       await qc.cancelQueries();
+      setActiveAccount(next);
       qc.clear();
       const payload = fresh ?? cached;
       if (payload && payload.user.email.toLowerCase() === next) {

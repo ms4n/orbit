@@ -44,7 +44,8 @@ export function onActiveAccountChangedElsewhere(fn: (email: string | null) => vo
     if (e.key !== STORAGE_KEY) return;
     const next = e.newValue ? norm(e.newValue) : null;
     if (next === active) return;
-    active = next;
+    // Don't take it on here: the screen still shows the old account until the
+    // app adopts the new one, and its requests must keep the old header.
     fn(next);
   };
   window.addEventListener("storage", handler);

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, like, lte, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, like, lte, ne, or } from "drizzle-orm";
 import {
   addDays,
   computeNextOccurrence,
@@ -78,7 +78,7 @@ export class TaskService {
     }
     const ids = Array.from(new Set(refs.labelIds ?? []));
     if (ids.length > 0) {
-      const found = await this.db.select(labels, inArray(labels.id, ids));
+      const found = await this.db.selectIn(labels, labels.id, ids);
       if (found.length !== ids.length) throw new HttpError(404, "Label not found");
     }
   }
@@ -365,11 +365,11 @@ export class TaskService {
   async bulkUpdateTasks(input: BulkUpdateTasksInput, source: TaskSource = "manual"): Promise<number> {
     const now = new Date().toISOString();
     // Only this account's tasks count (and change); other ids are ignored.
-    const own = await this.db.select(tasks, inArray(tasks.id, input.taskIds));
+    const own = await this.db.selectIn(tasks, tasks.id, input.taskIds);
     const ownIds = own.map((t) => t.id);
     if (ownIds.length === 0) return 0;
     if (input.patch.delete) {
-      await this.db.update(tasks, { deletedAt: now, updatedAt: now }, inArray(tasks.id, ownIds));
+      await this.db.updateIn(tasks, { deletedAt: now, updatedAt: now }, tasks.id, ownIds);
     } else {
       if (input.patch.projectId) await this.assertOwnRefs({ projectId: input.patch.projectId });
       const updates: Record<string, unknown> = { updatedAt: now };
@@ -377,7 +377,7 @@ export class TaskService {
       if (input.patch.projectId !== undefined) updates.projectId = input.patch.projectId;
       if (input.patch.priority !== undefined) updates.priority = input.patch.priority;
       if (input.patch.status !== undefined) updates.status = input.patch.status;
-      await this.db.update(tasks, updates, inArray(tasks.id, ownIds));
+      await this.db.updateIn(tasks, updates, tasks.id, ownIds);
     }
     await this.logActivity(
       "task",
@@ -506,9 +506,9 @@ export class TaskService {
   private async hydrateTaskLabels(rows: Array<typeof tasks.$inferSelect>): Promise<Task[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.id);
-    const joins = await this.db.select(taskLabels, inArray(taskLabels.taskId, ids));
+    const joins = await this.db.selectIn(taskLabels, taskLabels.taskId, ids);
     const labelIds = Array.from(new Set(joins.map((j) => j.labelId)));
-    const labelRows = labelIds.length > 0 ? await this.db.select(labels, inArray(labels.id, labelIds)) : [];
+    const labelRows = labelIds.length > 0 ? await this.db.selectIn(labels, labels.id, labelIds) : [];
     const byId = new Map(labelRows.map((l) => [l.id, toLabel(l)]));
 
     const map = new Map<string, Label[]>();
