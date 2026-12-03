@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { AppBindings } from "../env";
+import { OWNER_ACCOUNT_ID } from "../accounts";
 import { requireAuth } from "../middleware/auth";
 
 /** Files attached to notes, stored in the R2 bucket bound as FILES. */
@@ -22,6 +23,14 @@ function safeFileName(name: string): string {
   return cleaned || "file";
 }
 
+/**
+ * R2 key for an attachment: under the account's own prefix, so the same URL
+ * finds nothing when another account asks for it.
+ */
+function objectKey(accountId: string, id: string, name: string): string {
+  return `accounts/${encodeURIComponent(accountId)}/${id}/${name}`;
+}
+
 export const attachmentRoutes = new Hono<AppBindings>();
 
 attachmentRoutes.use("*", requireAuth);
@@ -39,7 +48,7 @@ attachmentRoutes.post("/", async (c) => {
   const name = safeFileName(file.name);
   const contentType = file.type || "application/octet-stream";
   const id = crypto.randomUUID();
-  await bucket.put(`${id}/${name}`, file.stream(), {
+  await bucket.put(objectKey(c.get("accountId"), id, name), file.stream(), {
     httpMetadata: { contentType },
     customMetadata: { name, uploadedAt: new Date().toISOString() },
   });
@@ -62,7 +71,11 @@ attachmentRoutes.get("/:id/:name", async (c) => {
   const id = c.req.param("id");
   if (!/^[0-9a-f-]{36}$/i.test(id)) return c.json({ error: "Not found" }, 404);
   const name = safeFileName(decodeURIComponent(c.req.param("name")));
-  const object = await bucket.get(`${id}/${name}`);
+  const accountId = c.get("accountId");
+  // Files uploaded before multi-account sit at "<id>/<name>"; they were the owner's.
+  const object =
+    (await bucket.get(objectKey(accountId, id, name))) ??
+    (accountId === OWNER_ACCOUNT_ID ? await bucket.get(`${id}/${name}`) : null);
   if (!object) return c.json({ error: "Not found" }, 404);
 
   const contentType = object.httpMetadata?.contentType ?? "application/octet-stream";
@@ -72,6 +85,8 @@ attachmentRoutes.get("/:id/:name", async (c) => {
     "Content-Length": String(object.size),
     "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${name.replace(/"/g, "")}"`,
     "Cache-Control": "private, max-age=86400",
+    // The same URL answers differently per signed-in account.
+    Vary: "Cookie",
     "X-Content-Type-Options": "nosniff",
     // Files are user content served from the app's origin: never let them run script.
     "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'",

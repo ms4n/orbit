@@ -1,4 +1,5 @@
 import { createTaskSchema, updateTaskSchema, type Project, type Task } from "@orbit/shared";
+import type { AccountDb } from "../db/account-db";
 import { ProjectService } from "../services/project-service";
 import { HttpError, TaskService } from "../services/task-service";
 import type { AssistantAction, ToolExecutor, ToolResult, ToolSpec } from "./types";
@@ -115,9 +116,11 @@ const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : unde
 
 /**
  * Builds the executor the model's tool calls run through. Every change goes
- * through the same services as the UI and MCP, logged with source "assistant".
+ * through the same services as the UI and MCP, logged with source "assistant",
+ * and bound to the signed-in account (`db`): a task id from another account is
+ * "not found".
  */
-export function createToolExecutor(db: D1Database, projects: Project[], today: string) {
+export function createToolExecutor(db: AccountDb, projects: Project[], today: string) {
   const taskSvc = new TaskService(db);
   const projSvc = new ProjectService(db);
   const actions: AssistantAction[] = [];

@@ -24,12 +24,14 @@ import { HttpError, TaskService } from "../services/task-service";
 
 export const apiRoutes = new Hono<AppBindings>();
 
+// requireAuth binds the request to the active account (c.get("db")); every
+// service below is built from that handle, so all of it is account-scoped.
 apiRoutes.use("*", requireAuth);
 apiRoutes.use("*", idempotencyMiddleware);
 
 apiRoutes.onError((err, c) => {
   if (err instanceof HttpError) {
-    return c.json({ error: err.message }, err.status as 400 | 404 | 409 | 500);
+    return c.json({ error: err.message }, err.status as 400 | 403 | 404 | 409 | 500);
   }
   console.error("[Orbit API Error]", err);
   return c.json({ error: "Internal Server Error" }, 500);
@@ -37,173 +39,173 @@ apiRoutes.onError((err, c) => {
 
 // Single-roundtrip initial load
 apiRoutes.get("/bootstrap", async (c) => {
-  const svc = new TaskService(c.env.DB);
-  return c.json(await svc.getBootstrap(c.get("user")));
+  const svc = new TaskService(c.get("db"));
+  return c.json(await svc.getBootstrap(c.get("user"), c.get("accounts")));
 });
 
 // Global Search (Phase 2)
 apiRoutes.get("/search", async (c) => {
   const q = c.req.query("q") ?? "";
   if (!q.trim()) return c.json({ tasks: [] });
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   return c.json({ tasks: await svc.searchTasks(q, true) });
 });
 
 // Tasks CRUD + Bulk + Trash
 apiRoutes.get("/tasks", zValidator("query", taskQuerySchema), async (c) => {
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   return c.json({ tasks: await svc.listTasks(c.req.valid("query")) });
 });
 
 apiRoutes.post("/tasks", zValidator("json", createTaskSchema), async (c) => {
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   return c.json({ task: await svc.createTask(c.req.valid("json"), "manual") }, 201);
 });
 
 apiRoutes.post("/tasks/bulk", zValidator("json", bulkUpdateTasksSchema), async (c) => {
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   const count = await svc.bulkUpdateTasks(c.req.valid("json"), "manual");
   return c.json({ ok: true, count });
 });
 
 apiRoutes.patch("/tasks/:id", zValidator("json", updateTaskSchema), async (c) => {
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   return c.json({ task: await svc.updateTask(c.req.param("id"), c.req.valid("json"), "manual") });
 });
 
 apiRoutes.post("/tasks/:id/complete", async (c) => {
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   const result = await svc.completeTask(c.req.param("id"), "manual", c.req.query("today"));
   return c.json(result);
 });
 
 apiRoutes.post("/tasks/:id/reopen", async (c) => {
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   return c.json({ task: await svc.reopenTask(c.req.param("id"), "manual") });
 });
 
 apiRoutes.post("/tasks/:id/restore", async (c) => {
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   return c.json({ task: await svc.restoreTask(c.req.param("id"), "manual") });
 });
 
 apiRoutes.delete("/tasks/:id", async (c) => {
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   await svc.softDeleteTask(c.req.param("id"), "manual");
   return c.json({ ok: true });
 });
 
 apiRoutes.delete("/tasks/:id/permanent", async (c) => {
-  const svc = new TaskService(c.env.DB);
+  const svc = new TaskService(c.get("db"));
   await svc.permanentlyDeleteTask(c.req.param("id"));
   return c.json({ ok: true });
 });
 
 // Projects & Sections
 apiRoutes.get("/projects", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ projects: await svc.listProjects() });
 });
 
 apiRoutes.post("/projects", zValidator("json", createProjectSchema), async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ project: await svc.createProject(c.req.valid("json")) }, 201);
 });
 
 apiRoutes.patch("/projects/:id", zValidator("json", updateProjectSchema), async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ project: await svc.updateProject(c.req.param("id"), c.req.valid("json")) });
 });
 
 apiRoutes.delete("/projects/:id", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   await svc.deleteProject(c.req.param("id"));
   return c.json({ ok: true });
 });
 
 apiRoutes.post("/sections", zValidator("json", createSectionSchema), async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ section: await svc.createSection(c.req.valid("json")) }, 201);
 });
 
 apiRoutes.patch("/sections/:id", zValidator("json", updateSectionSchema), async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ section: await svc.updateSection(c.req.param("id"), c.req.valid("json")) });
 });
 
 apiRoutes.delete("/sections/:id", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   await svc.deleteSection(c.req.param("id"));
   return c.json({ ok: true });
 });
 
 // Labels
 apiRoutes.get("/labels", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ labels: await svc.listLabels() });
 });
 
 apiRoutes.post("/labels", zValidator("json", createLabelSchema), async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ label: await svc.createLabel(c.req.valid("json")) }, 201);
 });
 
 apiRoutes.delete("/labels/:id", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   await svc.deleteLabel(c.req.param("id"));
   return c.json({ ok: true });
 });
 
 // Saved Smart Views (Phase 3)
 apiRoutes.get("/views", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ views: await svc.listSavedViews() });
 });
 
 apiRoutes.post("/views", zValidator("json", createSavedViewSchema), async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ view: await svc.createSavedView(c.req.valid("json")) }, 201);
 });
 
 apiRoutes.delete("/views/:id", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   await svc.deleteSavedView(c.req.param("id"));
   return c.json({ ok: true });
 });
 
 apiRoutes.get("/views/:id/tasks", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ tasks: await svc.runSavedView(c.req.param("id"), c.req.query("today")) });
 });
 
 // MCP Bearer API Tokens (Phase 3)
 apiRoutes.get("/tokens", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ tokens: await svc.listApiTokens() });
 });
 
 apiRoutes.post("/tokens", zValidator("json", createApiTokenSchema), async (c) => {
   const body = c.req.valid("json");
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json(await svc.createApiToken(body.name, body.scopes), 201);
 });
 
 apiRoutes.delete("/tokens/:id", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   await svc.revokeApiToken(c.req.param("id"));
   return c.json({ ok: true });
 });
 
 // Activity Log (Phase 3)
 apiRoutes.get("/activity", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ entries: await svc.listActivity(60) });
 });
 
 // Export / Import (Phase 3)
 apiRoutes.get("/export", async (c) => {
   const format = c.req.query("format") ?? "json";
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   const data = await svc.exportWorkspace();
 
   if (format === "csv") {
@@ -227,26 +229,26 @@ apiRoutes.get("/export", async (c) => {
 });
 
 apiRoutes.post("/import", zValidator("json", importPayloadSchema), async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json(await svc.importWorkspace(c.req.valid("json")));
 });
 
 // Reminders & Web Push (Phase 4)
 apiRoutes.post("/reminders", zValidator("json", createReminderSchema), async (c) => {
   const { taskId, remindAt } = c.req.valid("json");
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   return c.json({ reminder: await svc.createReminder(taskId, remindAt) }, 201);
 });
 
 apiRoutes.delete("/reminders/:id", async (c) => {
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   await svc.deleteReminder(c.req.param("id"));
   return c.json({ ok: true });
 });
 
 apiRoutes.post("/push/subscribe", zValidator("json", pushSubscribeSchema), async (c) => {
   const body = c.req.valid("json");
-  const svc = new ProjectService(c.env.DB);
+  const svc = new ProjectService(c.get("db"));
   await svc.savePushSubscription({ ...body, userAgent: c.req.header("User-Agent") });
   return c.json({ ok: true }, 201);
 });

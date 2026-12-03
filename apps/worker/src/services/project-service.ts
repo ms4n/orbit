@@ -1,5 +1,4 @@
-import { and, asc, desc, eq, isNull, lte, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
+import { asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import {
   evaluateFilterAst,
   getLocalToday,
@@ -31,9 +30,10 @@ import {
   sections,
   tasks,
 } from "../db/schema";
-import { HttpError, TaskService, nextSortOrder } from "./task-service";
+import type { AccountDb } from "../db/account-db";
+import { HttpError, TaskService, nextSortOrder, toLabel, toProject, toSection } from "./task-service";
 
-async function sha256Hex(input: string): Promise<string> {
+export async function sha256Hex(input: string): Promise<string> {
   const bytes = new TextEncoder().encode(input);
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hash))
@@ -41,19 +41,13 @@ async function sha256Hex(input: string): Promise<string> {
     .join("");
 }
 
+/** Projects, sections, labels, views, tokens, reminders and more for ONE account (see AccountDb). */
 export class ProjectService {
-  private db;
-
-  constructor(private d1: D1Database) {
-    this.db = drizzle(d1);
-  }
+  constructor(private db: AccountDb) {}
 
   async listProjects(): Promise<Project[]> {
-    return this.db
-      .select()
-      .from(projects)
-      .where(isNull(projects.archivedAt))
-      .orderBy(asc(projects.sortOrder));
+    const rows = await this.db.select(projects, isNull(projects.archivedAt)).orderBy(asc(projects.sortOrder));
+    return rows.map(toProject);
   }
 
   async createProject(input: CreateProjectInput): Promise<Project> {
@@ -68,13 +62,14 @@ export class ProjectService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.db.insert(projects).values(project);
+    await this.db.insert(projects, project);
     return project;
   }
 
   async updateProject(id: string, input: UpdateProjectInput): Promise<Project> {
-    const [existing] = await this.db.select().from(projects).where(eq(projects.id, id)).limit(1);
-    if (!existing) throw new HttpError(404, "Project not found");
+    const [row] = await this.db.select(projects, eq(projects.id, id)).limit(1);
+    if (!row) throw new HttpError(404, "Project not found");
+    const existing = toProject(row);
     const updated: Project = {
       ...existing,
       name: input.name ?? existing.name,
@@ -84,27 +79,28 @@ export class ProjectService {
       archivedAt: input.archivedAt !== undefined ? input.archivedAt : existing.archivedAt,
       updatedAt: new Date().toISOString(),
     };
-    await this.db.update(projects).set(updated).where(eq(projects.id, id));
+    const { id: _id, ...changes } = updated;
+    await this.db.update(projects, changes, eq(projects.id, id));
     return updated;
   }
 
   async deleteProject(id: string): Promise<void> {
-    await this.db.delete(projects).where(eq(projects.id, id));
+    const [row] = await this.db.select(projects, eq(projects.id, id)).limit(1);
+    if (!row) throw new HttpError(404, "Project not found");
+    await this.db.delete(projects, eq(projects.id, id));
   }
 
   // Sections (Phase 2)
   async listSections(projectId?: string): Promise<Section[]> {
-    if (projectId) {
-      return this.db
-        .select()
-        .from(sections)
-        .where(eq(sections.projectId, projectId))
-        .orderBy(asc(sections.sortOrder));
-    }
-    return this.db.select().from(sections).orderBy(asc(sections.sortOrder));
+    const rows = await this.db
+      .select(sections, projectId ? eq(sections.projectId, projectId) : undefined)
+      .orderBy(asc(sections.sortOrder));
+    return rows.map(toSection);
   }
 
   async createSection(input: CreateSectionInput): Promise<Section> {
+    const [project] = await this.db.select(projects, eq(projects.id, input.projectId)).limit(1);
+    if (!project) throw new HttpError(404, "Project not found");
     const sec: Section = {
       id: crypto.randomUUID(),
       projectId: input.projectId,
@@ -112,38 +108,38 @@ export class ProjectService {
       sortOrder: nextSortOrder(),
       createdAt: new Date().toISOString(),
     };
-    await this.db.insert(sections).values(sec);
+    await this.db.insert(sections, sec);
     return sec;
   }
 
   async updateSection(id: string, input: UpdateSectionInput): Promise<Section> {
-    const [row] = await this.db
-      .update(sections)
-      .set({ name: input.name })
-      .where(eq(sections.id, id))
-      .returning();
+    const [row] = await this.db.update(sections, { name: input.name }, eq(sections.id, id)).returning();
     if (!row) throw new HttpError(404, "Section not found");
-    return row;
+    return toSection(row);
   }
 
   /** Deletes a section; its tasks stay in the project, back under "General". */
   async deleteSection(id: string): Promise<void> {
+    const [row] = await this.db.select(sections, eq(sections.id, id)).limit(1);
+    if (!row) throw new HttpError(404, "Section not found");
     await this.db.batch([
-      this.db
-        .update(tasks)
-        .set({
+      this.db.update(
+        tasks,
+        {
           sectionId: null,
           version: sql`${tasks.version} + 1`,
           updatedAt: new Date().toISOString(),
-        })
-        .where(eq(tasks.sectionId, id)),
-      this.db.delete(sections).where(eq(sections.id, id)),
+        },
+        eq(tasks.sectionId, id)
+      ),
+      this.db.delete(sections, eq(sections.id, id)),
     ]);
   }
 
   // Labels
   async listLabels(): Promise<Label[]> {
-    return this.db.select().from(labels).orderBy(asc(labels.name));
+    const rows = await this.db.select(labels).orderBy(asc(labels.name));
+    return rows.map(toLabel);
   }
 
   async createLabel(input: CreateLabelInput): Promise<Label> {
@@ -156,17 +152,19 @@ export class ProjectService {
       color: input.color ?? "#5E6676",
       createdAt: new Date().toISOString(),
     };
-    await this.db.insert(labels).values(label);
+    await this.db.insert(labels, label);
     return label;
   }
 
   async deleteLabel(id: string): Promise<void> {
-    await this.db.delete(labels).where(eq(labels.id, id));
+    const [row] = await this.db.select(labels, eq(labels.id, id)).limit(1);
+    if (!row) throw new HttpError(404, "Label not found");
+    await this.db.delete(labels, eq(labels.id, id));
   }
 
   // Saved Smart Views (Phase 3)
   async listSavedViews(): Promise<SavedView[]> {
-    const rows = await this.db.select().from(savedViews).orderBy(asc(savedViews.sortOrder));
+    const rows = await this.db.select(savedViews).orderBy(asc(savedViews.sortOrder));
     return rows.map((v) => ({
       id: v.id,
       name: v.name,
@@ -192,7 +190,7 @@ export class ProjectService {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const sortOrder = nextSortOrder();
-    await this.db.insert(savedViews).values({
+    await this.db.insert(savedViews, {
       id,
       name: input.name,
       icon: input.icon ?? null,
@@ -217,25 +215,23 @@ export class ProjectService {
   }
 
   async deleteSavedView(id: string): Promise<void> {
-    await this.db.delete(savedViews).where(eq(savedViews.id, id));
+    const [row] = await this.db.select(savedViews, eq(savedViews.id, id)).limit(1);
+    if (!row) throw new HttpError(404, "Saved view not found");
+    await this.db.delete(savedViews, eq(savedViews.id, id));
   }
 
   async runSavedView(id: string, todayIso: string = getLocalToday()): Promise<Task[]> {
-    const [row] = await this.db.select().from(savedViews).where(eq(savedViews.id, id)).limit(1);
+    const [row] = await this.db.select(savedViews, eq(savedViews.id, id)).limit(1);
     if (!row) throw new HttpError(404, "Saved view not found");
     const ast = JSON.parse(row.filterAst) as FilterGroup;
-    const taskSvc = new TaskService(this.d1);
+    const taskSvc = new TaskService(this.db);
     const active = await taskSvc.listTasks({ limit: 200, today: todayIso });
     return active.filter((t) => evaluateFilterAst(t, ast, todayIso));
   }
 
   // Revocable Bearer API Tokens for MCP (Phase 3)
   async listApiTokens(): Promise<ApiToken[]> {
-    const rows = await this.db
-      .select()
-      .from(apiTokens)
-      .where(isNull(apiTokens.revokedAt))
-      .orderBy(desc(apiTokens.createdAt));
+    const rows = await this.db.select(apiTokens, isNull(apiTokens.revokedAt)).orderBy(desc(apiTokens.createdAt));
     return rows.map((r) => ({
       id: r.id,
       name: r.name,
@@ -254,7 +250,7 @@ export class ProjectService {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
 
-    await this.db.insert(apiTokens).values({
+    await this.db.insert(apiTokens, {
       id,
       name,
       tokenHash,
@@ -280,59 +276,44 @@ export class ProjectService {
   }
 
   async revokeApiToken(id: string): Promise<void> {
-    await this.db
-      .update(apiTokens)
-      .set({ revokedAt: new Date().toISOString() })
-      .where(eq(apiTokens.id, id));
+    const [row] = await this.db.select(apiTokens, eq(apiTokens.id, id)).limit(1);
+    if (!row) throw new HttpError(404, "Token not found");
+    await this.db.update(apiTokens, { revokedAt: new Date().toISOString() }, eq(apiTokens.id, id));
   }
 
-  async verifyBearerToken(rawToken: string): Promise<boolean> {
-    const hash = await sha256Hex(rawToken);
-    const [row] = await this.db
-      .select()
-      .from(apiTokens)
-      .where(and(eq(apiTokens.tokenHash, hash), isNull(apiTokens.revokedAt)))
-      .limit(1);
-    if (!row) return false;
-    await this.db
-      .update(apiTokens)
-      .set({ lastUsedAt: new Date().toISOString() })
-      .where(eq(apiTokens.id, row.id));
-    return true;
+  async markTokenUsed(id: string): Promise<void> {
+    await this.db.update(apiTokens, { lastUsedAt: new Date().toISOString() }, eq(apiTokens.id, id));
   }
 
   // Activity Log (Phase 3)
   async listActivity(limit = 50): Promise<ActivityLogEntry[]> {
-    const rows = await this.db
-      .select()
-      .from(activityLog)
-      .orderBy(desc(activityLog.createdAt))
-      .limit(limit);
-    return rows as ActivityLogEntry[];
+    const rows = await this.db.select(activityLog).orderBy(desc(activityLog.createdAt)).limit(limit);
+    return rows.map(({ userId: _u, ...r }) => r as ActivityLogEntry);
   }
 
   // Export & Import (Phase 3)
   async exportWorkspace() {
     const [allProjects, allSections, allLabels, allTasks, allViews] = await this.db.batch([
-      this.db.select().from(projects),
-      this.db.select().from(sections),
-      this.db.select().from(labels),
-      this.db.select().from(tasks).where(isNull(tasks.deletedAt)),
-      this.db.select().from(savedViews),
+      this.db.select(projects),
+      this.db.select(sections),
+      this.db.select(labels),
+      this.db.select(tasks, isNull(tasks.deletedAt)),
+      this.db.select(savedViews),
     ]);
+    const strip = <T extends { userId: string }>({ userId: _u, ...r }: T) => r;
     return {
       exportedAt: new Date().toISOString(),
       version: 2,
-      projects: allProjects,
-      sections: allSections,
-      labels: allLabels,
-      tasks: allTasks,
-      savedViews: allViews,
+      projects: allProjects.map(strip),
+      sections: allSections.map(strip),
+      labels: allLabels.map(strip),
+      tasks: allTasks.map(strip),
+      savedViews: allViews.map(strip),
     };
   }
 
   async importWorkspace(payload: ImportPayloadInput) {
-    const existingTasks = await this.db.select({ title: tasks.title }).from(tasks).where(isNull(tasks.deletedAt));
+    const existingTasks = await this.db.select(tasks, isNull(tasks.deletedAt));
     const existingTitles = new Set(existingTasks.map((t) => t.title.toLowerCase()));
     const toCreate = payload.tasks.filter((t) => !existingTitles.has(t.title.toLowerCase()));
     const skipped = payload.tasks.length - toCreate.length;
@@ -346,7 +327,7 @@ export class ProjectService {
       };
     }
 
-    const taskSvc = new TaskService(this.d1);
+    const taskSvc = new TaskService(this.db);
     for (const p of payload.projects) {
       await this.createProject({ name: p.name, color: p.color ?? "#3B6EF8" });
     }
@@ -364,6 +345,8 @@ export class ProjectService {
 
   // Reminders & Web Push (Phase 4)
   async createReminder(taskId: string, remindAt: string): Promise<Reminder> {
+    const [task] = await this.db.select(tasks, eq(tasks.id, taskId)).limit(1);
+    if (!task) throw new HttpError(404, "Task not found");
     const item: Reminder = {
       id: crypto.randomUUID(),
       taskId,
@@ -371,12 +354,14 @@ export class ProjectService {
       sentAt: null,
       createdAt: new Date().toISOString(),
     };
-    await this.db.insert(reminders).values(item);
+    await this.db.insert(reminders, item);
     return item;
   }
 
   async deleteReminder(id: string): Promise<void> {
-    await this.db.delete(reminders).where(eq(reminders.id, id));
+    const [row] = await this.db.select(reminders, eq(reminders.id, id)).limit(1);
+    if (!row) throw new HttpError(404, "Reminder not found");
+    await this.db.delete(reminders, eq(reminders.id, id));
   }
 
   async savePushSubscription(sub: {
@@ -386,8 +371,7 @@ export class ProjectService {
   }) {
     const now = new Date().toISOString();
     await this.db
-      .insert(pushSubscriptions)
-      .values({
+      .insert(pushSubscriptions, {
         id: crypto.randomUUID(),
         endpoint: sub.endpoint,
         p256dh: sub.keys.p256dh,
@@ -398,27 +382,28 @@ export class ProjectService {
       .onConflictDoNothing();
   }
 
-  async processDueReminders(): Promise<number> {
-    const now = new Date().toISOString();
-    const due = await this.db
-      .select({
-        id: reminders.id,
-        taskId: reminders.taskId,
-        remindAt: reminders.remindAt,
-        title: tasks.title,
-      })
-      .from(reminders)
-      .innerJoin(tasks, eq(reminders.taskId, tasks.id))
-      .where(and(isNull(reminders.sentAt), lte(reminders.remindAt, now)));
-
+  /**
+   * Sends this account's due reminders to this account's push subscriptions
+   * only. The cron (src/index.ts) calls it once per account that has any due.
+   */
+  async processDueReminders(now: string = new Date().toISOString()): Promise<number> {
+    const due = await this.db.select(reminders, isNull(reminders.sentAt), lte(reminders.remindAt, now));
     if (due.length === 0) return 0;
 
-    const subs = await this.db.select().from(pushSubscriptions);
+    const taskIds = Array.from(new Set(due.map((r) => r.taskId)));
+    const taskRows = await this.db.select(tasks, inArray(tasks.id, taskIds));
+    const titles = new Map(taskRows.map((t) => [t.id, t.title]));
+    const subs = await this.db.select(pushSubscriptions);
+    let sent = 0;
     for (const r of due) {
-      // Mark sent; wire VAPID encryption (e.g., web-push-cf) with env.VAPID_PRIVATE_KEY in production
-      console.log(`[Orbit Cron] Reminder due for "${r.title}" -> ${subs.length} push subscription(s)`);
-      await this.db.update(reminders).set({ sentAt: now }).where(eq(reminders.id, r.id));
+      const title = titles.get(r.taskId);
+      if (title !== undefined) {
+        // Mark sent; wire VAPID encryption (e.g., web-push-cf) with env.VAPID_PRIVATE_KEY in production
+        console.log(`[Orbit Cron] Reminder due for "${title}" -> ${subs.length} push subscription(s)`);
+        sent += 1;
+      }
+      await this.db.update(reminders, { sentAt: now }, eq(reminders.id, r.id));
     }
-    return due.length;
+    return sent;
   }
 }

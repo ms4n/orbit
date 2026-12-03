@@ -1,13 +1,20 @@
 import { Hono } from "hono";
-import type { AppBindings } from "../env";
+import { z } from "zod";
+import type { AppBindings, SessionUser } from "../env";
 import {
+  MAX_ACCOUNTS,
+  activeUser,
+  allowedOnly,
   clearSessionCookie,
   consumeOAuthStateCookie,
   isAllowedEmail,
+  readSession,
   requireAuth,
   setOAuthStateCookie,
-  setSessionCookie,
+  writeSession,
+  type Session,
 } from "../middleware/auth";
+import { requireSameOrigin } from "../middleware/origin";
 
 export const authRoutes = new Hono<AppBindings>();
 
@@ -15,7 +22,7 @@ const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 
 /** A small, readable page for sign-in problems (plain text gets downloaded as a file on iOS). */
-function authErrorPage(title: string, message: string) {
+function authErrorPage(title: string, message: string, retryHref = "/auth/google") {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · Orbit</title>
@@ -32,13 +39,22 @@ function authErrorPage(title: string, message: string) {
 </style></head><body><main class="card">
 <img src="/icons/orbit-logo-128.png" alt="">
 <h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>
-<a href="/auth/google">Try another account</a>
+<a href="${escapeHtml(retryHref)}">Try another account</a>
 </main></body></html>`;
 }
 
+/** The session and account list the web app needs, without anything secret. */
+function sessionBody(session: Session) {
+  return { user: activeUser(session), accounts: session.accounts };
+}
+
+/**
+ * Starts Google sign-in. `?add=1` adds another account to this browser
+ * instead of replacing the session; the flag rides in the OAuth state cookie.
+ */
 authRoutes.get("/google", (c) => {
   const state = crypto.randomUUID();
-  setOAuthStateCookie(c, state);
+  setOAuthStateCookie(c, state, c.req.query("add") === "1");
 
   const redirectUri = `${c.env.APP_URL}/auth/callback`;
   const params = new URLSearchParams({
@@ -56,11 +72,13 @@ authRoutes.get("/google", (c) => {
 authRoutes.get("/callback", async (c) => {
   const code = c.req.query("code");
   const state = c.req.query("state");
-  const expectedState = consumeOAuthStateCookie(c);
+  const expected = consumeOAuthStateCookie(c);
 
-  if (!code || !state || !expectedState || state !== expectedState) {
+  if (!code || !state || !expected || state !== expected.state) {
     return c.html(authErrorPage("Sign-in expired", "That sign-in took too long or was opened twice. Please try again."), 400);
   }
+  const adding = expected.add;
+  const retryHref = adding ? "/auth/google?add=1" : "/auth/google";
 
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -101,26 +119,91 @@ authRoutes.get("/callback", async (c) => {
     return c.html(
       authErrorPage(
         "This account can't use Orbit",
-        `${profile.email ?? "This Google account"} isn't on this Orbit's list of allowed accounts.`
+        `${profile.email ?? "This Google account"} isn't on this Orbit's list of allowed accounts.`,
+        retryHref
       ),
       403
     );
   }
 
-  await setSessionCookie(c, {
-    email: profile.email,
+  const user: SessionUser = {
+    email: profile.email.toLowerCase(),
     name: profile.name,
     picture: profile.picture,
-  });
+  };
+
+  // Adding: keep the accounts already signed in here and make the new one active.
+  const current = adding ? await readSession(c) : null;
+  const kept = current ? allowedOnly(c, current) : null;
+  const others = (kept?.accounts ?? []).filter((a) => a.email !== user.email);
+  if (others.length + 1 > MAX_ACCOUNTS) {
+    return c.html(
+      authErrorPage(
+        "Too many accounts",
+        `You can stay signed in to up to ${MAX_ACCOUNTS} accounts. Sign out of one, then add this one.`,
+        "/"
+      ),
+      400
+    );
+  }
+  await writeSession(c, { accounts: [...others, user], active: user.email });
 
   return c.redirect("/");
 });
 
-authRoutes.post("/logout", (c) => {
-  clearSessionCookie(c);
-  return c.json({ ok: true });
+/** Makes another account that is already signed in on this browser the active one. */
+const switchSchema = z.object({ email: z.string().trim().min(3).max(320) });
+
+authRoutes.post("/switch", requireSameOrigin, async (c) => {
+  const parsed = switchSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: "Send the email of the account to switch to." }, 400);
+  const email = parsed.data.email.toLowerCase();
+
+  const session = await readSession(c);
+  if (!session) return c.json({ error: "Unauthorized" }, 401);
+  const allowed = allowedOnly(c, session);
+  // Only an account in this signed cookie that is still allowed: anything else is refused.
+  if (!allowed || !allowed.accounts.some((a) => a.email === email)) {
+    if (!allowed) clearSessionCookie(c);
+    else if (allowed.accounts.length !== session.accounts.length) await writeSession(c, allowed);
+    return c.json({ error: "That account isn't signed in on this browser." }, 403);
+  }
+
+  const next: Session = { accounts: allowed.accounts, active: email };
+  await writeSession(c, next);
+  return c.json({ ok: true, ...sessionBody(next) });
 });
 
-authRoutes.get("/me", requireAuth, (c) => {
-  return c.json({ user: c.get("user") });
+/**
+ * Signs out of the active account; the next signed-in account (if any)
+ * becomes active. `{ "all": true }` (or ?all=1) signs out of every account.
+ */
+authRoutes.post("/logout", requireSameOrigin, async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { all?: unknown } | null;
+  const all = body?.all === true || c.req.query("all") === "1";
+  const session = await readSession(c);
+  const allowed = session ? allowedOnly(c, session) : null;
+
+  // The active account was already dropped (taken off the allowlist): that is the sign-out.
+  if (!all && session && allowed && allowed.active !== session.active) {
+    await writeSession(c, allowed);
+    return c.json({ ok: true, ...sessionBody(allowed) });
+  }
+
+  if (all || !allowed || allowed.accounts.length <= 1) {
+    clearSessionCookie(c);
+    return c.json({ ok: true, user: null, accounts: [] });
+  }
+
+  const index = allowed.accounts.findIndex((a) => a.email === allowed.active);
+  const accounts = allowed.accounts.filter((a) => a.email !== allowed.active);
+  const next: Session = { accounts, active: accounts[index % accounts.length]!.email };
+  await writeSession(c, next);
+  return c.json({ ok: true, ...sessionBody(next) });
 });
+
+/** The active account and every account signed in on this browser (no secrets). */
+authRoutes.get("/me", requireAuth, (c) => {
+  return c.json({ user: c.get("user"), accounts: c.get("accounts") });
+});
+

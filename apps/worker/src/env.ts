@@ -1,3 +1,5 @@
+import type { AccountDb } from "./db/account-db";
+
 export interface SessionUser {
   email: string;
   name?: string;
@@ -11,7 +13,7 @@ export interface Env {
   ASSETS?: Fetcher;
   APP_URL: string;
   OWNER_EMAIL: string;
-  /** More Google accounts allowed to sign in, comma or space separated. They share the owner's data. */
+  /** More Google accounts allowed to sign in, comma or space separated. Each has its own separate data. */
   ALLOWED_EMAILS?: string;
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
@@ -32,7 +34,14 @@ export interface Env {
 }
 
 export interface AppVariables {
+  /** The active account's profile. */
   user: SessionUser;
+  /** Every account signed in on this browser (active one included). */
+  accounts: SessionUser[];
+  /** The active account's id (see src/accounts.ts). */
+  accountId: string;
+  /** Database handle bound to the active account: use it for all data access. */
+  db: AccountDb;
 }
 
 export type AppBindings = {

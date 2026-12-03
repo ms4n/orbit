@@ -6,6 +6,8 @@ import { mcpRoutes } from "./routes/mcp";
 import { assistantRoutes } from "./routes/assistant";
 import { attachmentRoutes } from "./routes/attachments";
 import { ProjectService } from "./services/project-service";
+import { AccountDb } from "./db/account-db";
+import { accountsWithDueReminders } from "./db/system";
 
 const app = new Hono<AppBindings>();
 
@@ -47,7 +49,14 @@ app.all("*", async (c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext) {
-    const svc = new ProjectService(env.DB);
-    await svc.processDueReminders();
+    // Per account: each one's reminders only go to that account's push subscriptions.
+    const now = new Date().toISOString();
+    for (const accountId of await accountsWithDueReminders(env.DB, now)) {
+      try {
+        await new ProjectService(new AccountDb(env.DB, accountId)).processDueReminders(now);
+      } catch (err) {
+        console.error("[Orbit Cron] reminders failed for an account", err instanceof Error ? err.message : err);
+      }
+    }
   },
 };

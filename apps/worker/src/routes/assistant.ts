@@ -7,6 +7,7 @@ import { runAssistant, transcriptionKeywords } from "../assistant/agent";
 import { createChatProvider, createSpeechProvider } from "../assistant/providers";
 import { AssistantError } from "../assistant/types";
 import { LiveUpstreamError, openLiveRelay } from "../assistant/live";
+import { isOwnOrigin } from "../middleware/origin";
 
 const SPOKEN_COMMAND_PROMPT =
   "a short spoken command for a personal task app: adding, rescheduling, completing or noting tasks";
@@ -35,7 +36,7 @@ assistantRoutes.post("/command", async (c) => {
   const parsed = commandSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) throw new AssistantError("Send text and today's date (YYYY-MM-DD).", 400);
   const { text, today, timezone } = parsed.data;
-  const result = await runAssistant(c.env.DB, createChatProvider(c.env), { text, today, timezone });
+  const result = await runAssistant(c.get("db"), createChatProvider(c.env), { text, today, timezone });
   return c.json({ transcript: text, ...result });
 });
 
@@ -52,10 +53,10 @@ assistantRoutes.post("/voice", async (c) => {
   const speech = createSpeechProvider(c.env);
   const transcript = await speech.transcribe(audio, {
     prompt: SPOKEN_COMMAND_PROMPT,
-    keywords: await transcriptionKeywords(c.env.DB),
+    keywords: await transcriptionKeywords(c.get("db")),
   });
 
-  const result = await runAssistant(c.env.DB, createChatProvider(c.env), {
+  const result = await runAssistant(c.get("db"), createChatProvider(c.env), {
     text: transcript,
     today: ctx.data.today,
     timezone: ctx.data.timezone,
@@ -81,19 +82,10 @@ assistantRoutes.get("/live", async (c) => {
     return await openLiveRelay(apiKey, {
       model: c.env.LIVE_STT_MODEL || "gpt-live-transcribe",
       prompt: SPOKEN_COMMAND_PROMPT,
-      keywords: await transcriptionKeywords(c.env.DB),
+      keywords: await transcriptionKeywords(c.get("db")),
     });
   } catch (err) {
     if (err instanceof LiveUpstreamError) throw new AssistantError(err.message, 502);
     throw err;
   }
 });
-
-function isOwnOrigin(origin: string, host: string | undefined, appUrl: string): boolean {
-  try {
-    const o = new URL(origin);
-    return o.host === host || o.origin === new URL(appUrl).origin;
-  } catch {
-    return false;
-  }
-}

@@ -1,7 +1,10 @@
 import { Hono } from "hono";
 import { getLocalToday, type TaskPriority, type TaskStatus } from "@orbit/shared";
 import type { AppBindings } from "../env";
-import { ProjectService } from "../services/project-service";
+import { OWNER_ACCOUNT_ID, emailForAccountId, isAllowedAccount, isDevBypass } from "../accounts";
+import { AccountDb } from "../db/account-db";
+import { findTokenAccount } from "../db/system";
+import { ProjectService, sha256Hex } from "../services/project-service";
 import { TaskService } from "../services/task-service";
 
 export const mcpRoutes = new Hono<AppBindings>();
@@ -114,17 +117,32 @@ mcpRoutes.post("/", async (c) => {
   const authHeader = c.req.header("Authorization") ?? "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
 
-  const projSvc = new ProjectService(c.env.DB);
-  const bypass = c.env.DEV_BYPASS_AUTH === "true" && c.env.APP_URL.startsWith("http://localhost");
-  const authorized = bypass || (token.length > 0 && (await projSvc.verifyBearerToken(token)));
+  // A token belongs to one account, and every call acts as that account. An
+  // account taken off the allowlist loses MCP access along with sign-in.
+  let accountId: string | null = null;
+  let tokenId: string | null = null;
+  if (token.length > 0) {
+    const found = await findTokenAccount(c.env.DB, await sha256Hex(token));
+    if (found && isAllowedAccount(c.env, emailForAccountId(c.env, found.accountId))) {
+      accountId = found.accountId;
+      tokenId = found.tokenId;
+    }
+  } else if (isDevBypass(c.env)) {
+    // Local dev without a token acts as the owner, as before.
+    accountId = OWNER_ACCOUNT_ID;
+  }
 
-  if (!authorized) {
+  if (!accountId) {
     return c.json(
       { jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: valid Bearer API token required" } },
       401,
       { "WWW-Authenticate": `Bearer resource_metadata="${c.env.APP_URL}/.well-known/oauth-protected-resource"` }
     );
   }
+
+  const db = new AccountDb(c.env.DB, accountId);
+  const projSvc = new ProjectService(db);
+  if (tokenId) await projSvc.markTokenUsed(tokenId);
 
   const rpc = (await c.req.json()) as {
     id?: string | number | null;
@@ -151,7 +169,7 @@ mcpRoutes.post("/", async (c) => {
   if (rpc.method === "tools/call") {
     const name = rpc.params?.name ?? "";
     const args = rpc.params?.arguments ?? {};
-    const taskSvc = new TaskService(c.env.DB);
+    const taskSvc = new TaskService(db);
 
     let data: unknown;
     try {

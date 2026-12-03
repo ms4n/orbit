@@ -1,3 +1,4 @@
+import type { AccountDb } from "../db/account-db";
 import { ProjectService } from "../services/project-service";
 import { TaskService } from "../services/task-service";
 import { buildSystemPrompt } from "./prompt";
@@ -17,9 +18,13 @@ export interface AssistantResponse {
   model: string;
 }
 
-/** Runs one user command: load workspace context, let the model call tools, return what happened. */
+/**
+ * Runs one user command: load workspace context, let the model call tools,
+ * return what happened. Everything (context and tools) goes through `db`, the
+ * signed-in account's AccountDb, so the model only sees and touches that account.
+ */
 export async function runAssistant(
-  db: D1Database,
+  db: AccountDb,
   chat: ChatProvider,
   req: AssistantRequest
 ): Promise<AssistantResponse> {
@@ -48,7 +53,7 @@ export async function runAssistant(
 }
 
 /** Project names help speech-to-text spell them right. */
-export async function transcriptionKeywords(db: D1Database): Promise<string[]> {
+export async function transcriptionKeywords(db: AccountDb): Promise<string[]> {
   const projects = await new ProjectService(db).listProjects();
   return projects.map((p) => p.name).slice(0, 50);
 }

@@ -139,12 +139,18 @@ export interface Reminder {
   createdAt: string;
 }
 
+/** A Google account signed in on this browser. */
+export interface AccountProfile {
+  email: string;
+  name?: string;
+  picture?: string;
+}
+
 export interface BootstrapPayload {
-  user: {
-    email: string;
-    name?: string;
-    picture?: string;
-  };
+  /** The active account: every other field of this payload is its data. */
+  user: AccountProfile;
+  /** Every account signed in on this browser (the active one included). */
+  accounts?: AccountProfile[];
   tasks: Task[];
   projects: Project[];
   sections: Section[];

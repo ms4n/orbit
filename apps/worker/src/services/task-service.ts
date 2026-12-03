@@ -1,5 +1,4 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, like, lte, ne, or } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
 import {
   addDays,
   computeNextOccurrence,
@@ -30,6 +29,7 @@ import {
   taskLabels,
   tasks,
 } from "../db/schema";
+import type { AccountDb } from "../db/account-db";
 import type { SessionUser } from "../env";
 
 export class HttpError extends Error {
@@ -45,11 +45,42 @@ export function nextSortOrder(): string {
   return `${Date.now().toString(36).padStart(10, "0")}-${crypto.randomUUID().slice(0, 4)}`;
 }
 
+/**
+ * Task reads and writes for ONE account. It only ever sees the database
+ * through an AccountDb, so every query is limited to that account; ids from
+ * another account behave as "not found".
+ */
 export class TaskService {
-  private db;
+  constructor(private db: AccountDb) {}
 
-  constructor(private d1: D1Database) {
-    this.db = drizzle(d1);
+  /**
+   * Checks that ids a task points at (project, section, parent, labels) are
+   * this account's. Without it a client could attach another account's
+   * project or label id to its own task.
+   */
+  async assertOwnRefs(refs: {
+    projectId?: string | null;
+    sectionId?: string | null;
+    parentTaskId?: string | null;
+    labelIds?: string[];
+  }): Promise<void> {
+    if (refs.projectId) {
+      const [p] = await this.db.select(projects, eq(projects.id, refs.projectId)).limit(1);
+      if (!p) throw new HttpError(404, "Project not found");
+    }
+    if (refs.sectionId) {
+      const [sec] = await this.db.select(sections, eq(sections.id, refs.sectionId)).limit(1);
+      if (!sec) throw new HttpError(404, "Section not found");
+    }
+    if (refs.parentTaskId) {
+      const [t] = await this.db.select(tasks, eq(tasks.id, refs.parentTaskId)).limit(1);
+      if (!t) throw new HttpError(404, "Parent task not found");
+    }
+    const ids = Array.from(new Set(refs.labelIds ?? []));
+    if (ids.length > 0) {
+      const found = await this.db.select(labels, inArray(labels.id, ids));
+      if (found.length !== ids.length) throw new HttpError(404, "Label not found");
+    }
   }
 
   private async logActivity(
@@ -60,7 +91,7 @@ export class TaskService {
     summary: string,
     diff?: unknown
   ) {
-    await this.db.insert(activityLog).values({
+    await this.db.insert(activityLog, {
       id: crypto.randomUUID(),
       entityType,
       entityId,
@@ -72,34 +103,22 @@ export class TaskService {
     });
   }
 
-  async getBootstrap(user: SessionUser): Promise<BootstrapPayload> {
+  async getBootstrap(user: SessionUser, accounts: SessionUser[]): Promise<BootstrapPayload> {
     const [activeTaskRows, projectRows, sectionRows, labelRows, joinRows, viewRows, reminderRows] =
       await this.db.batch([
         this.db
-          .select()
-          .from(tasks)
-          .where(
-            and(
-              isNull(tasks.deletedAt),
-              ne(tasks.status, "completed"),
-              ne(tasks.status, "cancelled")
-            )
-          )
+          .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
           .orderBy(asc(tasks.priority), asc(tasks.sortOrder)),
-        this.db
-          .select()
-          .from(projects)
-          .where(isNull(projects.archivedAt))
-          .orderBy(asc(projects.sortOrder)),
-        this.db.select().from(sections).orderBy(asc(sections.sortOrder)),
-        this.db.select().from(labels).orderBy(asc(labels.name)),
-        this.db.select().from(taskLabels),
-        this.db.select().from(savedViews).orderBy(asc(savedViews.sortOrder)),
-        this.db.select().from(reminders).where(isNull(reminders.sentAt)),
+        this.db.select(projects, isNull(projects.archivedAt)).orderBy(asc(projects.sortOrder)),
+        this.db.select(sections).orderBy(asc(sections.sortOrder)),
+        this.db.select(labels).orderBy(asc(labels.name)),
+        this.db.select(taskLabels),
+        this.db.select(savedViews).orderBy(asc(savedViews.sortOrder)),
+        this.db.select(reminders, isNull(reminders.sentAt)),
       ]);
 
     const labelMap = new Map<string, Label>();
-    for (const row of labelRows) labelMap.set(row.id, row);
+    for (const row of labelRows) labelMap.set(row.id, toLabel(row));
 
     const labelsByTask = new Map<string, Label[]>();
     for (const j of joinRows) {
@@ -111,10 +130,7 @@ export class TaskService {
     }
 
     const hydratedTasks: Task[] = activeTaskRows.map((row) => ({
-      ...row,
-      status: row.status as TaskStatus,
-      priority: row.priority as TaskPriority,
-      source: row.source as TaskSource,
+      ...toTask(row),
       labels: labelsByTask.get(row.id) ?? [],
     }));
 
@@ -132,12 +148,13 @@ export class TaskService {
 
     return {
       user,
+      accounts,
       tasks: hydratedTasks,
-      projects: projectRows as Project[],
-      sections: sectionRows as Section[],
-      labels: labelRows as Label[],
+      projects: projectRows.map(toProject),
+      sections: sectionRows.map(toSection),
+      labels: labelRows.map(toLabel),
       savedViews: parsedViews,
-      reminders: reminderRows as Reminder[],
+      reminders: reminderRows.map(toReminder),
       syncedAt: new Date().toISOString(),
     };
   }
@@ -153,9 +170,7 @@ export class TaskService {
 
     if (params.view === "trash") {
       const rows = await this.db
-        .select()
-        .from(tasks)
-        .where(isNotNull(tasks.deletedAt))
+        .select(tasks, isNotNull(tasks.deletedAt))
         .orderBy(desc(tasks.deletedAt))
         .limit(limit);
       return this.hydrateTaskLabels(rows);
@@ -181,9 +196,7 @@ export class TaskService {
     }
 
     const rows = await this.db
-      .select()
-      .from(tasks)
-      .where(and(...conditions))
+      .select(tasks, ...conditions)
       .orderBy(
         params.view === "completed" ? desc(tasks.completedAt) : asc(tasks.priority),
         asc(tasks.sortOrder)
@@ -203,30 +216,28 @@ export class TaskService {
       conditions.push(ne(tasks.status, "completed"));
     }
     const rows = await this.db
-      .select()
-      .from(tasks)
-      .where(and(...conditions))
+      .select(tasks, ...conditions)
       .orderBy(desc(tasks.updatedAt))
       .limit(50);
     return this.hydrateTaskLabels(rows);
   }
 
   async getTaskById(id: string, includeDeleted = false): Promise<Task | null> {
-    const whereClause = includeDeleted
-      ? eq(tasks.id, id)
-      : and(eq(tasks.id, id), isNull(tasks.deletedAt));
-    const [row] = await this.db.select().from(tasks).where(whereClause).limit(1);
+    const [row] = await this.db
+      .select(tasks, eq(tasks.id, id), includeDeleted ? undefined : isNull(tasks.deletedAt))
+      .limit(1);
     if (!row) return null;
     const [hydrated] = await this.hydrateTaskLabels([row]);
     return hydrated ?? null;
   }
 
   async createTask(input: CreateTaskInput, source: TaskSource = "manual"): Promise<Task> {
+    await this.assertOwnRefs(input);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const sortOrder = nextSortOrder();
 
-    await this.db.insert(tasks).values({
+    await this.db.insert(tasks, {
       id,
       title: input.title,
       description: input.description ?? null,
@@ -253,7 +264,7 @@ export class TaskService {
 
     const resolvedLabelIds = new Set<string>(input.labelIds ?? []);
     if (input.labelNames && input.labelNames.length > 0) {
-      const existing = await this.db.select().from(labels);
+      const existing = await this.db.select(labels);
       const byLower = new Map(existing.map((l) => [l.name.toLowerCase(), l.id]));
       for (const rawName of input.labelNames) {
         const key = rawName.toLowerCase();
@@ -261,8 +272,7 @@ export class TaskService {
         if (!labelId) {
           labelId = crypto.randomUUID();
           await this.db
-            .insert(labels)
-            .values({ id: labelId, name: rawName, color: "#5E6676", createdAt: now })
+            .insert(labels, { id: labelId, name: rawName, color: "#5E6676", createdAt: now })
             .onConflictDoNothing();
           byLower.set(key, labelId);
         }
@@ -271,7 +281,8 @@ export class TaskService {
     }
 
     if (resolvedLabelIds.size > 0) {
-      await this.db.insert(taskLabels).values(
+      await this.db.insert(
+        taskLabels,
         Array.from(resolvedLabelIds).map((labelId) => ({ taskId: id, labelId }))
       );
     }
@@ -289,6 +300,12 @@ export class TaskService {
     if (!input.force && input.version !== undefined && input.version !== existing.version) {
       throw new HttpError(409, "Version conflict: task was modified on another device");
     }
+    await this.assertOwnRefs({
+      projectId: input.projectId,
+      sectionId: input.sectionId,
+      parentTaskId: input.parentTaskId,
+      labelIds: input.labelIds,
+    });
 
     const now = new Date().toISOString();
     const nextStatus = input.status ?? existing.status;
@@ -299,9 +316,9 @@ export class TaskService {
           ? null
           : existing.completedAt;
 
-    await this.db
-      .update(tasks)
-      .set({
+    await this.db.update(
+      tasks,
+      {
         title: input.title ?? existing.title,
         description: input.description !== undefined ? input.description : existing.description,
         status: nextStatus,
@@ -325,15 +342,17 @@ export class TaskService {
         version: existing.version + 1,
         updatedAt: now,
         completedAt,
-      })
-      .where(eq(tasks.id, id));
+      },
+      eq(tasks.id, id)
+    );
 
     if (input.labelIds !== undefined) {
-      await this.db.delete(taskLabels).where(eq(taskLabels.taskId, id));
+      await this.db.delete(taskLabels, eq(taskLabels.taskId, id));
       if (input.labelIds.length > 0) {
-        await this.db
-          .insert(taskLabels)
-          .values(input.labelIds.map((labelId) => ({ taskId: id, labelId })));
+        await this.db.insert(
+          taskLabels,
+          Array.from(new Set(input.labelIds)).map((labelId) => ({ taskId: id, labelId }))
+        );
       }
     }
 
@@ -345,27 +364,29 @@ export class TaskService {
 
   async bulkUpdateTasks(input: BulkUpdateTasksInput, source: TaskSource = "manual"): Promise<number> {
     const now = new Date().toISOString();
+    // Only this account's tasks count (and change); other ids are ignored.
+    const own = await this.db.select(tasks, inArray(tasks.id, input.taskIds));
+    const ownIds = own.map((t) => t.id);
+    if (ownIds.length === 0) return 0;
     if (input.patch.delete) {
-      await this.db
-        .update(tasks)
-        .set({ deletedAt: now, updatedAt: now })
-        .where(inArray(tasks.id, input.taskIds));
+      await this.db.update(tasks, { deletedAt: now, updatedAt: now }, inArray(tasks.id, ownIds));
     } else {
+      if (input.patch.projectId) await this.assertOwnRefs({ projectId: input.patch.projectId });
       const updates: Record<string, unknown> = { updatedAt: now };
       if (input.patch.scheduledDate !== undefined) updates.scheduledDate = input.patch.scheduledDate;
       if (input.patch.projectId !== undefined) updates.projectId = input.patch.projectId;
       if (input.patch.priority !== undefined) updates.priority = input.patch.priority;
       if (input.patch.status !== undefined) updates.status = input.patch.status;
-      await this.db.update(tasks).set(updates).where(inArray(tasks.id, input.taskIds));
+      await this.db.update(tasks, updates, inArray(tasks.id, ownIds));
     }
     await this.logActivity(
       "task",
-      input.taskIds[0] ?? "bulk",
+      ownIds[0] ?? "bulk",
       "bulk_update",
       source,
-      `Bulk updated ${input.taskIds.length} tasks`
+      `Bulk updated ${ownIds.length} tasks`
     );
-    return input.taskIds.length;
+    return ownIds.length;
   }
 
   /**
@@ -389,18 +410,18 @@ export class TaskService {
       nextId = crypto.randomUUID();
       const instanceKey = `${existing.id}:${nextDate}`;
       await this.db.batch([
-        this.db
-          .update(tasks)
-          .set({
+        this.db.update(
+          tasks,
+          {
             status: "completed",
             completedAt: now,
             updatedAt: now,
             version: existing.version + 1,
-          })
-          .where(eq(tasks.id, id)),
+          },
+          eq(tasks.id, id)
+        ),
         this.db
-          .insert(tasks)
-          .values({
+          .insert(tasks, {
             id: nextId,
             title: existing.title,
             description: existing.description,
@@ -427,15 +448,16 @@ export class TaskService {
           .onConflictDoNothing(),
       ]);
     } else {
-      await this.db
-        .update(tasks)
-        .set({
+      await this.db.update(
+        tasks,
+        {
           status: "completed",
           completedAt: now,
           updatedAt: now,
           version: existing.version + 1,
-        })
-        .where(eq(tasks.id, id));
+        },
+        eq(tasks.id, id)
+      );
     }
 
     await this.logActivity("task", id, "complete", source, `Completed "${existing.title}"`);
@@ -449,70 +471,81 @@ export class TaskService {
     const existing = await this.getTaskById(id);
     if (!existing) throw new HttpError(404, "Task not found");
     const now = new Date().toISOString();
-    await this.db
-      .update(tasks)
-      .set({ status: "open", completedAt: null, updatedAt: now, version: existing.version + 1 })
-      .where(eq(tasks.id, id));
+    await this.db.update(
+      tasks,
+      { status: "open", completedAt: null, updatedAt: now, version: existing.version + 1 },
+      eq(tasks.id, id)
+    );
     await this.logActivity("task", id, "reopen", source, `Reopened "${existing.title}"`);
     return (await this.getTaskById(id))!;
   }
 
   async softDeleteTask(id: string, source: TaskSource = "manual"): Promise<void> {
     const existing = await this.getTaskById(id);
+    if (!existing) throw new HttpError(404, "Task not found");
     const now = new Date().toISOString();
-    await this.db
-      .update(tasks)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
-    if (existing) {
-      await this.logActivity("task", id, "delete", source, `Moved "${existing.title}" to Trash`);
-    }
+    await this.db.update(tasks, { deletedAt: now, updatedAt: now }, eq(tasks.id, id), isNull(tasks.deletedAt));
+    await this.logActivity("task", id, "delete", source, `Moved "${existing.title}" to Trash`);
   }
 
   async restoreTask(id: string, source: TaskSource = "manual"): Promise<Task> {
     const existing = await this.getTaskById(id, true);
     if (!existing) throw new HttpError(404, "Task not found");
     const now = new Date().toISOString();
-    await this.db
-      .update(tasks)
-      .set({ deletedAt: null, updatedAt: now, version: existing.version + 1 })
-      .where(eq(tasks.id, id));
+    await this.db.update(tasks, { deletedAt: null, updatedAt: now, version: existing.version + 1 }, eq(tasks.id, id));
     await this.logActivity("task", id, "restore", source, `Restored "${existing.title}"`);
     return (await this.getTaskById(id))!;
   }
 
   async permanentlyDeleteTask(id: string): Promise<void> {
-    await this.db.delete(tasks).where(eq(tasks.id, id));
+    const existing = await this.getTaskById(id, true);
+    if (!existing) throw new HttpError(404, "Task not found");
+    await this.db.delete(tasks, eq(tasks.id, id));
   }
 
   private async hydrateTaskLabels(rows: Array<typeof tasks.$inferSelect>): Promise<Task[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.id);
-    const joins = await this.db
-      .select({
-        taskId: taskLabels.taskId,
-        id: labels.id,
-        name: labels.name,
-        color: labels.color,
-        createdAt: labels.createdAt,
-      })
-      .from(taskLabels)
-      .innerJoin(labels, eq(taskLabels.labelId, labels.id))
-      .where(inArray(taskLabels.taskId, ids));
+    const joins = await this.db.select(taskLabels, inArray(taskLabels.taskId, ids));
+    const labelIds = Array.from(new Set(joins.map((j) => j.labelId)));
+    const labelRows = labelIds.length > 0 ? await this.db.select(labels, inArray(labels.id, labelIds)) : [];
+    const byId = new Map(labelRows.map((l) => [l.id, toLabel(l)]));
 
     const map = new Map<string, Label[]>();
     for (const j of joins) {
+      const label = byId.get(j.labelId);
+      if (!label) continue;
       const list = map.get(j.taskId) ?? [];
-      list.push({ id: j.id, name: j.name, color: j.color, createdAt: j.createdAt });
+      list.push(label);
       map.set(j.taskId, list);
     }
 
-    return rows.map((r) => ({
-      ...r,
-      status: r.status as TaskStatus,
-      priority: r.priority as TaskPriority,
-      source: r.source as TaskSource,
-      labels: map.get(r.id) ?? [],
-    }));
+    return rows.map((r) => ({ ...toTask(r), labels: map.get(r.id) ?? [] }));
   }
+}
+
+/*
+ * Row -> API shape. user_id stays on the server: the client never needs it.
+ */
+type Row<T extends { $inferSelect: unknown }> = T["$inferSelect"];
+
+export function toTask({ userId: _u, ...r }: Row<typeof tasks>): Omit<Task, "labels"> {
+  return {
+    ...r,
+    status: r.status as TaskStatus,
+    priority: r.priority as TaskPriority,
+    source: r.source as TaskSource,
+  };
+}
+export function toLabel({ userId: _u, ...r }: Row<typeof labels>): Label {
+  return r;
+}
+export function toProject({ userId: _u, ...r }: Row<typeof projects>): Project {
+  return r;
+}
+export function toSection({ userId: _u, ...r }: Row<typeof sections>): Section {
+  return r;
+}
+export function toReminder({ userId: _u, ...r }: Row<typeof reminders>): Reminder {
+  return r;
 }

@@ -1,28 +1,39 @@
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { createMiddleware } from "hono/factory";
 import type { Context } from "hono";
-import type { AppBindings, Env, SessionUser } from "../env";
+import type { AppBindings, SessionUser } from "../env";
+import { accountIdFor, devBypassAccounts, isAllowedAccount, isDevBypass } from "../accounts";
+import { AccountDb } from "../db/account-db";
 
-/** OWNER_EMAIL plus ALLOWED_EMAILS, lowercased. */
-export function allowedEmails(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS">): Set<string> {
-  return new Set(
-    `${env.OWNER_EMAIL ?? ""},${env.ALLOWED_EMAILS ?? ""}`
-      .split(/[\s,]+/)
-      .map((e) => e.trim().toLowerCase())
-      .filter(Boolean)
-  );
-}
-
-export function isAllowedEmail(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS">, email: string): boolean {
-  return allowedEmails(env).has(email.toLowerCase());
-}
+export { allowedEmails, isAllowedEmail } from "../accounts";
 
 const SESSION_COOKIE = "orbit_session";
 const OAUTH_STATE_COOKIE = "orbit_oauth_state";
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const SLIDING_RENEWAL_THRESHOLD_SECONDS = 7 * 24 * 60 * 60; // Refresh if older than 7 days
+/** Accounts one browser can stay signed in to (keeps the cookie well under 4 KB). */
+export const MAX_ACCOUNTS = 5;
+/** Sent by the web app with the account it is showing; a mismatch is refused (see requireAuth). */
+export const ACCOUNT_HEADER = "X-Orbit-Account";
 
-interface SessionPayload extends SessionUser {
+/**
+ * A browser's sign-in: every account signed in here, and which one is active.
+ * Stored as one HMAC-signed, httpOnly cookie.
+ */
+export interface Session {
+  accounts: SessionUser[];
+  /** Lowercased email of the active account; always one of `accounts`. */
+  active: string;
+}
+
+interface SessionPayloadV2 extends Session {
+  v: 2;
+  iat: number;
+  exp: number;
+}
+
+/** The single-account cookie written before multi-account. Still accepted. */
+interface LegacySessionPayload extends SessionUser {
   iat: number;
   exp: number;
 }
@@ -58,12 +69,22 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
   );
 }
 
-export async function signSessionToken(user: SessionUser, secret: string): Promise<string> {
+const norm = (email: string) => email.trim().toLowerCase();
+
+function cleanUser(u: SessionUser): SessionUser {
+  return {
+    email: norm(u.email),
+    ...(typeof u.name === "string" && u.name ? { name: u.name.slice(0, 120) } : {}),
+    ...(typeof u.picture === "string" && u.picture.startsWith("https://") ? { picture: u.picture.slice(0, 500) } : {}),
+  };
+}
+
+export async function signSessionToken(session: Session, secret: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const payload: SessionPayload = {
-    email: user.email,
-    name: user.name,
-    picture: user.picture,
+  const payload: SessionPayloadV2 = {
+    v: 2,
+    accounts: session.accounts.map(cleanUser),
+    active: norm(session.active),
     iat: now,
     exp: now + SESSION_TTL_SECONDS,
   };
@@ -73,10 +94,11 @@ export async function signSessionToken(user: SessionUser, secret: string): Promi
   return `${body}.${toBase64Url(new Uint8Array(sig))}`;
 }
 
+/** Verifies the signature and expiry; returns the session (either cookie format) and its issue time. */
 export async function verifySessionToken(
   token: string,
   secret: string
-): Promise<SessionPayload | null> {
+): Promise<(Session & { iat: number }) | null> {
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [body, sigB64] = parts as [string, string];
@@ -85,14 +107,25 @@ export async function verifySessionToken(
     const valid = await crypto.subtle.verify(
       "HMAC",
       key,
-      fromBase64Url(sigB64),
+      fromBase64Url(sigB64) as Uint8Array<ArrayBuffer>,
       encoder.encode(body)
     );
     if (!valid) return null;
-    const payload = JSON.parse(decoder.decode(fromBase64Url(body))) as SessionPayload;
+    const payload = JSON.parse(decoder.decode(fromBase64Url(body))) as SessionPayloadV2 | LegacySessionPayload;
     const now = Math.floor(Date.now() / 1000);
     if (!payload.exp || payload.exp < now) return null;
-    return payload;
+
+    if ("v" in payload && payload.v === 2) {
+      if (!Array.isArray(payload.accounts) || typeof payload.active !== "string") return null;
+      const accounts = payload.accounts.filter((a) => a && typeof a.email === "string").map(cleanUser);
+      const active = norm(payload.active);
+      if (!accounts.some((a) => a.email === active)) return null;
+      return { accounts, active, iat: payload.iat };
+    }
+    const legacy = payload as LegacySessionPayload;
+    if (typeof legacy.email !== "string" || !legacy.email) return null;
+    const user = cleanUser(legacy);
+    return { accounts: [user], active: user.email, iat: legacy.iat };
   } catch {
     return null;
   }
@@ -102,8 +135,9 @@ function isSecureOrigin(c: Context<AppBindings>): boolean {
   return c.env.APP_URL.startsWith("https://");
 }
 
-export async function setSessionCookie(c: Context<AppBindings>, user: SessionUser) {
-  const token = await signSessionToken(user, c.env.SESSION_SECRET);
+/** Writes the session cookie (fresh iat/exp). */
+export async function writeSession(c: Context<AppBindings>, session: Session) {
+  const token = await signSessionToken(session, c.env.SESSION_SECRET);
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
     secure: isSecureOrigin(c),
@@ -113,12 +147,35 @@ export async function setSessionCookie(c: Context<AppBindings>, user: SessionUse
   });
 }
 
+/** The verified session from the cookie, or null. Does not check the allowlist. */
+export async function readSession(c: Context<AppBindings>): Promise<(Session & { iat: number }) | null> {
+  const raw = getCookie(c, SESSION_COOKIE);
+  if (!raw) return null;
+  return verifySessionToken(raw, c.env.SESSION_SECRET);
+}
+
 export function clearSessionCookie(c: Context<AppBindings>) {
   deleteCookie(c, SESSION_COOKIE, { path: "/" });
 }
 
-export function setOAuthStateCookie(c: Context<AppBindings>, state: string) {
-  setCookie(c, OAUTH_STATE_COOKIE, state, {
+/** Drops accounts no longer allowed; returns null when none remain. */
+export function allowedOnly(c: Context<AppBindings>, session: Session): Session | null {
+  const accounts = session.accounts.filter((a) => isAllowedAccount(c.env, a.email));
+  if (accounts.length === 0) return null;
+  const active = accounts.some((a) => a.email === session.active) ? session.active : accounts[0]!.email;
+  return { accounts, active };
+}
+
+export function activeUser(session: Session): SessionUser {
+  return session.accounts.find((a) => a.email === session.active)!;
+}
+
+/**
+ * OAuth state cookie. `add` marks an "add another account" sign-in, so the
+ * flag travels in our own httpOnly cookie, not in the redirect URLs.
+ */
+export function setOAuthStateCookie(c: Context<AppBindings>, state: string, add: boolean) {
+  setCookie(c, OAUTH_STATE_COOKIE, add ? `${state}.add` : state, {
     httpOnly: true,
     secure: isSecureOrigin(c),
     sameSite: "Lax",
@@ -127,47 +184,71 @@ export function setOAuthStateCookie(c: Context<AppBindings>, state: string) {
   });
 }
 
-export function consumeOAuthStateCookie(c: Context<AppBindings>): string | undefined {
-  const state = getCookie(c, OAUTH_STATE_COOKIE);
+export function consumeOAuthStateCookie(c: Context<AppBindings>): { state: string; add: boolean } | undefined {
+  const raw = getCookie(c, OAUTH_STATE_COOKIE);
   deleteCookie(c, OAUTH_STATE_COOKIE, { path: "/auth" });
-  return state;
+  if (!raw) return undefined;
+  return raw.endsWith(".add") ? { state: raw.slice(0, -4), add: true } : { state: raw, add: false };
 }
 
+/**
+ * Resolves the active account and binds the request to it: sets `user`,
+ * `accounts`, `accountId` and `db` (an AccountDb for that account).
+ *
+ * Every request re-checks the allowlist. An account taken off it is dropped
+ * from the cookie; if it was the active one the request is refused (the web
+ * app reloads into the next account rather than silently changing data).
+ *
+ * When the web app sends X-Orbit-Account (the account it is showing) and the
+ * cookie's active account differs, because another tab switched, the request
+ * is refused with 412 so nothing lands in, or is read from, the wrong account.
+ */
 export const requireAuth = createMiddleware<AppBindings>(async (c, next) => {
-  // Optional local dev bypass when testing UI offline without Google OAuth credentials
-  if (c.env.DEV_BYPASS_AUTH === "true" && c.env.APP_URL.startsWith("http://localhost")) {
-    c.set("user", { email: c.env.OWNER_EMAIL, name: "Local Owner" });
-    return next();
+  let session: (Session & { iat?: number }) | null = await readSession(c);
+
+  // Local dev without Google: sign this browser in to two fake accounts.
+  if (!session && isDevBypass(c.env)) {
+    const accounts = devBypassAccounts(c.env);
+    session = { accounts, active: accounts[0]!.email };
+    await writeSession(c, session);
   }
 
-  const rawToken = getCookie(c, SESSION_COOKIE);
-  if (!rawToken) {
+  if (!session) {
+    if (getCookie(c, SESSION_COOKIE)) {
+      clearSessionCookie(c);
+      return c.json({ error: "Session expired" }, 401);
+    }
     return c.json({ error: "Unauthorized" }, 401);
   }
 
-  const payload = await verifySessionToken(rawToken, c.env.SESSION_SECRET);
-  if (!payload) {
-    clearSessionCookie(c);
-    return c.json({ error: "Session expired" }, 401);
-  }
-
-  if (!isAllowedEmail(c.env, payload.email)) {
+  const allowed = allowedOnly(c, session);
+  if (!allowed) {
     clearSessionCookie(c);
     return c.json({ error: "Forbidden: account not allowlisted" }, 403);
   }
-
-  const user: SessionUser = {
-    email: payload.email,
-    name: payload.name,
-    picture: payload.picture,
-  };
-
-  // Sliding 30-day renewal once cookie is >7 days old
-  const now = Math.floor(Date.now() / 1000);
-  if (now - payload.iat > SLIDING_RENEWAL_THRESHOLD_SECONDS) {
-    await setSessionCookie(c, user);
+  if (allowed.active !== session.active || allowed.accounts.length !== session.accounts.length) {
+    await writeSession(c, allowed);
+    if (allowed.active !== session.active) {
+      return c.json({ error: "Forbidden: account not allowlisted", code: "account_removed" }, 403);
+    }
+  } else if (session.iat !== undefined && Math.floor(Date.now() / 1000) - session.iat > SLIDING_RENEWAL_THRESHOLD_SECONDS) {
+    // Sliding 30-day renewal once the cookie is more than 7 days old.
+    await writeSession(c, allowed);
   }
 
+  const expected = c.req.header(ACCOUNT_HEADER);
+  if (expected && norm(expected) !== allowed.active) {
+    return c.json(
+      { error: "This tab is showing a different account. Reload to continue.", code: "account_mismatch" },
+      412
+    );
+  }
+
+  const user = activeUser(allowed);
+  const accountId = accountIdFor(c.env, user.email);
   c.set("user", user);
+  c.set("accounts", allowed.accounts);
+  c.set("accountId", accountId);
+  c.set("db", new AccountDb(c.env.DB, accountId));
   return next();
 });
