@@ -1,0 +1,163 @@
+import type { ReactNode } from "react";
+import * as Menu from "@radix-ui/react-context-menu";
+import { addDays, type Project, type Task, type TaskPriority, type UpdateTaskInput } from "@orbit/shared";
+import { cssColor } from "../lib/colors";
+import { cn } from "./ui";
+import { Calendar, CalendarDays, Check, ChevronRight, Flag, Folder, Inbox, Sun, Trash2 } from "./ui/Icon";
+
+interface TaskContextMenuProps {
+  task: Task;
+  projects: Project[];
+  todayIso: string;
+  onOpen: (id: string) => void;
+  onComplete: (id: string) => void;
+  onUpdate: (id: string, data: UpdateTaskInput) => void;
+  onDelete: (id: string) => void;
+  children: ReactNode;
+}
+
+const PRIORITIES: { value: TaskPriority; label: string; color: string }[] = [
+  { value: 1, label: "Urgent", color: "var(--p1-urgent)" },
+  { value: 2, label: "High", color: "var(--p2-high)" },
+  { value: 3, label: "Normal", color: "var(--text-secondary)" },
+  { value: 4, label: "Low", color: "var(--text-tertiary)" },
+];
+
+const CONTENT =
+  "surface-z3 animate-spotlight-in z-50 min-w-[200px] rounded-[10px] p-1 text-[13px] text-[var(--text-primary)] focus:outline-none";
+const ITEM =
+  "relative flex items-center gap-2 h-7 pl-2 pr-2 rounded-[6px] select-none cursor-default outline-none data-[highlighted]:bg-[var(--focus-ring)] data-[highlighted]:text-white data-[disabled]:opacity-40";
+const ICON = "w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)] [[data-highlighted]_&]:text-white";
+/** A submenu's parent stays blue while its submenu is open, as on macOS. */
+const SUB_TRIGGER = `${ITEM} group/sub data-[state=open]:bg-[var(--focus-ring)] data-[state=open]:text-white`;
+const SUB_ICON = `${ICON} group-data-[state=open]/sub:text-white`;
+const SEPARATOR = "my-1 mx-2 h-px bg-[var(--border-hairline)]";
+
+/**
+ * Right-click (or Ctrl-click) menu for a task row, like a Finder context menu:
+ * open, complete, schedule, set priority, move to a project, delete.
+ */
+export function TaskContextMenu({
+  task,
+  projects,
+  todayIso,
+  onOpen,
+  onComplete,
+  onUpdate,
+  onDelete,
+  children,
+}: TaskContextMenuProps) {
+  const update = (data: Omit<UpdateTaskInput, "version">) =>
+    onUpdate(task.id, { ...data, version: task.version } as UpdateTaskInput);
+
+  const schedule = [
+    { label: "Today", date: todayIso, icon: Sun },
+    { label: "Tomorrow", date: addDays(todayIso, 1), icon: CalendarDays },
+    { label: "Next week", date: addDays(todayIso, 7), icon: Calendar },
+  ];
+
+  return (
+    <Menu.Root>
+      <Menu.Trigger asChild>
+        <div>{children}</div>
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Content className={CONTENT} collisionPadding={8}>
+          <Menu.Item className={ITEM} onSelect={() => onOpen(task.id)}>
+            <span className="w-3.5 shrink-0" />
+            Open
+          </Menu.Item>
+          <Menu.Item className={ITEM} onSelect={() => onComplete(task.id)}>
+            <Check className={ICON} strokeWidth={1.75} />
+            Complete
+          </Menu.Item>
+
+          <Menu.Separator className={SEPARATOR} />
+
+          {schedule.map(({ label, date, icon: Icon }) => (
+            <Menu.Item key={label} className={ITEM} onSelect={() => update({ scheduledDate: date })}>
+              <Icon className={ICON} strokeWidth={1.75} />
+              <span className="flex-1">{label}</span>
+              {task.scheduledDate === date && <Check className={ICON} strokeWidth={2} />}
+            </Menu.Item>
+          ))}
+          {task.scheduledDate && (
+            <Menu.Item className={ITEM} onSelect={() => update({ scheduledDate: null })}>
+              <span className="w-3.5 shrink-0" />
+              Remove date
+            </Menu.Item>
+          )}
+
+          <Menu.Separator className={SEPARATOR} />
+
+          <Menu.Sub>
+            <Menu.SubTrigger className={SUB_TRIGGER}>
+              <Flag className={SUB_ICON} strokeWidth={1.75} />
+              <span className="flex-1">Priority</span>
+              <ChevronRight className={SUB_ICON} strokeWidth={1.75} />
+            </Menu.SubTrigger>
+            <Menu.Portal>
+              <Menu.SubContent className={cn(CONTENT, "min-w-[160px]")} sideOffset={4} alignOffset={-4}>
+                {PRIORITIES.map((p) => (
+                  <Menu.Item key={p.value} className={ITEM} onSelect={() => update({ priority: p.value })}>
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                    <span className="flex-1">
+                      P{p.value} · {p.label}
+                    </span>
+                    {task.priority === p.value && <Check className={ICON} strokeWidth={2} />}
+                  </Menu.Item>
+                ))}
+              </Menu.SubContent>
+            </Menu.Portal>
+          </Menu.Sub>
+
+          <Menu.Sub>
+            <Menu.SubTrigger className={SUB_TRIGGER}>
+              <Folder className={SUB_ICON} strokeWidth={1.75} />
+              <span className="flex-1">Move to</span>
+              <ChevronRight className={SUB_ICON} strokeWidth={1.75} />
+            </Menu.SubTrigger>
+            <Menu.Portal>
+              <Menu.SubContent
+                className={cn(CONTENT, "min-w-[180px] max-h-[300px] overflow-y-auto")}
+                sideOffset={4}
+                alignOffset={-4}
+              >
+                <Menu.Item
+                  className={ITEM}
+                  onSelect={() => task.projectId && update({ projectId: null, sectionId: null })}
+                >
+                  <Inbox className={ICON} strokeWidth={1.75} />
+                  <span className="flex-1">Inbox</span>
+                  {!task.projectId && <Check className={ICON} strokeWidth={2} />}
+                </Menu.Item>
+                {projects.length > 0 && <Menu.Separator className={SEPARATOR} />}
+                {projects.map((p) => (
+                  <Menu.Item
+                    key={p.id}
+                    className={ITEM}
+                    onSelect={() => p.id !== task.projectId && update({ projectId: p.id, sectionId: null })}
+                  >
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(p.color) }} />
+                    <span className="flex-1 truncate">{p.name}</span>
+                    {task.projectId === p.id && <Check className={ICON} strokeWidth={2} />}
+                  </Menu.Item>
+                ))}
+              </Menu.SubContent>
+            </Menu.Portal>
+          </Menu.Sub>
+
+          <Menu.Separator className={SEPARATOR} />
+
+          <Menu.Item
+            className={cn(ITEM, "text-[var(--p1-urgent)] data-[highlighted]:bg-[var(--p1-urgent)]")}
+            onSelect={() => onDelete(task.id)}
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+            Delete
+          </Menu.Item>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
