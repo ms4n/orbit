@@ -61,7 +61,10 @@ export function App() {
 
   const { preference: themePref, resolved: resolvedTheme, cycleTheme } = useTheme();
 
-  const [route, setRoute] = useState<ActiveRoute>({ kind: "today" });
+  // The Design System page is never linked anywhere. In dev builds it opens at /#design-system for reference.
+  const [route, setRoute] = useState<ActiveRoute>(() =>
+    import.meta.env.DEV && window.location.hash === "#design-system" ? { kind: "design-system" } : { kind: "today" }
+  );
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [multiSelectedIds, setMultiSelectedIds] = useState<Set<string>>(new Set());
