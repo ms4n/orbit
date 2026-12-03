@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes } from "react";
 import { cn } from "./cn";
 
 export type ButtonVariant = "primary" | "subtle" | "ghost" | "danger";
-export type ButtonSize = "sm" | "md" | "icon";
+export type ButtonSize = "sm" | "md" | "icon" | "touch";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
@@ -24,6 +24,8 @@ const SIZE_CLASSES: Record<ButtonSize, string> = {
   sm: "h-7 px-2.5 text-[12px] rounded-[7px] gap-1.5",
   md: "h-9 px-3.5 text-[13.5px] rounded-[9px] gap-2",
   icon: "h-7 w-7 p-0 rounded-[7px] justify-center",
+  /** Round 40px icon button for phone toolbars. */
+  touch: "h-10 w-10 p-0 rounded-full justify-center",
 };
 
 export function Button({

@@ -8,3 +8,4 @@ export { TaskSheet, StickyBlurHeader, SectionHeader, FloatingPanel } from "./Sur
 export { SpotlightDialog, type SpotlightDialogProps } from "./SpotlightDialog";
 export { Popover, PopoverTrigger, PopoverContent } from "./Popover";
 export { ProgressRing } from "./ProgressRing";
+export { BottomSheet } from "./BottomSheet";

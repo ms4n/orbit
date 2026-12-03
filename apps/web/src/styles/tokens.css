@@ -461,3 +461,69 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-tertiary);
 }
+
+/* ==========================================================================
+   Phone layout (below md): one shared type scale and the floating tab bar.
+   ========================================================================== */
+@media (max-width: 767px) {
+  .orbit-view-title {
+    font-size: 22px;
+    line-height: 28px;
+    letter-spacing: -0.022em;
+  }
+
+  .orbit-task-title,
+  .orbit-nav-item {
+    font-size: 15px;
+    line-height: 20px;
+  }
+
+  .orbit-section-header,
+  .orbit-meta {
+    font-size: 12.5px;
+  }
+
+  /* iOS zooms the page when a focused field is under 16px. */
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* Floating frosted tab bar, lifted off the bottom edge. */
+.mobile-tabbar {
+  background: color-mix(in srgb, var(--bg-canvas) 78%, transparent);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--border-highlight),
+    0 2px 6px rgba(0, 0, 0, 0.05),
+    0 12px 28px rgba(0, 0, 0, 0.12);
+}
+
+/* The raised pill behind the active tab. */
+.mobile-tabbar-active {
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 1px 0 var(--border-highlight),
+    0 0 0 1px var(--border-hairline),
+    0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="dark"] .mobile-tabbar {
+  background: color-mix(in srgb, #2a2a2a 78%, transparent);
+}
+
+[data-theme="dark"] .mobile-tabbar-active {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .mobile-tabbar {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--bg-canvas);
+  }
+}
