@@ -407,7 +407,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
                 <motion.div
                   key="unsent"
                   role="alert"
-                  className="pointer-events-auto surface-z3 rounded-[18px] p-3.5 w-[min(340px,calc(100vw-32px))] origin-bottom"
+                  className="pointer-events-auto surface-z3 rounded-[18px] p-3.5 w-[340px] max-md:w-full origin-bottom"
                   initial={{ opacity: 0, scale: 0.4, y: 40 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.5, y: 36 }}
@@ -538,7 +538,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
               )}
             </AnimatePresence>
 
-            <div className="relative pointer-events-auto">
+            <div className="relative pointer-events-auto flex">
             <motion.button
               type="button"
               aria-label={
@@ -562,7 +562,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
               }}
               animate={{ scale: orbScale }}
               transition={SPRING}
-              className="pointer-events-auto relative w-[60px] h-[60px] md:w-12 md:h-12 rounded-full cursor-pointer select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] drop-shadow-[0_6px_14px_rgba(73,126,13,0.35)]"
+              className="pointer-events-auto relative w-[60px] h-[60px] md:w-10 md:h-10 rounded-full cursor-pointer select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] drop-shadow-[0_6px_14px_rgba(73,126,13,0.35)]"
             >
               <motion.span className="block w-full h-full" style={{ scale: voiceScale }}>
                 <OrbitOrb phase={phase} />
