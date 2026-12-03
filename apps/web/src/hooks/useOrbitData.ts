@@ -1,0 +1,413 @@
+import { useCallback, useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  getLocalToday,
+  type BootstrapPayload,
+  type BulkUpdateTasksInput,
+  type CreateProjectInput,
+  type CreateSectionInput,
+  type CreateTaskInput,
+  type FilterGroup,
+  type Task,
+  type UpdateProjectInput,
+  type UpdateTaskInput,
+} from "@orbit/shared";
+import { api, ConflictError, UnauthorizedError } from "../lib/api";
+import {
+  flushOfflineQueue,
+  getOfflineQueue,
+  loadBootstrapCache,
+  saveBootstrapCache,
+} from "../lib/offline-queue";
+
+export const BOOTSTRAP_KEY = ["orbit", "bootstrap"] as const;
+
+export interface UndoAction {
+  id: string;
+  label: string;
+  undo: () => Promise<void>;
+}
+
+export function useOrbitData() {
+  const qc = useQueryClient();
+  const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [conflict, setConflict] = useState<ConflictError | null>(null);
+  const [undoToast, setUndoToast] = useState<UndoAction | null>(null);
+
+  // Hydrate initial cache from IndexedDB for instant offline startup
+  useEffect(() => {
+    loadBootstrapCache().then((cached) => {
+      if (cached && !qc.getQueryData(BOOTSTRAP_KEY)) {
+        qc.setQueryData(BOOTSTRAP_KEY, cached);
+      }
+    });
+    getOfflineQueue().then((q) => setQueuedCount(q.length));
+  }, [qc]);
+
+  const bootstrapQuery = useQuery({
+    queryKey: BOOTSTRAP_KEY,
+    queryFn: async () => {
+      const data = await api.getBootstrap();
+      await saveBootstrapCache(data);
+      return data;
+    },
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
+    retry: (count, err) => !(err instanceof UnauthorizedError) && count < 2,
+  });
+
+  // Visibility sync + online queue replay
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      }
+    };
+    const onOnline = async () => {
+      setIsOffline(false);
+      const { remaining } = await flushOfflineQueue();
+      setQueuedCount(remaining);
+      qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    };
+    const onOffline = () => setIsOffline(true);
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [qc]);
+
+  // 5-second auto-dismiss for Undo Toast
+  useEffect(() => {
+    if (!undoToast) return;
+    const t = window.setTimeout(() => setUndoToast(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [undoToast]);
+
+  const triggerUndo = useCallback(async () => {
+    if (!undoToast) return;
+    const action = undoToast;
+    setUndoToast(null);
+    await action.undo();
+    qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+  }, [undoToast, qc]);
+
+  const createTask = useMutation({
+    mutationFn: (input: CreateTaskInput) => api.createTask(input),
+    onMutate: async (input) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      if (prev) {
+        const now = new Date().toISOString();
+        const optimistic: Task = {
+          id: `temp-${crypto.randomUUID()}`,
+          title: input.title,
+          description: input.description ?? null,
+          status: input.status ?? "open",
+          priority: input.priority ?? 3,
+          projectId: input.projectId ?? null,
+          sectionId: input.sectionId ?? null,
+          parentTaskId: input.parentTaskId ?? null,
+          scheduledDate: input.scheduledDate ?? null,
+          scheduledTime: input.scheduledTime ?? null,
+          deadline: input.deadline ?? null,
+          estimatedMinutes: input.estimatedMinutes ?? null,
+          externalUrl: input.externalUrl ?? null,
+          recurrenceRule: input.recurrenceRule ?? null,
+          sortOrder: "zzzz",
+          source: "manual",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+          completedAt: null,
+          deletedAt: null,
+          labels: [],
+        };
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          tasks: [optimistic, ...prev.tasks],
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: async () => {
+      setQueuedCount((await getOfflineQueue()).length);
+      if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    },
+  });
+
+  const updateTask = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: UpdateTaskInput }) => api.updateTask(id, data),
+    onMutate: async ({ id, data }) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      const oldTask = prev?.tasks.find((t) => t.id === id);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          tasks: prev.tasks.map((t) =>
+            t.id === id ? { ...t, ...data, updatedAt: new Date().toISOString() } : t
+          ),
+        });
+      }
+      return { prev, oldTask };
+    },
+    onSuccess: (_res, vars, ctx) => {
+      if (vars.data.scheduledDate !== undefined && ctx?.oldTask) {
+        const previousDate = ctx.oldTask.scheduledDate;
+        setUndoToast({
+          id: crypto.randomUUID(),
+          label: `Rescheduled "${ctx.oldTask.title}"`,
+          undo: async () => {
+            await api.updateTask(vars.id, { scheduledDate: previousDate, force: true });
+          },
+        });
+      }
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+      if (err instanceof ConflictError) setConflict(err);
+    },
+    onSettled: async () => {
+      setQueuedCount((await getOfflineQueue()).length);
+      if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    },
+  });
+
+  const bulkUpdateTasks = useMutation({
+    mutationFn: (input: BulkUpdateTasksInput) => api.bulkUpdateTasks(input),
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  const completeTask = useMutation({
+    mutationFn: (id: string) => api.completeTask(id, getLocalToday()),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      const oldTask = prev?.tasks.find((t) => t.id === id);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          tasks: prev.tasks.filter((t) => t.id !== id),
+        });
+      }
+      return { prev, oldTask };
+    },
+    onSuccess: (_res, id, ctx) => {
+      if (ctx?.oldTask) {
+        setUndoToast({
+          id: crypto.randomUUID(),
+          label: `Completed "${ctx.oldTask.title}"`,
+          undo: async () => {
+            await api.reopenTask(id);
+          },
+        });
+      }
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: async () => {
+      setQueuedCount((await getOfflineQueue()).length);
+      if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    },
+  });
+
+  const deleteTask = useMutation({
+    mutationFn: (id: string) => api.deleteTask(id),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      const oldTask = prev?.tasks.find((t) => t.id === id);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          tasks: prev.tasks.filter((t) => t.id !== id),
+        });
+      }
+      return { prev, oldTask };
+    },
+    onSuccess: (_res, id, ctx) => {
+      if (ctx?.oldTask) {
+        setUndoToast({
+          id: crypto.randomUUID(),
+          label: `Moved "${ctx.oldTask.title}" to Trash`,
+          undo: async () => {
+            await api.restoreTask(id);
+          },
+        });
+      }
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: async () => {
+      setQueuedCount((await getOfflineQueue()).length);
+      if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    },
+  });
+
+  const createProject = useMutation({
+    mutationFn: (input: CreateProjectInput) => api.createProject(input),
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  const updateProject = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: UpdateProjectInput }) => api.updateProject(id, data),
+    onMutate: async ({ id, data }) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          projects: prev.projects.map((p) =>
+            p.id === id
+              ? { ...p, ...(data.name ? { name: data.name } : {}), ...(data.color ? { color: data.color } : {}) }
+              : p
+          ),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  /** Deletes a project; its tasks move to the Inbox (projectId set null server-side). */
+  const deleteProject = useMutation({
+    mutationFn: (id: string) => api.deleteProject(id),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          projects: prev.projects.filter((p) => p.id !== id),
+          sections: prev.sections.filter((s) => s.projectId !== id),
+          tasks: prev.tasks.map((t) =>
+            t.projectId === id ? { ...t, projectId: null, sectionId: null } : t
+          ),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  const createSection = useMutation({
+    mutationFn: (input: CreateSectionInput) => api.createSection(input),
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  const renameSection = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => api.updateSection(id, name),
+    onMutate: async ({ id, name }) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          sections: prev.sections.map((s) => (s.id === id ? { ...s, name } : s)),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  /** Deletes a section; its tasks move back to the project's "General" group. */
+  const deleteSection = useMutation({
+    mutationFn: (id: string) => api.deleteSection(id),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          sections: prev.sections.filter((s) => s.id !== id),
+          tasks: prev.tasks.map((t) => (t.sectionId === id ? { ...t, sectionId: null } : t)),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  const createSavedView = useMutation({
+    mutationFn: (input: { name: string; color?: string; filterAst: FilterGroup; pinned?: boolean }) =>
+      api.createSavedView(input),
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  const deleteSavedView = useMutation({
+    mutationFn: (id: string) => api.deleteSavedView(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  const createReminder = useMutation({
+    mutationFn: ({ taskId, remindAt }: { taskId: string; remindAt: string }) =>
+      api.createReminder(taskId, remindAt),
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  const deleteReminder = useMutation({
+    mutationFn: (id: string) => api.deleteReminder(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
+  });
+
+  return {
+    bootstrapQuery,
+    isOffline,
+    queuedCount,
+    conflict,
+    dismissConflict: () => {
+      setConflict(null);
+      qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    },
+    forceResolveConflict: async () => {
+      if (!conflict) return;
+      const c = conflict;
+      setConflict(null);
+      await api.updateTask(c.taskId, { ...c.attemptedPatch, force: true });
+      qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    },
+    undoToast,
+    dismissUndo: () => setUndoToast(null),
+    triggerUndo,
+    createTask,
+    updateTask,
+    bulkUpdateTasks,
+    completeTask,
+    deleteTask,
+    createProject,
+    updateProject,
+    deleteProject,
+    createSection,
+    renameSection,
+    deleteSection,
+    createSavedView,
+    deleteSavedView,
+    createReminder,
+    deleteReminder,
+  };
+}
