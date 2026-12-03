@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useMemo, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { getLocalToday, type Task, type TaskPriority } from "@orbit/shared";
 import { useOrbitData } from "./hooks/useOrbitData";
@@ -24,10 +24,12 @@ import { StatusBanners, UndoToast } from "./components/UndoToast";
 import { SmartViewBuilderModal } from "./components/SmartViewBuilderModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { SignInScreen } from "./components/SignInScreen";
+
+// Internal only: kept out of the main bundle and reachable only in dev builds.
+const DesignSystemView = lazy(() => import("./views/DesignSystemView").then((m) => ({ default: m.DesignSystemView })));
 import { TaskListView, buildSections } from "./views/TaskListView";
 import { nextProjectColor } from "./lib/colors";
 import { VoiceDock } from "./features/assistant";
-import { DesignSystemView } from "./views/DesignSystemView";
 import { TrashView } from "./views/TrashView";
 
 export function App() {
@@ -375,7 +377,9 @@ export function App() {
       />
 
       {route.kind === "design-system" ? (
-        <DesignSystemView />
+        <Suspense fallback={null}>
+          <DesignSystemView />
+        </Suspense>
       ) : route.kind === "trash" ? (
         <TrashView
           onRestored={() => bootstrapQuery.refetch()}

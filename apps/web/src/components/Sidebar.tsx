@@ -259,14 +259,17 @@ export function Sidebar({
           <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} /> Trash
         </button>
 
-        <button
-          type="button"
-          onClick={() => onSelectRoute({ kind: "design-system" })}
-          style={{ backgroundColor: route.kind === "design-system" ? "var(--bg-active)" : undefined }}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-        >
-          <Palette className="w-3.5 h-3.5" strokeWidth={1.5} /> Design System
-        </button>
+        {/* Internal reference page: only in local development builds. */}
+        {import.meta.env.DEV && (
+          <button
+            type="button"
+            onClick={() => onSelectRoute({ kind: "design-system" })}
+            style={{ backgroundColor: route.kind === "design-system" ? "var(--bg-active)" : undefined }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <Palette className="w-3.5 h-3.5" strokeWidth={1.5} /> Design System
+          </button>
+        )}
 
         <div className="flex items-center gap-1 pt-1">
           {user && (
