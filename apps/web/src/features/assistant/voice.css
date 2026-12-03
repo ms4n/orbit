@@ -18,9 +18,26 @@
 .orbit-orb[data-phase="idle"] .orbit-trail {
   opacity: 0;
 }
-/* Listening: an easy tumble. Working: the file's own quick spin (900ms). */
+/*
+ * Listening: the tilted ring circles the orb like a planet's ring, keeping its
+ * shape (the top-to-bottom flip flattens it into a line). Working: the file's
+ * own quick flip (900ms), trails and all.
+ */
 .orbit-orb[data-phase="listening"] .orbit-spinner {
-  animation-duration: 1800ms;
+  animation: orbit-ring-circle 2400ms linear infinite;
+}
+.orbit-orb[data-phase="listening"] .orbit-trail {
+  opacity: 0;
+}
+@keyframes orbit-ring-circle {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .orbit-orb[data-phase="listening"] .orbit-spinner {
+    animation: none;
+  }
 }
 
 /* ---- The screen frame ------------------------------------------------- */

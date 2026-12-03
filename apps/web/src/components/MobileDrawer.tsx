@@ -215,15 +215,12 @@ export function MobileDrawer({
 
             <div className="shrink-0 px-2 pt-2 pb-1 border-t border-[var(--border-hairline)] space-y-0.5">
               {user && (
-                <div className="flex items-center gap-3 px-3 pt-1 pb-2">
-                  <Avatar user={user} size={36} />
-                  <div className="min-w-0">
-                    <div className="truncate text-[15px] font-medium leading-5 text-[var(--text-primary)]">
-                      {user.name ?? user.email.split("@")[0]}
-                    </div>
-                    <div className="truncate text-[12.5px] leading-4 text-[var(--text-tertiary)]">{user.email}</div>
-                  </div>
-                </div>
+                <DrawerRow
+                  quiet
+                  onClick={leaveTo(onOpenSettings)}
+                  icon={<Avatar user={user} size={22} />}
+                  label={user.name ?? user.email.split("@")[0]!}
+                />
               )}
               <DrawerRow
                 quiet

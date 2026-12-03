@@ -68,7 +68,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   phaseRef.current = phase;
 
   // The orb swells a little with your voice.
-  const voiceScale = useTransform(recorder.level, (v) => 1 + v * 0.14);
+  const voiceScale = useTransform(recorder.level, (v) => 1 + v * 0.08);
 
   const showBubble = useCallback((b: Bubble, ms = 6000) => {
     if (bubbleTimer.current) window.clearTimeout(bubbleTimer.current);
@@ -349,7 +349,8 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   const mins = Math.floor(recorder.elapsed / 60);
   const secs = String(recorder.elapsed % 60).padStart(2, "0");
   const held = phase === "listening" && mode === "hold";
-  const orbScale = pressed || held ? 1.22 : phase === "listening" ? 1.12 : 1;
+  // Holding swells the orb a touch; hands-free keeps it at rest so it never outgrows the tab bar.
+  const orbScale = pressed || held ? 1.08 : 1;
 
   const status =
     phase === "listening"
@@ -562,9 +563,14 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
               }}
               animate={{ scale: orbScale }}
               transition={SPRING}
-              className="pointer-events-auto relative w-[60px] h-[60px] md:w-10 md:h-10 rounded-full cursor-pointer select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] drop-shadow-[0_6px_14px_rgba(73,126,13,0.35)]"
+              className="pointer-events-auto relative w-[60px] h-[60px] md:w-10 md:h-10 rounded-full cursor-pointer select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] md:drop-shadow-[0_6px_14px_rgba(73,126,13,0.35)]"
             >
-              <motion.span className="block w-full h-full" style={{ scale: voiceScale }}>
+              {/* On phones the orb sits in a disc of the tab bar's own glass, inset like the active tab. */}
+              <span aria-hidden className="md:hidden mobile-tabbar absolute inset-0 rounded-full" />
+              <motion.span
+                className="absolute inset-0 max-md:inset-[5px] block rounded-full max-md:drop-shadow-[0_2px_5px_rgba(73,126,13,0.3)]"
+                style={{ scale: voiceScale }}
+              >
                 <OrbitOrb phase={phase} />
               </motion.span>
             </motion.button>
