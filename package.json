@@ -1,0 +1,21 @@
+{
+  "name": "orbit",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @orbit/worker --filter @orbit/web dev",
+    "dev:web": "pnpm --filter @orbit/web dev",
+    "dev:worker": "pnpm --filter @orbit/worker dev",
+    "build": "pnpm --filter @orbit/shared build && pnpm --filter @orbit/web build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @orbit/shared test",
+    "db:migrate:local": "wrangler d1 migrations apply orbit-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply orbit-db --remote",
+    "deploy": "pnpm build && wrangler deploy"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "wrangler": "^4.170.0"
+  }
+}
