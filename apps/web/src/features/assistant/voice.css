@@ -73,9 +73,16 @@
   }
 }
 .voice-frame > div {
+  /*
+   * Bottom corners follow the phone's screen corners. With the home indicator
+   * (installed app, Face ID iPhones) the page reaches the bottom of the glass,
+   * where the screen's own curve (about inset + 14px) would clip a small radius.
+   * Elsewhere the inset is 0 and this falls back to --frame-r.
+   */
+  --frame-rb: max(var(--frame-r), calc(env(safe-area-inset-bottom, 0px) + 14px - var(--frame-w)));
   position: absolute;
   inset: var(--frame-w);
-  border-radius: var(--frame-r);
+  border-radius: var(--frame-r) var(--frame-r) var(--frame-rb) var(--frame-rb);
   box-shadow:
     0 0 0 100vmax var(--frame-c),
     inset 0 0 0 0 rgba(151, 205, 69, 0);
