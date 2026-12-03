@@ -83,10 +83,10 @@ export function TaskRow({
       setCompleting(false);
       return;
     }
+    // Complete straight away: the row folds out, the task lands under
+    // "Show completed", and the toast offers Undo.
     setCompleting(true);
-    timerRef.current = window.setTimeout(() => {
-      onComplete(task.id);
-    }, 550);
+    onComplete(task.id);
   };
 
   const deadlineUrgent =
@@ -297,7 +297,7 @@ export function SubtaskItem({
             return;
           }
           setCompleting(true);
-          timerRef.current = window.setTimeout(() => onComplete(task.id), 550);
+          onComplete(task.id);
         }}
       />
       <span

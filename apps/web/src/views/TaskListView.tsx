@@ -29,7 +29,7 @@ import {
   type TaskStatus,
   type UpdateTaskInput,
 } from "@orbit/shared";
-import { api } from "../lib/api";
+import { useCompletedTasks } from "../hooks/useOrbitData";
 import { TaskRow } from "../components/TaskRow";
 import { TaskContextMenu } from "../components/TaskContextMenu";
 import {
@@ -253,7 +253,8 @@ export function TaskListView({
   const [addingSection, setAddingSection] = useState(false);
   const [sectionName, setSectionName] = useState("");
   const [showCompleted, setShowCompleted] = useState(false);
-  const [completedTasks, setCompletedTasks] = useState<Task[]>([]);
+  const completedQuery = useCompletedTasks(activeProjectId);
+  const completedTasks = completedQuery.data ?? [];
   const totalCount = flatTasks.length;
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const collapsedSections = useCollapsedSections();
@@ -275,18 +276,7 @@ export function TaskListView({
 
   useEffect(() => {
     setShowCompleted(false);
-    setCompletedTasks([]);
   }, [routeKind, activeProjectId]);
-
-  useEffect(() => {
-    if (!showCompleted) return;
-    const params: Record<string, string> = { view: "completed", limit: "30" };
-    if (activeProjectId) params.projectId = activeProjectId;
-    api
-      .listTasks(params)
-      .then((res) => setCompletedTasks(res.tasks))
-      .catch(() => {});
-  }, [showCompleted, activeProjectId]);
 
   const handleDragEnd = (event: DragEndEvent) => {
     if (hasProjectSections) {
@@ -650,7 +640,7 @@ export function TaskListView({
 
             {showCompleted && (
               <div className="mt-2 space-y-1">
-                {completedTasks.length === 0 ? (
+                {completedTasks.length === 0 && completedQuery.isPending ? null : completedTasks.length === 0 ? (
                   <p className="orbit-meta text-[var(--text-tertiary)] py-2">No completed tasks yet.</p>
                 ) : (
                   completedTasks.map((ct) => (
@@ -662,10 +652,7 @@ export function TaskListView({
                         checked
                         priority={ct.priority}
                         aria-label={`Reopen ${ct.title}`}
-                        onCheckedChange={() => {
-                          onReopenTask(ct.id);
-                          setCompletedTasks((prev) => prev.filter((x) => x.id !== ct.id));
-                        }}
+                        onCheckedChange={() => onReopenTask(ct.id)}
                       />
                       <span className="orbit-task-title line-through truncate">{ct.title}</span>
                     </div>

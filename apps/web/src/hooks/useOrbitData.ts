@@ -21,6 +21,47 @@ import {
 } from "../lib/offline-queue";
 
 export const BOOTSTRAP_KEY = ["orbit", "bootstrap"] as const;
+/** Recently completed tasks, one list per project plus "all". */
+export const COMPLETED_KEY = ["orbit", "completed"] as const;
+const completedKey = (projectId?: string | null) => [...COMPLETED_KEY, projectId ?? "all"] as const;
+const COMPLETED_LIMIT = 30;
+
+type QC = ReturnType<typeof useQueryClient>;
+
+/**
+ * The view's recently completed tasks. Fetched as soon as the view shows (not
+ * when "Show completed" opens), so the list is already there when you open it.
+ */
+export function useCompletedTasks(projectId?: string | null) {
+  return useQuery({
+    queryKey: completedKey(projectId),
+    queryFn: async () => {
+      const params: Record<string, string> = { view: "completed", limit: String(COMPLETED_LIMIT) };
+      if (projectId) params.projectId = projectId;
+      return (await api.listTasks(params)).tasks;
+    },
+    staleTime: 30_000,
+  });
+}
+
+/** Puts a just-completed task at the top of every completed list it belongs to. */
+function addToCompleted(qc: QC, task: Task) {
+  for (const [key, list] of qc.getQueriesData<Task[]>({ queryKey: COMPLETED_KEY })) {
+    const scope = key[2];
+    if (!list || (scope !== "all" && scope !== task.projectId)) continue;
+    qc.setQueryData<Task[]>(key, [task, ...list.filter((t) => t.id !== task.id)].slice(0, COMPLETED_LIMIT));
+  }
+}
+
+function removeFromCompleted(qc: QC, id: string) {
+  for (const [key, list] of qc.getQueriesData<Task[]>({ queryKey: COMPLETED_KEY })) {
+    if (list?.some((t) => t.id === id)) qc.setQueryData<Task[]>(key, list.filter((t) => t.id !== id));
+  }
+}
+
+function restoreCompleted(qc: QC, snapshot: Array<[readonly unknown[], Task[] | undefined]>) {
+  for (const [key, list] of snapshot) qc.setQueryData(key, list);
+}
 
 export interface UndoAction {
   id: string;
@@ -192,7 +233,9 @@ export function useOrbitData() {
     mutationFn: (id: string) => api.completeTask(id, getLocalToday()),
     onMutate: async (id) => {
       await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      await qc.cancelQueries({ queryKey: COMPLETED_KEY });
       const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      const prevCompleted = qc.getQueriesData<Task[]>({ queryKey: COMPLETED_KEY });
       const oldTask = prev?.tasks.find((t) => t.id === id);
       if (prev) {
         qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
@@ -200,7 +243,9 @@ export function useOrbitData() {
           tasks: prev.tasks.filter((t) => t.id !== id),
         });
       }
-      return { prev, oldTask };
+      // It shows up under "Show completed" in the same frame it leaves the list.
+      if (oldTask) addToCompleted(qc, { ...oldTask, completedAt: new Date().toISOString() });
+      return { prev, prevCompleted, oldTask };
     },
     onSuccess: (_res, id, ctx) => {
       if (ctx?.oldTask) {
@@ -208,17 +253,49 @@ export function useOrbitData() {
           id: crypto.randomUUID(),
           label: `Completed "${ctx.oldTask.title}"`,
           undo: async () => {
-            await api.reopenTask(id);
+            await reopenTask.mutateAsync(id);
           },
         });
       }
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+      if (ctx?.prevCompleted) restoreCompleted(qc, ctx.prevCompleted);
     },
     onSettled: async () => {
       setQueuedCount((await getOfflineQueue()).length);
-      if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      if (navigator.onLine) {
+        qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+        qc.invalidateQueries({ queryKey: COMPLETED_KEY });
+      }
+    },
+  });
+
+  /** Un-completes a task: back in its list and out of "completed" at once. */
+  const reopenTask = useMutation({
+    mutationFn: (id: string) => api.reopenTask(id),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      await qc.cancelQueries({ queryKey: COMPLETED_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      const prevCompleted = qc.getQueriesData<Task[]>({ queryKey: COMPLETED_KEY });
+      const task = prevCompleted.flatMap(([, list]) => list ?? []).find((t) => t.id === id);
+      removeFromCompleted(qc, id);
+      if (prev && task && !prev.tasks.some((t) => t.id === id)) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          tasks: [...prev.tasks, { ...task, completedAt: null, status: "open" }],
+        });
+      }
+      return { prev, prevCompleted };
+    },
+    onError: (_err, _id, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+      if (ctx?.prevCompleted) restoreCompleted(qc, ctx.prevCompleted);
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      qc.invalidateQueries({ queryKey: COMPLETED_KEY });
     },
   });
 
@@ -398,6 +475,7 @@ export function useOrbitData() {
     updateTask,
     bulkUpdateTasks,
     completeTask,
+    reopenTask,
     deleteTask,
     createProject,
     updateProject,

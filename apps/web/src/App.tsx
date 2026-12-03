@@ -47,6 +47,7 @@ export function App() {
     updateTask,
     bulkUpdateTasks,
     completeTask,
+    reopenTask,
     deleteTask,
     createProject,
     updateProject,
@@ -441,10 +442,7 @@ export function App() {
             else setSelectedTaskId(id);
           }}
           onCompleteTask={handleComplete}
-          onReopenTask={async (id) => {
-            await api.reopenTask(id);
-            bootstrapQuery.refetch();
-          }}
+          onReopenTask={(id) => reopenTask.mutate(id)}
           onReorderTask={(id, sortOrder, version) =>
             updateTask.mutate({ id, data: { sortOrder, version } })
           }
