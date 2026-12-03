@@ -114,10 +114,11 @@ export function MobileDrawer({
           <motion.aside
             role="dialog"
             aria-label="Menu"
-            className="surface-z3 absolute inset-y-0 left-0 w-[304px] max-w-[84vw] rounded-r-[22px] flex flex-col overflow-hidden touch-pan-y select-none pl-[6px] pt-[max(env(safe-area-inset-top),6px)] pb-[max(env(safe-area-inset-bottom),6px)]"
-            initial={{ x: "-100%" }}
+            // Floats inside the app frame: each corner runs parallel to the frame corner beside it.
+            className="surface-z3 absolute inset-y-[var(--float-edge)] left-[var(--float-edge)] w-[300px] max-w-[84vw] rounded-t-[var(--float-r-top)] rounded-b-[var(--float-r-bottom)] flex flex-col overflow-hidden touch-pan-y select-none pl-[2px] pt-[max(calc(env(safe-area-inset-top)-var(--float-edge)),2px)] pb-[max(calc(env(safe-area-inset-bottom)-var(--float-edge)),4px)]"
+            initial={{ x: "calc(-100% - 12px)" }}
             animate={{ x: 0 }}
-            exit={{ x: "-100%" }}
+            exit={{ x: "calc(-100% - 12px)" }}
             transition={SHEET_SPRING}
             // Swipe left to close; vertical drags stay with the scrolling list.
             drag="x"

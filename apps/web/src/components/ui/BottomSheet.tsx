@@ -39,10 +39,11 @@ export function BottomSheet({ label, onClose, children }: BottomSheetProps) {
       <motion.div
         role="dialog"
         aria-label={label}
-        className="surface-z3 fixed inset-x-0 bottom-0 z-50 flex flex-col overflow-hidden rounded-t-[22px] max-h-[calc(100dvh-env(safe-area-inset-top)-36px)] pb-[max(env(safe-area-inset-bottom),6px)]"
-        initial={{ y: "100%" }}
+        // Floats inside the app frame; the bottom corners run parallel to the screen's.
+        className="surface-z3 fixed inset-x-[var(--float-edge)] bottom-[var(--float-edge)] z-50 flex flex-col overflow-hidden rounded-t-[22px] rounded-b-[var(--float-r-bottom)] max-h-[calc(100dvh-env(safe-area-inset-top)-36px)] pb-[max(calc(env(safe-area-inset-bottom)-var(--float-edge)),8px)]"
+        initial={{ y: "calc(100% + 12px)" }}
         animate={{ y: 0 }}
-        exit={{ y: "100%" }}
+        exit={{ y: "calc(100% + 12px)" }}
         transition={SHEET_SPRING}
         drag="y"
         dragControls={dragControls}
