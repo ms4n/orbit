@@ -173,24 +173,27 @@ select:not([multiple]) {
   --float-frame: 6px;
   --float-gap: 2px;
   --float-edge: calc(var(--float-frame) + var(--float-gap));
-  --float-r-bottom: calc(
-    max(18px, calc(env(safe-area-inset-bottom, 0px) + 14px - var(--float-frame))) - var(--float-gap)
+  /* The screen's corner radius where the page reaches the bottom of the glass
+     (the home indicator's inset is there), else 0. index.html sets --screen-r
+     on the iPhones it knows; otherwise it is estimated as that inset + 14px. */
+  --screen-corner: min(
+    var(--screen-r, calc(env(safe-area-inset-bottom, 0px) + 14px)),
+    calc(env(safe-area-inset-bottom, 0px) * 999)
   );
+  /* The frame's inner corners, concentric with the screen's. */
+  --frame-corner: max(18px, calc(var(--screen-corner) - var(--float-frame)));
+  --float-r-bottom: calc(var(--frame-corner) - var(--float-gap));
   --float-r-top: var(--float-r-bottom);
-}
-/* Light theme under the translucent status bar: iOS draws its text white, so
-   give it a soft shade to sit on. */
-.status-shade {
-  display: none;
-}
-.ios-standalone[data-theme="light"] .status-shade {
-  display: block;
-  position: fixed;
-  inset: 0 0 auto 0;
-  height: calc(env(safe-area-inset-top) + 10px);
-  z-index: 65;
-  pointer-events: none;
-  background: linear-gradient(rgba(0, 0, 0, 0.32), rgba(0, 0, 0, 0));
+  /* Top padding of a phone page header. Its row (40px tall, a 36px avatar 14px
+     from the left edge) drops as the frame's top corners grow, which keeps the
+     avatar and the + button about 6px clear of the curve at every iPhone
+     radius. Never under 14px, and clear of the status bar should the page
+     ever run under it. */
+  --header-top: max(
+    0.875rem,
+    calc(var(--frame-corner) * 0.75 - 12px),
+    calc(env(safe-area-inset-top, 0px) + 0.375rem)
+  );
 }
 
 /*

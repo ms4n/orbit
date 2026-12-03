@@ -15,17 +15,34 @@
           .querySelector('meta[name="viewport"]')
           .setAttribute("content", "width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover");
       }
-      // Installed on an iPhone (the light-theme status bar shade keys off this).
-      (function () {
-        var n = navigator;
-        var standalone = n.standalone || (window.matchMedia && matchMedia("(display-mode: standalone)").matches);
-        if (/iPhone|iPod/.test(n.userAgent) && standalone) document.documentElement.classList.add("ios-standalone");
-      })();
+      // iPhones: the display's corner radius in points (the values iOS itself
+      // reports), looked up by screen size, so the app frame's corners can
+      // follow the glass. CSS cannot ask for it. Sizes not listed here fall
+      // back to an estimate from the home indicator's inset (see tokens.css).
+      if (/iPhone|iPod/.test(navigator.userAgent)) {
+        var screenR = {
+          // X, XS, 11 Pro. The 12 and 13 mini report this size too and are 44;
+          // the smaller radius is the safe one to share.
+          "375x812": 39,
+          // XR and 11 (2x) : XS Max and 11 Pro Max (3x).
+          "414x896": window.devicePixelRatio < 3 ? 41.5 : 39,
+          "390x844": 47.33, // 12, 12 Pro, 13, 13 Pro, 14, 16e
+          "428x926": 53.33, // 12 Pro Max, 13 Pro Max, 14 Plus
+          "393x852": 55, // 14 Pro, 15, 15 Pro, 16
+          "430x932": 55, // 14 Pro Max, 15 Plus, 15 Pro Max, 16 Plus
+          "402x874": 62, // 16 Pro, 17, 17 Pro
+          "420x912": 62, // Air
+          "440x956": 62, // 16 Pro Max, 17 Pro Max
+        }[Math.min(screen.width, screen.height) + "x" + Math.max(screen.width, screen.height)];
+        if (screenR) document.documentElement.style.setProperty("--screen-r", screenR + "px");
+      }
     </script>
     <meta name="theme-color" content="#F5F5F7" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <!-- Installed on iPhone: the app runs under the status bar, padded by the safe area. -->
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <!-- Keep "default". With "black-translucent", installed apps on iOS 26 and
+         later get a viewport one status bar short, which leaves a dead strip
+         under the app. iOS reads this when the app is added to the Home Screen. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Orbit" />
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
     <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png" />

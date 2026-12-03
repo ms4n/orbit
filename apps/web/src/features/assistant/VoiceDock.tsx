@@ -469,7 +469,6 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
       <div className="voice-frame" aria-hidden="true">
         <div />
       </div>
-      <div className="status-shade" aria-hidden="true" />
       <motion.div
         className="voice-glow"
         data-active={active}
