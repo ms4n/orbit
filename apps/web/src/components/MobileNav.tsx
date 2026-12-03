@@ -1,65 +1,70 @@
-import { Calendar, Clock, Inbox, Plus, SunMedium, type IconComponent } from "./ui/Icon";
+import { motion } from "motion/react";
+import { Calendar, Clock, Inbox, SunMedium, type IconComponent } from "./ui/Icon";
 import type { ActiveRoute } from "./Sidebar";
 import { paletteVar, type PaletteKey } from "../lib/colors";
-import { ProgressiveBlurBackdrop } from "./ui";
+import { INDICATOR_SPRING } from "../lib/motion";
 
 interface MobileNavProps {
   route: ActiveRoute;
   onSelectRoute: (route: ActiveRoute) => void;
-  onQuickCapture: () => void;
 }
 
-export function MobileNav({ route, onSelectRoute, onQuickCapture }: MobileNavProps) {
-  const items: Array<{
-    key: "inbox" | "today" | "upcoming" | "waiting";
-    label: string;
-    icon: IconComponent;
-    tint: PaletteKey;
-  }> = [
-    { key: "inbox", label: "Inbox", icon: Inbox, tint: "blue" },
-    { key: "today", label: "Today", icon: SunMedium, tint: "orange" },
-    { key: "upcoming", label: "Upcoming", icon: Calendar, tint: "red" },
-    { key: "waiting", label: "Waiting", icon: Clock, tint: "purple" },
-  ];
+const TABS: Array<{
+  key: "inbox" | "today" | "upcoming" | "waiting";
+  label: string;
+  icon: IconComponent;
+  tint: PaletteKey;
+}> = [
+  { key: "inbox", label: "Inbox", icon: Inbox, tint: "blue" },
+  { key: "today", label: "Today", icon: SunMedium, tint: "orange" },
+  { key: "upcoming", label: "Upcoming", icon: Calendar, tint: "red" },
+  { key: "waiting", label: "Waiting", icon: Clock, tint: "purple" },
+];
 
+/**
+ * Floating tab bar for phones. It stops short of the right edge, where the
+ * voice orb (VoiceDock) sits as a round button of the same height.
+ */
+export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
   return (
-    <div className="md:hidden progressive-blur-bottom">
-      <ProgressiveBlurBackdrop direction="bottom" />
-      <div className="relative z-20 flex items-center justify-around px-3 pt-2 pb-2">
-        {items.map((item) => {
-          const Icon = item.icon;
-          const active = route.kind === item.key;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => onSelectRoute({ kind: item.key })}
-              style={{ color: active ? "var(--accent-primary)" : "var(--text-tertiary)" }}
-              className="flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-medium"
-            >
-              <Icon
-                className="w-[18px] h-[18px]"
-                strokeWidth={active ? 1.9 : 1.5}
-                style={{ color: active ? paletteVar(item.tint) : undefined }}
+    <nav
+      aria-label="Primary"
+      className="md:hidden mobile-tabbar fixed z-30 left-3.5 right-[84px] bottom-[calc(env(safe-area-inset-bottom)+14px)] h-[60px] p-[5px] rounded-full flex select-none"
+    >
+      {TABS.map((tab) => {
+        const Icon = tab.icon;
+        const active = route.kind === tab.key;
+        return (
+          <motion.button
+            key={tab.key}
+            type="button"
+            aria-current={active ? "page" : undefined}
+            onClick={() => onSelectRoute({ kind: tab.key })}
+            whileTap={{ scale: 0.94 }}
+            transition={INDICATOR_SPRING}
+            className="relative flex-1 min-w-0 h-full rounded-full flex flex-col items-center justify-center gap-[3px] cursor-pointer"
+          >
+            {active && (
+              <motion.span
+                layoutId="mobile-tab-active"
+                className="mobile-tabbar-active absolute inset-0 rounded-full"
+                transition={INDICATOR_SPRING}
               />
-              {item.label}
-            </button>
-          );
-        })}
-
-        <button
-          type="button"
-          onClick={onQuickCapture}
-          aria-label="Quick capture"
-          style={{
-            backgroundColor: "var(--accent-primary)",
-            boxShadow: "inset 0 1px 0 rgba(255,255,255,0.28), 0 6px 18px rgba(0,0,0,0.25)",
-          }}
-          className="w-10 h-10 rounded-full text-[var(--accent-contrast)] flex items-center justify-center active:scale-95 transition-transform"
-        >
-          <Plus className="w-5 h-5" strokeWidth={2} />
-        </button>
-      </div>
-    </div>
+            )}
+            <Icon
+              className="relative w-5 h-5"
+              strokeWidth={active ? 1.9 : 1.6}
+              style={{ color: active ? paletteVar(tab.tint) : "var(--text-secondary)" }}
+            />
+            <span
+              className="relative text-[10px] leading-[12px] font-medium tracking-[0.01em]"
+              style={{ color: active ? "var(--text-primary)" : "var(--text-secondary)" }}
+            >
+              {tab.label}
+            </span>
+          </motion.button>
+        );
+      })}
+    </nav>
   );
 }

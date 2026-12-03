@@ -9,7 +9,11 @@ export function TaskSheet({ className, children, ...props }: HTMLAttributes<HTML
   return (
     <div className="relative flex-1 h-full overflow-hidden md:rounded-[12px] surface-z2">
       <main
-        className={cn("h-full overflow-y-auto pb-36 md:pb-28", className)}
+        className={cn(
+          // Phones: scroll clear of the floating tab bar and the orb beside it.
+          "h-full overflow-y-auto pb-[calc(env(safe-area-inset-bottom)+7.5rem)] md:pb-28",
+          className
+        )}
         {...props}
       >
         {children}
@@ -37,7 +41,7 @@ export function StickyBlurHeader({
   return (
     <header
       className={cn(
-        "progressive-blur-top px-6 pt-7 pb-4 transition-[padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+        "progressive-blur-top px-4 md:px-6 pt-[max(0.875rem,calc(env(safe-area-inset-top)+0.375rem))] md:pt-7 pb-3 md:pb-4 transition-[padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
         // With the sidebar hidden, keep clear of the fixed toggle in the window's corner.
         collapsed && "md:pl-14",
         className
@@ -72,7 +76,7 @@ export function SectionHeader({
   return (
     <div
       className={cn(
-        "flex items-center justify-between px-3 pb-1.5 border-b border-[var(--border-hairline)]",
+        "flex items-center justify-between px-2.5 md:px-3 pb-1.5 border-b border-[var(--border-hairline)]",
         className
       )}
     >

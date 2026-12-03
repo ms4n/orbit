@@ -1,10 +1,16 @@
 import { useEffect, useState } from "react";
-import { RotateCcw, Trash2 } from "../components/ui/Icon";
+import { Menu, RotateCcw, Trash2 } from "../components/ui/Icon";
 import type { Task } from "@orbit/shared";
 import { api } from "../lib/api";
 import { Button, StickyBlurHeader, TaskSheet } from "../components/ui";
 
-export function TrashView({ onRestored }: { onRestored: () => void }) {
+export function TrashView({
+  onRestored,
+  onOpenMobileMenu,
+}: {
+  onRestored: () => void;
+  onOpenMobileMenu?: () => void;
+}) {
   const [items, setItems] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -25,15 +31,26 @@ export function TrashView({ onRestored }: { onRestored: () => void }) {
   return (
     <TaskSheet>
       <StickyBlurHeader>
-        <div className="flex items-baseline gap-2.5">
-          <h1 className="orbit-view-title">Trash</h1>
-          <span className="text-[16px] font-medium text-[var(--text-tertiary)] tabular-nums">
-            {items.length}
-          </span>
+        <div className="flex items-center gap-1 md:gap-0">
+          <Button
+            variant="ghost"
+            size="touch"
+            onClick={onOpenMobileMenu}
+            className="md:hidden -ml-2"
+            aria-label="Open menu"
+          >
+            <Menu className="w-5 h-5" strokeWidth={1.75} />
+          </Button>
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="orbit-view-title">Trash</h1>
+            <span className="text-[15px] md:text-[16px] font-medium text-[var(--text-tertiary)] tabular-nums">
+              {items.length}
+            </span>
+          </div>
         </div>
       </StickyBlurHeader>
 
-      <div className="max-w-[760px] mx-auto px-6 space-y-2">
+      <div className="max-w-[760px] mx-auto px-4 md:px-6 space-y-2">
         {loading ? (
           <p className="orbit-meta text-[var(--text-tertiary)]">Loading deleted tasks…</p>
         ) : items.length === 0 ? (
@@ -42,7 +59,7 @@ export function TrashView({ onRestored }: { onRestored: () => void }) {
           items.map((t) => (
             <div
               key={t.id}
-              className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-[9px] border border-[var(--border-hairline)]"
+              className="flex items-center justify-between gap-3 px-3 py-2.5 max-md:min-h-[52px] rounded-[9px] max-md:rounded-[12px] border border-[var(--border-hairline)]"
             >
               <span className="orbit-task-title text-[var(--text-secondary)] line-through truncate">
                 {t.title}

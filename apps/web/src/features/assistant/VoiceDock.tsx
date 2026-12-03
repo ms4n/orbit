@@ -368,7 +368,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
         {!hidden && (
           <motion.div
             key="dock"
-            className="fixed z-40 left-1/2 bottom-[calc(env(safe-area-inset-bottom)+76px)] md:bottom-5 flex flex-col items-center gap-2.5 pointer-events-none"
+            className="fixed z-40 left-1/2 max-md:w-[calc(100%-28px)] bottom-[calc(env(safe-area-inset-bottom)+14px)] md:bottom-5 flex flex-col items-center max-md:items-end gap-2.5 pointer-events-none"
             style={{ x: "-50%" }}
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -562,7 +562,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
               }}
               animate={{ scale: orbScale }}
               transition={SPRING}
-              className="pointer-events-auto relative w-14 h-14 md:w-12 md:h-12 rounded-full cursor-pointer select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] drop-shadow-[0_6px_14px_rgba(73,126,13,0.35)]"
+              className="pointer-events-auto relative w-[60px] h-[60px] md:w-12 md:h-12 rounded-full cursor-pointer select-none touch-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] drop-shadow-[0_6px_14px_rgba(73,126,13,0.35)]"
             >
               <motion.span className="block w-full h-full" style={{ scale: voiceScale }}>
                 <OrbitOrb phase={phase} />

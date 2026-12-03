@@ -1,159 +1,285 @@
-import { Filter, Layers, Monitor, Moon, Plus, Settings, Sun, Trash2, X } from "./ui/Icon";
+import { useEffect, type ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  Calendar,
+  Clock,
+  Filter,
+  Inbox,
+  Layers,
+  LogOut,
+  Monitor,
+  Moon,
+  Plus,
+  Search,
+  Settings,
+  Sun,
+  SunMedium,
+  Trash2,
+  X,
+  type IconComponent,
+} from "./ui/Icon";
 import type { Project, SavedView } from "@orbit/shared";
 import type { ThemePreference } from "../hooks/useTheme";
 import type { ActiveRoute } from "./Sidebar";
-import { Button, FloatingPanel, ProjectDot } from "./ui";
-import { cssColor, paletteVar } from "../lib/colors";
+import { Button, ProjectDot, cn } from "./ui";
+import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
+import { PANEL_FADE, SHEET_SPRING } from "../lib/motion";
 
 interface MobileDrawerProps {
   open: boolean;
   route: ActiveRoute;
   projects: Project[];
   savedViews: SavedView[];
+  counts: { inbox: number; today: number; upcoming: number; waiting: number; all: number };
+  /** Open top-level task count per project id. */
+  projectCounts: Map<string, number>;
   themePref: ThemePreference;
   onClose: () => void;
   onSelectRoute: (route: ActiveRoute) => void;
   onCycleTheme: () => void;
+  onOpenSearch: () => void;
   onOpenSettings: () => void;
   onOpenViewBuilder: () => void;
+  onLogout: () => void;
 }
 
+const NAV_ITEMS: Array<{
+  key: "inbox" | "today" | "upcoming" | "waiting" | "all";
+  label: string;
+  icon: IconComponent;
+  tint: PaletteKey;
+}> = [
+  { key: "inbox", label: "Inbox", icon: Inbox, tint: "blue" },
+  { key: "today", label: "Today", icon: SunMedium, tint: "orange" },
+  { key: "upcoming", label: "Upcoming", icon: Calendar, tint: "red" },
+  { key: "waiting", label: "Waiting", icon: Clock, tint: "purple" },
+  { key: "all", label: "All", icon: Layers, tint: "indigo" },
+];
+
+const THEME_ICON: Record<ThemePreference, IconComponent> = { dark: Moon, light: Sun, system: Monitor };
+
+/** Slide-in navigation drawer for phones; mirrors the desktop sidebar. */
 export function MobileDrawer({
   open,
   route,
   projects,
   savedViews,
+  counts,
+  projectCounts,
   themePref,
   onClose,
   onSelectRoute,
   onCycleTheme,
+  onOpenSearch,
   onOpenSettings,
   onOpenViewBuilder,
+  onLogout,
 }: MobileDrawerProps) {
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   const go = (next: ActiveRoute) => {
     onSelectRoute(next);
     onClose();
   };
+  /** Closes the drawer, then opens something that replaces it. */
+  const leaveTo = (action: () => void) => () => {
+    onClose();
+    action();
+  };
+  const ThemeIcon = THEME_ICON[themePref];
 
   return (
-    <div
-      className="md:hidden fixed inset-0 z-50 flex"
-      style={{ backgroundColor: "var(--bg-scrim)" }}
-      onClick={onClose}
-    >
-      <FloatingPanel
-        className="w-[280px] max-w-[82vw] h-full rounded-r-[16px] p-4 justify-between"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="space-y-5 overflow-y-auto pt-[env(safe-area-inset-top,0px)]">
-          <div className="flex items-center justify-between">
-            <span className="text-[15px] font-semibold tracking-[-0.02em]">Orbit</span>
-            <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close menu">
-              <X className="w-4 h-4" strokeWidth={1.5} />
-            </Button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => go({ kind: "all" })}
-            style={{ backgroundColor: route.kind === "all" ? "var(--bg-active)" : undefined }}
-            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] orbit-nav-item text-[var(--text-primary)]"
+    <AnimatePresence>
+      {open && (
+        <div key="drawer" className="md:hidden fixed inset-0 z-50">
+          <motion.div
+            aria-hidden="true"
+            className="absolute inset-0 bg-[var(--bg-scrim)]"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={PANEL_FADE}
+            onClick={onClose}
+          />
+          <motion.aside
+            role="dialog"
+            aria-label="Menu"
+            className="surface-z3 absolute inset-y-0 left-0 w-[304px] max-w-[84vw] rounded-r-[22px] flex flex-col overflow-hidden touch-pan-y select-none pl-[6px] pt-[max(env(safe-area-inset-top),6px)] pb-[max(env(safe-area-inset-bottom),6px)]"
+            initial={{ x: "-100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "-100%" }}
+            transition={SHEET_SPRING}
+            // Swipe left to close; vertical drags stay with the scrolling list.
+            drag="x"
+            dragDirectionLock
+            dragConstraints={{ left: 0, right: 0 }}
+            dragElastic={{ left: 1, right: 0 }}
+            onDragEnd={(_, info) => {
+              if (info.offset.x < -80 || info.velocity.x < -500) onClose();
+            }}
           >
-            <Layers className="w-4 h-4" style={{ color: paletteVar("indigo") }} strokeWidth={1.5} />
-            All
-          </button>
-
-          <div className="space-y-1">
-            <div className="flex items-center justify-between px-2">
-              <span className="orbit-section-header text-[var(--text-tertiary)]">Smart Views</span>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => {
-                  onClose();
-                  onOpenViewBuilder();
-                }}
-              >
-                <Plus className="w-3.5 h-3.5" />
+            <div className="shrink-0 flex items-center justify-between pl-4 pr-2 h-14">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/icons/orbit-logo-64.png"
+                  alt=""
+                  width={26}
+                  height={26}
+                  className="w-[26px] h-[26px] shrink-0"
+                  draggable={false}
+                />
+                <span className="text-[19px] font-semibold tracking-[-0.022em]">Orbit</span>
+              </div>
+              <Button variant="ghost" size="touch" onClick={onClose} aria-label="Close menu">
+                <X className="w-5 h-5" strokeWidth={1.6} />
               </Button>
             </div>
-            {savedViews.map((v) => (
-              <button
-                key={v.id}
-                type="button"
-                onClick={() => go({ kind: "saved-view", viewId: v.id })}
-                style={{
-                  backgroundColor:
-                    route.kind === "saved-view" && route.viewId === v.id
-                      ? "var(--bg-active)"
-                      : undefined,
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] orbit-nav-item text-[var(--text-primary)]"
-              >
-                <Filter className="w-3.5 h-3.5" style={{ color: cssColor(v.color) }} strokeWidth={1.5} />
-                <span className="truncate">{v.name}</span>
-              </button>
-            ))}
-          </div>
 
-          <div className="space-y-1">
-            <div className="px-2 orbit-section-header text-[var(--text-tertiary)]">Projects</div>
-            {projects.map((p) => (
+            <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3 space-y-4">
               <button
-                key={p.id}
                 type="button"
-                onClick={() => go({ kind: "project", projectId: p.id })}
-                style={{
-                  backgroundColor:
-                    route.kind === "project" && route.projectId === p.id
-                      ? "var(--bg-active)"
-                      : undefined,
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] orbit-nav-item text-[var(--text-primary)]"
+                onClick={leaveTo(onOpenSearch)}
+                className="w-full h-10 flex items-center gap-2.5 px-3 rounded-[11px] bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[15px] text-[var(--text-tertiary)] cursor-pointer"
               >
-                <ProjectDot color={p.color} />
-                <span className="truncate">{p.name}</span>
+                <Search className="w-[18px] h-[18px]" strokeWidth={1.6} /> Search
               </button>
-            ))}
-          </div>
-        </div>
 
-        <div className="space-y-1 pt-3 border-t border-[var(--border-hairline)] pb-[env(safe-area-inset-bottom,0px)]">
-          <button
-            type="button"
-            onClick={() => go({ kind: "trash" })}
-            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-[var(--text-secondary)]"
-          >
-            <Trash2 className="w-4 h-4" strokeWidth={1.5} /> Trash
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenSettings();
-            }}
-            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-[var(--text-secondary)]"
-          >
-            <Settings className="w-4 h-4" strokeWidth={1.5} /> Settings &amp; MCP
-          </button>
-          <button
-            type="button"
-            onClick={onCycleTheme}
-            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-[var(--text-secondary)]"
-          >
-            {themePref === "dark" ? (
-              <Moon className="w-4 h-4" strokeWidth={1.5} />
-            ) : themePref === "light" ? (
-              <Sun className="w-4 h-4" strokeWidth={1.5} />
-            ) : (
-              <Monitor className="w-4 h-4" strokeWidth={1.5} />
-            )}
-            Theme: {themePref.charAt(0).toUpperCase() + themePref.slice(1)}
-          </button>
+              <nav className="space-y-0.5">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <DrawerRow
+                      key={item.key}
+                      active={route.kind === item.key}
+                      onClick={() => go({ kind: item.key })}
+                      icon={<Icon className="w-5 h-5" strokeWidth={1.6} style={{ color: paletteVar(item.tint) }} />}
+                      label={item.label}
+                      count={counts[item.key]}
+                    />
+                  );
+                })}
+              </nav>
+
+              <div className="space-y-0.5">
+                <div className="flex items-center justify-between pl-3 pr-0.5 h-9">
+                  <span className="orbit-section-header text-[var(--text-tertiary)]">Smart Views</span>
+                  <Button
+                    variant="ghost"
+                    size="touch"
+                    className="!h-9 !w-9"
+                    onClick={leaveTo(onOpenViewBuilder)}
+                    aria-label="New smart view"
+                  >
+                    <Plus className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                  </Button>
+                </div>
+                {savedViews.map((v) => (
+                  <DrawerRow
+                    key={v.id}
+                    active={route.kind === "saved-view" && route.viewId === v.id}
+                    onClick={() => go({ kind: "saved-view", viewId: v.id })}
+                    icon={<Filter className="w-[18px] h-[18px]" strokeWidth={1.6} style={{ color: cssColor(v.color) }} />}
+                    label={v.name}
+                  />
+                ))}
+              </div>
+
+              {projects.length > 0 && (
+                <div className="space-y-0.5">
+                  <div className="flex items-center pl-3 h-9">
+                    <span className="orbit-section-header text-[var(--text-tertiary)]">Projects</span>
+                  </div>
+                  {projects.map((p) => (
+                    <DrawerRow
+                      key={p.id}
+                      active={route.kind === "project" && route.projectId === p.id}
+                      onClick={() => go({ kind: "project", projectId: p.id })}
+                      icon={<ProjectDot color={p.color} className="w-2.5 h-2.5" />}
+                      label={p.name}
+                      count={projectCounts.get(p.id)}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 px-2 pt-2 pb-1 border-t border-[var(--border-hairline)] space-y-0.5">
+              <DrawerRow
+                quiet
+                active={route.kind === "trash"}
+                onClick={() => go({ kind: "trash" })}
+                icon={<Trash2 className="w-[18px] h-[18px]" strokeWidth={1.6} />}
+                label="Trash"
+              />
+              <DrawerRow
+                quiet
+                onClick={leaveTo(onOpenSettings)}
+                icon={<Settings className="w-[18px] h-[18px]" strokeWidth={1.6} />}
+                label="Settings & MCP"
+              />
+              <DrawerRow
+                quiet
+                onClick={onCycleTheme}
+                icon={<ThemeIcon className="w-[18px] h-[18px]" strokeWidth={1.6} />}
+                label="Theme"
+                trailing={themePref.charAt(0).toUpperCase() + themePref.slice(1)}
+              />
+              <DrawerRow
+                quiet
+                onClick={onLogout}
+                icon={<LogOut className="w-[18px] h-[18px]" strokeWidth={1.6} />}
+                label="Sign out"
+              />
+            </div>
+          </motion.aside>
         </div>
-      </FloatingPanel>
-    </div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function DrawerRow({
+  icon,
+  label,
+  count,
+  trailing,
+  active = false,
+  quiet = false,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  count?: number;
+  trailing?: string;
+  active?: boolean;
+  /** Secondary rows (footer) read a step quieter than navigation. */
+  quiet?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      style={{ backgroundColor: active ? "var(--bg-active)" : undefined }}
+      className={cn(
+        "w-full h-11 flex items-center gap-3 px-3 rounded-[11px] orbit-nav-item text-left cursor-pointer active:bg-[var(--bg-active)] transition-colors duration-100",
+        quiet ? "text-[var(--text-secondary)]" : "text-[var(--text-primary)]"
+      )}
+    >
+      <span className="w-5 shrink-0 flex items-center justify-center">{icon}</span>
+      <span className="flex-1 min-w-0 truncate">{label}</span>
+      {trailing && <span className="orbit-meta text-[var(--text-tertiary)]">{trailing}</span>}
+      {count !== undefined && count > 0 && (
+        <span className="orbit-meta text-[var(--text-tertiary)]">{count}</span>
+      )}
+    </button>
   );
 }

@@ -6,6 +6,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { CalendarDays, ChevronDown, ChevronRight, Columns3, List, Menu, Plus } from "../components/ui/Icon";
 import { PANEL_TRANSITION } from "../lib/motion";
 import { useCollapsedSections } from "../hooks/useCollapsedSections";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import {
   InlineAddTask,
   ProjectSectionHeader,
@@ -179,6 +180,8 @@ interface TaskListViewProps {
   progress?: { completed: number; total: number };
   activeProjectId?: string;
   onOpenMobileMenu: () => void;
+  /** Opens quick capture from the phone header. */
+  onQuickCapture: () => void;
   /** For the row right-click menu. */
   projects?: Project[];
   onUpdateTask?: (id: string, data: UpdateTaskInput) => void;
@@ -228,6 +231,7 @@ export function TaskListView({
   progress,
   activeProjectId,
   onOpenMobileMenu,
+  onQuickCapture,
   projects,
   onUpdateTask,
   onDeleteTask,
@@ -249,6 +253,7 @@ export function TaskListView({
   const [showCompleted, setShowCompleted] = useState(false);
   const [completedTasks, setCompletedTasks] = useState<Task[]>([]);
   const totalCount = flatTasks.length;
+  const isDesktop = useMediaQuery("(min-width: 768px)");
   const collapsedSections = useCollapsedSections();
   /** The scheduled date a section already states, so rows needn't repeat it. */
   const impliedDate = (section: TaskSection): string | undefined => {
@@ -359,25 +364,24 @@ export function TaskListView({
   return (
     <TaskSheet>
       <StickyBlurHeader
-        className="pt-[max(1.75rem,env(safe-area-inset-top))]"
         innerClassName={displayMode === "list" ? undefined : "max-w-[912px]"}
       >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+        <div className="flex items-center justify-between gap-2 md:gap-3">
+          <div className="min-w-0 flex items-center gap-1 md:gap-2.5">
             <Button
               variant="ghost"
-              size="icon"
+              size="touch"
               onClick={onOpenMobileMenu}
-              className="md:hidden -ml-1"
+              className="md:hidden -ml-2 shrink-0"
               aria-label="Open menu"
             >
-              <Menu className="w-4 h-4" strokeWidth={1.75} />
+              <Menu className="w-5 h-5" strokeWidth={1.75} />
             </Button>
-            <div className="flex items-baseline gap-2.5">
+            <div className="min-w-0 flex items-baseline gap-2 md:gap-2.5">
               {titleColor && (
                 <ProjectDot color={titleColor} className="w-3 h-3 self-center" />
               )}
-              <h1 className="orbit-view-title">{title}</h1>
+              <h1 className="orbit-view-title max-md:truncate">{title}</h1>
               {todaySubtitle && (
                 <span className="hidden sm:inline orbit-meta text-[var(--text-tertiary)]">
                   {todaySubtitle}
@@ -392,7 +396,7 @@ export function TaskListView({
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="shrink-0 flex items-center gap-2.5 md:gap-3">
             {progress && <ProgressRing completed={progress.completed} total={progress.total} />}
 
             <div className="inline-flex items-center p-0.5 rounded-[8px] bg-[var(--bg-hover)] border border-[var(--border-hairline)]">
@@ -412,12 +416,26 @@ export function TaskListView({
                     backgroundColor: displayMode === mode ? "var(--bg-surface)" : undefined,
                     color: displayMode === mode ? "var(--text-primary)" : "var(--text-tertiary)",
                   }}
-                  className="p-1.5 rounded-[6px] cursor-pointer"
+                  aria-label={label}
+                  aria-pressed={displayMode === mode}
+                  className="p-2 md:p-1.5 rounded-[7px] md:rounded-[6px] cursor-pointer"
                 >
-                  <Icon className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <Icon className="w-4 h-4 md:w-3.5 md:h-3.5" strokeWidth={1.5} />
                 </button>
               ))}
             </div>
+
+            {/* Phones have no N key: quick capture lives here, by the title. */}
+            <motion.button
+              type="button"
+              onClick={onQuickCapture}
+              aria-label="Quick capture"
+              whileTap={{ scale: 0.9 }}
+              style={{ boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 3px 10px rgba(0,0,0,0.16)" }}
+              className="md:hidden w-9 h-9 rounded-full bg-[var(--accent-primary)] text-[var(--accent-contrast)] flex items-center justify-center cursor-pointer"
+            >
+              <Plus className="w-5 h-5" strokeWidth={2} />
+            </motion.button>
           </div>
         </div>
       </StickyBlurHeader>
@@ -437,13 +455,23 @@ export function TaskListView({
           onCreateOnDate={onCreateOnDate}
         />
       ) : (
-        <div className="max-w-[760px] mx-auto px-3 sm:px-6 space-y-6">
+        <motion.div
+          // Phones get a short settle-in when the list changes; desktop stays put.
+          key={isDesktop ? "list" : `${routeKind}:${activeProjectId ?? title}`}
+          initial={isDesktop ? false : { opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={PANEL_TRANSITION}
+          className="max-w-[760px] mx-auto px-2 sm:px-6 space-y-6"
+        >
           {totalCount === 0 && sections.length <= 1 ? (
             <div className="py-14 text-center space-y-1.5">
               <p className="text-[14px] text-[var(--text-secondary)]">
                 {EMPTY_COPY[routeKind] ?? "All clear."}
               </p>
-              <p className="orbit-meta text-[var(--text-tertiary)]">
+              <p className="md:hidden orbit-meta text-[var(--text-tertiary)]">
+                Tap + to capture, or hold the orb to talk.
+              </p>
+              <p className="max-md:hidden orbit-meta text-[var(--text-tertiary)]">
                 Press <Kbd className="mx-0.5">N</Kbd> to capture or <Kbd className="mx-0.5">?</Kbd> for shortcuts.
               </p>
             </div>
@@ -582,20 +610,20 @@ export function TaskListView({
                 <button
                   type="button"
                   onClick={() => setAddingSection(true)}
-                  className="inline-flex items-center gap-2 py-1.5 text-[13px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
+                  className="inline-flex items-center gap-2 max-md:gap-3 py-1.5 max-md:min-h-11 text-[13px] max-md:text-[15px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" strokeWidth={1.75} /> Add section
+                  <Plus className="w-3.5 h-3.5 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.75} /> Add section
                 </button>
               )}
             </div>
           )}
 
           {/* Quiet Per-View Completed History Toggle */}
-          <div className="pt-2 px-2.5 border-t border-[var(--border-hairline)]">
+          <div className="pt-2 max-md:pt-1 px-2.5 border-t border-[var(--border-hairline)]">
             <button
               type="button"
               onClick={() => setShowCompleted((v) => !v)}
-              className="inline-flex items-center gap-1.5 orbit-meta text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
+              className="inline-flex items-center gap-1.5 max-md:min-h-11 orbit-meta text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
             >
               {showCompleted ? (
                 <ChevronDown className="w-3.5 h-3.5" />
@@ -613,7 +641,7 @@ export function TaskListView({
                   completedTasks.map((ct) => (
                     <div
                       key={ct.id}
-                      className="flex items-center gap-2.5 px-2 py-1.5 rounded-[8px] text-[var(--text-tertiary)]"
+                      className="flex items-center gap-2.5 max-md:gap-3 px-2 py-1.5 max-md:min-h-11 rounded-[8px] text-[var(--text-tertiary)]"
                     >
                       <Checkbox
                         checked
@@ -631,7 +659,7 @@ export function TaskListView({
               </div>
             )}
           </div>
-        </div>
+        </motion.div>
       )}
     </TaskSheet>
   );

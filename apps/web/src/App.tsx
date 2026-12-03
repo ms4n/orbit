@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { getLocalToday, type Task, type TaskPriority } from "@orbit/shared";
 import { useOrbitData } from "./hooks/useOrbitData";
@@ -9,6 +9,7 @@ import { useInspectorWidth } from "./hooks/useInspectorWidth";
 import { SidebarToggle } from "./components/SidebarToggle";
 import { useMediaQuery } from "./hooks/useMediaQuery";
 import { PANEL_TRANSITION } from "./lib/motion";
+import { BottomSheet } from "./components/ui";
 import { UnauthorizedError, api } from "./lib/api";
 import { Sidebar, type ActiveRoute } from "./components/Sidebar";
 import { MobileNav } from "./components/MobileNav";
@@ -76,6 +77,7 @@ export function App() {
   const [completedTodayCount, setCompletedTodayCount] = useState(0);
 
   const todayIso = getLocalToday();
+  const closeInspector = useCallback(() => setSelectedTaskId(null), []);
 
   const tasks = bootstrapQuery.data?.tasks ?? [];
   const projects = bootstrapQuery.data?.projects ?? [];
@@ -258,6 +260,42 @@ export function App() {
 
   const selectedIdsArr = Array.from(multiSelectedIds);
 
+  const inspectorEl =
+    route.kind !== "design-system" && route.kind !== "trash" && selectedTask ? (
+        <TaskInspector
+          variant={isDesktop ? "panel" : "sheet"}
+          task={selectedTask}
+          parentTask={
+            selectedTask.parentTaskId
+              ? tasks.find((t) => t.id === selectedTask.parentTaskId) ?? null
+              : null
+          }
+          subtasks={subtasksMap.get(selectedTask.id) ?? []}
+          reminders={reminders.filter((r) => r.taskId === selectedTask.id)}
+          projects={projects}
+          sections={sections}
+          allLabels={labels}
+          onClose={closeInspector}
+          onUpdate={(id, data) => updateTask.mutate({ id, data })}
+          onCreateLabel={async (name) => {
+            const res = await api.createLabel(name);
+            bootstrapQuery.refetch();
+            return res.label;
+          }}
+          onCreateSubtask={(input) => createTask.mutate(input)}
+          onCompleteSubtask={(id) => completeTask.mutate(id)}
+          onOpenTask={(id) => setSelectedTaskId(id)}
+          onAddReminder={(taskId, remindAt) => createReminder.mutate({ taskId, remindAt })}
+          onDeleteReminder={(id) => deleteReminder.mutate(id)}
+          onDelete={(id) => deleteTask.mutate(id)}
+        />
+    ) : null;
+
+  const logout = async () => {
+    await api.logout();
+    window.location.reload();
+  };
+
   return (
     <SidebarContext.Provider value={sidebar}>
     <MotionConfig reducedMotion="user">
@@ -310,10 +348,7 @@ export function App() {
           if (route.kind === "project" && route.projectId === id) setRoute({ kind: "all" });
           deleteProject.mutate(id);
         }}
-        onLogout={async () => {
-          await api.logout();
-          window.location.reload();
-        }}
+        onLogout={logout}
       />
       </motion.div>
 
@@ -322,6 +357,8 @@ export function App() {
         route={route}
         projects={projects}
         savedViews={savedViews}
+        counts={counts}
+        projectCounts={projectCounts}
         themePref={themePref}
         onClose={() => setMobileMenuOpen(false)}
         onSelectRoute={(next) => {
@@ -329,14 +366,19 @@ export function App() {
           setFocusedTaskId(null);
         }}
         onCycleTheme={cycleTheme}
+        onOpenSearch={() => setCommandPaletteOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenViewBuilder={() => setViewBuilderOpen(true)}
+        onLogout={logout}
       />
 
       {route.kind === "design-system" ? (
         <DesignSystemView />
       ) : route.kind === "trash" ? (
-        <TrashView onRestored={() => bootstrapQuery.refetch()} />
+        <TrashView
+          onRestored={() => bootstrapQuery.refetch()}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+        />
       ) : (
         <TaskListView
           routeKind={route.kind}
@@ -357,6 +399,7 @@ export function App() {
           multiSelectedIds={multiSelectedIds}
           activeProjectId={route.kind === "project" ? route.projectId : undefined}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onQuickCapture={() => setQuickCaptureOpen(true)}
           projects={projects}
           onUpdateTask={(id, data) => updateTask.mutate({ id, data })}
           onDeleteTask={(id) => {
@@ -402,26 +445,26 @@ export function App() {
       )}
 
       <AnimatePresence initial={false}>
-      {route.kind !== "design-system" && route.kind !== "trash" && selectedTask && (
+      {inspectorEl && !isDesktop && (
+        <BottomSheet key="inspector-sheet" label="Task details" onClose={closeInspector}>
+          {inspectorEl}
+        </BottomSheet>
+      )}
+      {inspectorEl && isDesktop && (
         <motion.div
           key="inspector"
           className="md:flex md:justify-start md:shrink-0 md:overflow-hidden"
-          initial={isDesktop ? { width: 0, marginLeft: -8, opacity: 0 } : { opacity: 0 }}
+          initial={{ width: 0, marginLeft: -8, opacity: 0 }}
           // The wrapper swallows the shell's 8px gap (marginLeft -8) and redraws
           // it as its own left padding, so the resize handle can live in the gap.
-          animate={
-            isDesktop
-              ? { width: inspector.width + 8, marginLeft: -8, opacity: 1 }
-              : { opacity: 1 }
-          }
-          exit={isDesktop ? { width: 0, marginLeft: -8, opacity: 0 } : { opacity: 0 }}
+          animate={{ width: inspector.width + 8, marginLeft: -8, opacity: 1 }}
+          exit={{ width: 0, marginLeft: -8, opacity: 0 }}
           transition={inspector.resizing ? { duration: 0 } : PANEL_TRANSITION}
         >
         <div
           className="relative md:h-full md:shrink-0 md:pl-2"
-          style={isDesktop ? { width: inspector.width + 8 } : undefined}
+          style={{ width: inspector.width + 8 }}
         >
-        {isDesktop && (
           <div
             role="separator"
             aria-orientation="vertical"
@@ -438,33 +481,7 @@ export function App() {
               className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-10 w-[3px] rounded-full bg-[var(--border-strong)] opacity-0 transition-opacity duration-150 group-hover/resize:opacity-100 group-focus-visible/resize:opacity-100 data-[active]:opacity-100"
             />
           </div>
-        )}
-        <TaskInspector
-          task={selectedTask}
-          parentTask={
-            selectedTask?.parentTaskId
-              ? tasks.find((t) => t.id === selectedTask.parentTaskId) ?? null
-              : null
-          }
-          subtasks={selectedTask ? subtasksMap.get(selectedTask.id) ?? [] : []}
-          reminders={selectedTask ? reminders.filter((r) => r.taskId === selectedTask.id) : []}
-          projects={projects}
-          sections={sections}
-          allLabels={labels}
-          onClose={() => setSelectedTaskId(null)}
-          onUpdate={(id, data) => updateTask.mutate({ id, data })}
-          onCreateLabel={async (name) => {
-            const res = await api.createLabel(name);
-            bootstrapQuery.refetch();
-            return res.label;
-          }}
-          onCreateSubtask={(input) => createTask.mutate(input)}
-          onCompleteSubtask={(id) => completeTask.mutate(id)}
-          onOpenTask={(id) => setSelectedTaskId(id)}
-          onAddReminder={(taskId, remindAt) => createReminder.mutate({ taskId, remindAt })}
-          onDeleteReminder={(id) => deleteReminder.mutate(id)}
-          onDelete={(id) => deleteTask.mutate(id)}
-        />
+        {inspectorEl}
         </div>
         </motion.div>
       )}
@@ -472,8 +489,10 @@ export function App() {
 
       <MobileNav
         route={route}
-        onSelectRoute={setRoute}
-        onQuickCapture={() => setQuickCaptureOpen(true)}
+        onSelectRoute={(next) => {
+          setRoute(next);
+          setFocusedTaskId(null);
+        }}
       />
 
       <BulkActionBar

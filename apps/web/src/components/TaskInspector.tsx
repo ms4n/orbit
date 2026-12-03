@@ -45,6 +45,8 @@ function useDetailsOpen() {
 }
 
 interface TaskInspectorProps {
+  /** "panel" is the desktop side panel; "sheet" fills a phone BottomSheet, which supplies the surface. */
+  variant?: "panel" | "sheet";
   task: Task | null;
   /** The parent, when the open task is a subtask (shown in the breadcrumb). */
   parentTask?: Task | null;
@@ -66,6 +68,7 @@ interface TaskInspectorProps {
 }
 
 export function TaskInspector({
+  variant = "panel",
   task,
   parentTask,
   subtasks,
@@ -116,17 +119,23 @@ export function TaskInspector({
     .join(" · ");
 
 
+  const sheet = variant === "sheet";
+  const Shell = sheet ? "div" : FloatingPanel;
+  const actionSize = sheet ? "touch" : "icon";
+  const actionIcon = sheet ? "w-5 h-5" : "w-4 h-4";
+
   return (
-    <FloatingPanel
-      aria-label="Task details"
-      className={[
-        "z-30 fixed inset-x-0 bottom-0 max-h-[84vh] rounded-t-[16px]",
-        "md:static md:w-full md:max-h-none md:h-full md:rounded-[12px] md:shrink-0",
-      ].join(" ")}
+    <Shell
+      aria-label={sheet ? undefined : "Task details"}
+      className={
+        sheet
+          ? "flex-1 min-h-0 flex flex-col overflow-hidden"
+          : "w-full h-full rounded-[12px] shrink-0"
+      }
     >
-      <div className="progressive-blur-top px-4 py-3"><ProgressiveBlurBackdrop direction="top" /><div className="relative z-20 flex items-center justify-between">
+      <div className={sheet ? "shrink-0 pl-5 pr-2.5 pb-1" : "progressive-blur-top px-4 py-3"}>{!sheet && <ProgressiveBlurBackdrop direction="top" />}<div className="relative z-20 flex items-center justify-between gap-2">
         {/* Breadcrumb: where this task lives */}
-        <div className="min-w-0 flex items-center gap-1.5 text-[12px] text-[var(--text-tertiary)]">
+        <div className={`min-w-0 flex items-center gap-1.5 text-[var(--text-tertiary)] ${sheet ? "text-[13px]" : "text-[12px]"}`}>
           {project ? <ProjectDot color={project.color} /> : null}
           <span className="truncate">{project?.name ?? "Inbox"}</span>
           {parentTask && (
@@ -143,26 +152,26 @@ export function TaskInspector({
             </>
           )}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="shrink-0 flex items-center gap-1">
           <Button
             variant="danger"
-            size="icon"
+            size={actionSize}
             onClick={() => {
               onDelete(task.id);
               onClose();
             }}
             aria-label="Delete task"
           >
-            <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+            <Trash2 className={actionIcon} strokeWidth={1.5} />
           </Button>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close details">
-            <X className="w-4 h-4" strokeWidth={1.5} />
+          <Button variant="ghost" size={actionSize} onClick={onClose} aria-label="Close details">
+            <X className={actionIcon} strokeWidth={1.5} />
           </Button>
         </div>
       </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 pb-6 space-y-4">
+      <div className={`flex-1 overflow-y-auto pb-6 space-y-4 ${sheet ? "px-5 overscroll-contain" : "px-4"}`}>
         <input
           type="text"
           value={title}
@@ -176,7 +185,7 @@ export function TaskInspector({
           onKeyDown={(e) => {
             if (e.key === "Enter") (e.target as HTMLInputElement).blur();
           }}
-          className="w-full bg-transparent text-[16px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] outline-none"
+          className="w-full bg-transparent text-[16px] max-md:!text-[19px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] outline-none"
         />
 
         {/* Labels on the left, the project on the right */}
@@ -453,6 +462,6 @@ export function TaskInspector({
           </AnimatePresence>
         </div>
       </div>
-    </FloatingPanel>
+    </Shell>
   );
 }
