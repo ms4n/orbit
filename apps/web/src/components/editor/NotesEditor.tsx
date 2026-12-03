@@ -115,10 +115,21 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
     editor.commands.setContent(value, { contentType: "markdown", emitUpdate: false });
   }, [editor, value]);
 
-  // Save anything pending when the panel closes or switches task.
+  // Save anything pending when the panel closes or switches task, or when the
+  // app is put away (home screen, app switcher), where timers stop running.
   useEffect(() => {
-    return () => {
+    const flushPending = () => {
       if (editorRef.current && saveTimer.current) flush(editorRef.current);
+    };
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flushPending();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", flushPending);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", flushPending);
+      flushPending();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

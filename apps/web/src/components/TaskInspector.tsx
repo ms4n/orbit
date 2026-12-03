@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Bell, ChevronRight, ExternalLink, GitBranch, Plus, Trash2, X } from "./ui/Icon";
 import {
@@ -47,6 +47,9 @@ interface TaskInspectorProps {
   onDelete: (id: string) => void;
 }
 
+/** How long after the last keystroke the title saves itself. */
+const TITLE_SAVE_DELAY_MS = 700;
+
 export function TaskInspector({
   variant = "panel",
   task,
@@ -73,13 +76,72 @@ export function TaskInspector({
   const [newSubtask, setNewSubtask] = useState("");
   const [remindInput, setRemindInput] = useState("");
 
+  // ---- Title autosave ------------------------------------------------------
+  // The title saves itself shortly after typing stops, and at once when the
+  // field loses focus, the panel closes, another task opens or the app is put
+  // away, so an edit is never lost for want of pressing Enter. Like the notes,
+  // it is last-write-wins (no version check): saving while typing would
+  // otherwise trip the conflict check against our own previous save.
+  const titleDraft = useRef<{ id: string; title: string; saved: string } | null>(null);
+  const titleTimer = useRef<number | null>(null);
+  const onUpdateRef = useRef(onUpdate);
+  onUpdateRef.current = onUpdate;
+
+  const saveTitle = () => {
+    if (titleTimer.current) {
+      window.clearTimeout(titleTimer.current);
+      titleTimer.current = null;
+    }
+    const d = titleDraft.current;
+    if (!d) return;
+    const trimmed = d.title.trim();
+    if (!trimmed || trimmed === d.saved) return;
+    d.saved = trimmed;
+    onUpdateRef.current(d.id, { title: trimmed });
+  };
+
+  const editTitle = (next: string) => {
+    setTitle(next);
+    if (titleDraft.current) titleDraft.current.title = next;
+    if (titleTimer.current) window.clearTimeout(titleTimer.current);
+    titleTimer.current = window.setTimeout(saveTitle, TITLE_SAVE_DELAY_MS);
+  };
+
   useEffect(() => {
     setDetailsOpen(false);
     if (task) {
       setTitle(task.title);
       setExternalUrl(task.externalUrl ?? "");
+      titleDraft.current = { id: task.id, title: task.title, saved: task.title };
     }
+    // Switching to another task, or closing: save this one's title first.
+    return saveTitle;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task?.id]);
+
+  // A title changed elsewhere (the assistant, another device) shows up here
+  // unless there is an unsaved edit in progress.
+  useEffect(() => {
+    const d = titleDraft.current;
+    if (!task || !d || d.id !== task.id || titleTimer.current || d.title.trim() !== d.saved) return;
+    if (task.title === d.saved) return;
+    d.title = d.saved = task.title;
+    setTitle(task.title);
+  }, [task?.id, task?.title]);
+
+  // Leaving the app (home screen, app switcher, closing the tab) saves too.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") saveTitle();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", saveTitle);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", saveTitle);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (!task) return null;
 
@@ -157,13 +219,8 @@ export function TaskInspector({
         <input
           type="text"
           value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={() => {
-            const trimmed = title.trim();
-            if (trimmed && trimmed !== task.title) {
-              onUpdate(task.id, { title: trimmed, version: task.version });
-            }
-          }}
+          onChange={(e) => editTitle(e.target.value)}
+          onBlur={saveTitle}
           onKeyDown={(e) => {
             if (e.key === "Enter") (e.target as HTMLInputElement).blur();
           }}
