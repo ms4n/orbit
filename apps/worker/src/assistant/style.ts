@@ -5,7 +5,8 @@
 export const WRITING_STYLE = `writing style (applies to every task title, note and reply you write):
 - all lowercase, always, including the first word and names
 - no full stops anywhere, not even at the end of a sentence or line
-- light punctuation: commas, dashes and colons are fine where they help reading
+- light punctuation: commas, plain hyphens and colons are fine where they help reading
+- never use em dashes (—) or en dashes (–): use a comma, a colon or a new line instead
 - separate thoughts with line breaks instead of full stops
 - for lists use "- " hyphen bullets, and indent sub-points with two spaces ("  - ")
 - concise and to the point: the user may ramble, you distil it, but never drop a detail, name, number, date or condition they gave

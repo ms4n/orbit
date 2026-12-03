@@ -54,7 +54,7 @@ export function StatusBanners({
         <div className="surface-z3 rounded-full px-3.5 py-1.5 flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
           <WifiOff className="w-3.5 h-3.5 text-[var(--p2-high)]" strokeWidth={1.5} />
           <span>
-            {isOffline ? "Offline mode — changes queued locally" : "Syncing queued changes..."}
+            {isOffline ? "Offline: changes are queued on this device" : "Syncing queued changes..."}
             {queuedCount > 0 ? ` (${queuedCount})` : ""}
           </span>
         </div>

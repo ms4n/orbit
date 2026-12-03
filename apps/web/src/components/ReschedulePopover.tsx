@@ -39,7 +39,7 @@ export function ReschedulePopover({ open, onClose, onPickDate }: ReschedulePopov
           className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
         >
           <span>{opt.label}</span>
-          <span className="orbit-meta text-[var(--text-tertiary)]">{opt.value ?? "—"}</span>
+          <span className="orbit-meta text-[var(--text-tertiary)]">{opt.value ?? ""}</span>
         </button>
       ))}
       <div className="pt-1.5 border-t border-[var(--border-hairline)]">

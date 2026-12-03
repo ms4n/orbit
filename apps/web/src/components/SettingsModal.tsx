@@ -117,7 +117,7 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
           {createdPlaintext && (
             <div className="rounded-[9px] p-3 bg-[var(--accent-soft)] space-y-1.5 text-[12px]">
               <div className="font-medium text-[var(--accent-primary)]">
-                Copy this Bearer token now — it won&apos;t be shown again:
+                Copy this Bearer token now. It won&apos;t be shown again:
               </div>
               <div className="flex items-center justify-between gap-2 font-mono text-[11.5px] break-all">
                 <span>{createdPlaintext}</span>

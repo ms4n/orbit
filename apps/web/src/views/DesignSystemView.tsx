@@ -104,7 +104,7 @@ export function DesignSystemView() {
           <div>
             <h1 className="orbit-view-title">Orbit Design System</h1>
             <p className="orbit-meta text-[var(--text-secondary)] mt-0.5">
-              Airy, Pre-Liquid Glass macOS — live token &amp; primitive specimen
+              Airy, Pre-Liquid Glass macOS: live token &amp; primitive specimen
             </p>
           </div>
           <ProgressRing completed={3} total={8} />
@@ -116,13 +116,13 @@ export function DesignSystemView() {
         <section className="space-y-3">
           <SectionHeader title="Typography & Optical Hierarchy" />
           <div className="space-y-2.5 px-3">
-            <div className="orbit-view-title">View Title — 26px / 32px SemiBold</div>
-            <div className="orbit-section-header">Section Header — 12px / 16px SemiBold</div>
+            <div className="orbit-view-title">View Title · 26px / 32px SemiBold</div>
+            <div className="orbit-section-header">Section Header · 12px / 16px SemiBold</div>
             <div className="orbit-task-title">
-              Task Title — 14px / 20px Regular-Medium (never wraps past 2 lines in list view)
+              Task Title · 14px / 20px Regular-Medium (never wraps past 2 lines in list view)
             </div>
             <div className="orbit-meta text-[var(--text-secondary)]">
-              Task Metadata — 12px / 16px tabular-nums · 15m · Dec 12 · 2026-12-04
+              Task Metadata · 12px / 16px tabular-nums · 15m · Dec 12 · 2026-12-04
             </div>
             <div className="flex items-center gap-2 pt-1">
               <Kbd>N</Kbd>

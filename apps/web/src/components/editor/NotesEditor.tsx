@@ -60,7 +60,7 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
       TableCell,
       Highlight,
       Image.configure({ inline: false, allowBase64: false }),
-      Placeholder.configure({ placeholder: "Notes, context or links…  Type – for a list, [ ] for a checklist" }),
+      Placeholder.configure({ placeholder: "Notes, context or links…  Type - for a list, [ ] for a checklist" }),
       Markdown,
       TabIndent,
     ],

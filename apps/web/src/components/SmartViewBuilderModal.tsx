@@ -115,7 +115,7 @@ export function SmartViewBuilderModal({
             </div>
             <div className="col-span-4">
               {cond.op === "is_empty" || cond.op === "is_not_empty" ? (
-                <span className="orbit-meta text-[var(--text-tertiary)] px-2">—</span>
+                null
               ) : cond.field === "projectId" ? (
                 <Select
                   value={String(cond.value ?? "")}
