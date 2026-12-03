@@ -20,6 +20,7 @@ import {
   Copy01Icon,
   Delete02Icon,
   Download04Icon,
+  Refresh01Icon,
   DragDropVerticalIcon,
   FilterIcon,
   Flag02Icon,
@@ -114,6 +115,7 @@ export const Clock = makeIcon(Clock01Icon, "Clock");
 export const Columns3 = makeIcon(KanbanIcon, "Columns3");
 export const Copy = makeIcon(Copy01Icon, "Copy");
 export const Download = makeIcon(Download04Icon, "Download");
+export const RefreshCw = makeIcon(Refresh01Icon, "RefreshCw");
 export const ExternalLink = makeIcon(LinkSquare02Icon, "ExternalLink");
 export const Filter = makeIcon(FilterIcon, "Filter");
 export const Flag = makeIcon(Flag02Icon, "Flag");

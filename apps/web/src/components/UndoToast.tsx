@@ -17,7 +17,7 @@ export function UndoToast({
     <div className="fixed bottom-[calc(var(--tabbar-bottom)+72px)] md:bottom-5 max-md:inset-x-0 max-md:px-3.5 max-md:flex max-md:justify-center md:right-5 z-40 pointer-events-none">
       <div className="pointer-events-auto surface-z3 animate-spotlight-in rounded-[10px] max-md:rounded-full max-md:min-w-0 max-md:max-w-full px-3.5 py-2 flex items-center gap-3 text-[13px]">
         <span className="min-w-0 text-[var(--text-primary)] max-w-[240px] truncate">{action.label}</span>
-        <Button size="sm" variant="subtle" onClick={onUndo}>
+        <Button size="sm" variant="subtle" data-haptic onClick={onUndo}>
           <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
           Undo
           {/* Wrapped: .kbd-cap sets its own display, which beats max-md:hidden. */}

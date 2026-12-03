@@ -48,6 +48,7 @@ export function AccountMenuButton({ onOpenMenu }: { onOpenMenu?: () => void }) {
     <>
       <Button
         ref={ref}
+        data-haptic
         variant="ghost"
         size="touch"
         onClick={onTap}

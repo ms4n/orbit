@@ -4,11 +4,16 @@ import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig({
+  define: {
+    __ORBIT_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+  },
   plugins: [
     react(),
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
+      // Registered by src/lib/appUpdate.ts, which also checks for updates on resume.
+      injectRegister: false,
       workbox: {
         // Server routes must reach the worker: the offline fallback would
         // answer them with the app shell (sign-in would just reload the page).

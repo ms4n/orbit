@@ -172,6 +172,7 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
           <motion.button
             key={tab.key}
             type="button"
+            data-haptic
             aria-current={active ? "page" : undefined}
             onClick={() => {
               if (!sliding && !active) {

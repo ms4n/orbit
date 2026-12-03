@@ -759,6 +759,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
                   : "Hold to talk to Orbit. Double-tap for hands-free, tap to type"
               }
               title="Hold to talk · double-tap hands-free · tap to type (V)"
+              data-haptic
               onPointerDown={onPointerDown}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerCancel}

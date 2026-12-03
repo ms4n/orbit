@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useAccounts } from "../hooks/useAccounts";
 import { Popover, PopoverContent, PopoverTrigger, cn } from "./ui";
-import { Check, HelpCircle, LogOut, Settings, UserPlus } from "./ui/Icon";
+import { Check, HelpCircle, LogOut, RefreshCw, Settings, UserPlus } from "./ui/Icon";
+import { updateStatusText, useAppUpdate } from "../lib/appUpdate";
 
 export interface ProfileUser {
   email: string;
@@ -69,6 +70,7 @@ export function ProfileMenu({
 }) {
   const [open, setOpen] = useState(false);
   const { accounts, switchTo, switchNext, addAccount, signOut, signOutAll } = useAccounts();
+  const update = useAppUpdate();
   const list = accounts.length > 0 ? accounts : [user];
   const multiple = list.length > 1;
   const pick = (fn: () => void) => () => {
@@ -134,6 +136,15 @@ export function ProfileMenu({
         </button>
         <button type="button" className={ITEM} onClick={pick(onOpenHelp)}>
           <HelpCircle className="w-3.5 h-3.5 text-[var(--text-tertiary)]" strokeWidth={1.6} /> Keyboard shortcuts
+        </button>
+        {/* Stays open, so the result shows in the row. */}
+        <button type="button" className={ITEM} onClick={() => void update.check()}>
+          <RefreshCw
+            className={cn("w-3.5 h-3.5 text-[var(--text-tertiary)]", (update.status === "checking" || update.status === "updating") && "animate-spin")}
+            strokeWidth={1.6}
+          />
+          <span className="flex-1 text-left">Check for updates</span>
+          <span className="text-[11px] text-[var(--text-tertiary)]">{updateStatusText(update.status)}</span>
         </button>
         <div className="my-1 mx-1 h-px bg-[var(--border-hairline)]" />
         <button type="button" className={cn(ITEM, "text-[var(--p1-urgent)]")} onClick={pick(() => void signOut())}>

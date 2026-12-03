@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Settings,
+  RefreshCw,
   Sun,
   SunMedium,
   Trash2,
@@ -24,6 +25,7 @@ import type { Project, SavedView } from "@orbit/shared";
 import type { ThemePreference } from "../hooks/useTheme";
 import type { ActiveRoute } from "./Sidebar";
 import { Button, ProjectDot, cn } from "./ui";
+import { updateStatusText, useAppUpdate } from "../lib/appUpdate";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
 import { PANEL_FADE, SHEET_SPRING } from "../lib/motion";
 import { Avatar, type ProfileUser } from "./ProfileMenu";
@@ -97,6 +99,7 @@ export function MobileDrawer({
   }, [open, onClose]);
 
   const { accounts, switchTo, addAccount, signOutAll } = useAccounts();
+  const update = useAppUpdate();
   const accountList = accounts.length > 0 ? accounts : user ? [user] : [];
 
   const go = (next: ActiveRoute) => {
@@ -161,6 +164,7 @@ export function MobileDrawer({
             <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3 space-y-4">
               <button
                 type="button"
+                data-haptic
                 onClick={leaveTo(onOpenSearch)}
                 className="w-full h-10 flex items-center gap-2.5 px-3 rounded-[11px] bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[15px] text-[var(--text-tertiary)] cursor-pointer"
               >
@@ -236,6 +240,7 @@ export function MobileDrawer({
                         key={a.email}
                         type="button"
                         aria-current={active ? "true" : undefined}
+                        data-haptic
                         onClick={() => {
                           if (active) return;
                           onClose();
@@ -286,6 +291,18 @@ export function MobileDrawer({
               />
               <DrawerRow
                 quiet
+                onClick={() => void update.check()}
+                icon={
+                  <RefreshCw
+                    className={cn("w-[18px] h-[18px]", (update.status === "checking" || update.status === "updating") && "animate-spin")}
+                    strokeWidth={1.6}
+                  />
+                }
+                label="Check for updates"
+                trailing={updateStatusText(update.status)}
+              />
+              <DrawerRow
+                quiet
                 onClick={leaveTo(onLogout)}
                 icon={<LogOut className="w-[18px] h-[18px]" strokeWidth={1.6} />}
                 label={accountList.length > 1 && user ? `Sign out of ${user.name ?? user.email.split("@")[0]}` : "Sign out"}
@@ -327,6 +344,7 @@ function DrawerRow({
   return (
     <button
       type="button"
+      data-haptic
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       style={{ backgroundColor: active ? "var(--bg-active)" : undefined }}

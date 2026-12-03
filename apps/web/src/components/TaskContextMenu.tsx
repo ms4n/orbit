@@ -69,11 +69,11 @@ export function TaskContextMenu({
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content className={CONTENT} collisionPadding={8}>
-          <Menu.Item className={ITEM} onSelect={() => onOpen(task.id)}>
+          <Menu.Item data-haptic className={ITEM} onSelect={() => onOpen(task.id)}>
             <span className="w-3.5 shrink-0" />
             Open
           </Menu.Item>
-          <Menu.Item className={ITEM} onSelect={() => onComplete(task.id)}>
+          <Menu.Item data-haptic className={ITEM} onSelect={() => onComplete(task.id)}>
             <Check className={ICON} strokeWidth={1.75} />
             Complete
           </Menu.Item>
@@ -81,14 +81,14 @@ export function TaskContextMenu({
           <Menu.Separator className={SEPARATOR} />
 
           {schedule.map(({ label, date, icon: Icon }) => (
-            <Menu.Item key={label} className={ITEM} onSelect={() => update({ scheduledDate: date })}>
+            <Menu.Item key={label} data-haptic className={ITEM} onSelect={() => update({ scheduledDate: date })}>
               <Icon className={ICON} strokeWidth={1.75} />
               <span className="flex-1">{label}</span>
               {task.scheduledDate === date && <Check className={ICON} strokeWidth={2} />}
             </Menu.Item>
           ))}
           {task.scheduledDate && (
-            <Menu.Item className={ITEM} onSelect={() => update({ scheduledDate: null })}>
+            <Menu.Item data-haptic className={ITEM} onSelect={() => update({ scheduledDate: null })}>
               <span className="w-3.5 shrink-0" />
               Remove date
             </Menu.Item>
@@ -97,7 +97,7 @@ export function TaskContextMenu({
           <Menu.Separator className={SEPARATOR} />
 
           <Menu.Sub>
-            <Menu.SubTrigger className={SUB_TRIGGER}>
+            <Menu.SubTrigger data-haptic className={SUB_TRIGGER}>
               <Flag className={SUB_ICON} strokeWidth={1.75} />
               <span className="flex-1">Priority</span>
               <ChevronRight className={SUB_ICON} strokeWidth={1.75} />
@@ -105,7 +105,7 @@ export function TaskContextMenu({
             <Menu.Portal>
               <Menu.SubContent className={cn(CONTENT, "min-w-[160px]")} sideOffset={4} alignOffset={-4}>
                 {PRIORITIES.map((p) => (
-                  <Menu.Item key={p.value} className={ITEM} onSelect={() => update({ priority: p.value })}>
+                  <Menu.Item key={p.value} data-haptic className={ITEM} onSelect={() => update({ priority: p.value })}>
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
                     <span className="flex-1">
                       P{p.value} · {p.label}
@@ -118,7 +118,7 @@ export function TaskContextMenu({
           </Menu.Sub>
 
           <Menu.Sub>
-            <Menu.SubTrigger className={SUB_TRIGGER}>
+            <Menu.SubTrigger data-haptic className={SUB_TRIGGER}>
               <Folder className={SUB_ICON} strokeWidth={1.75} />
               <span className="flex-1">Move to</span>
               <ChevronRight className={SUB_ICON} strokeWidth={1.75} />
@@ -130,7 +130,7 @@ export function TaskContextMenu({
                 alignOffset={-4}
               >
                 <Menu.Item
-                  className={ITEM}
+                  data-haptic className={ITEM}
                   onSelect={() => task.projectId && update({ projectId: null, sectionId: null })}
                 >
                   <Inbox className={ICON} strokeWidth={1.75} />
@@ -141,7 +141,7 @@ export function TaskContextMenu({
                 {projects.map((p) => (
                   <Menu.Item
                     key={p.id}
-                    className={ITEM}
+                    data-haptic className={ITEM}
                     onSelect={() => p.id !== task.projectId && update({ projectId: p.id, sectionId: null })}
                   >
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(p.color) }} />

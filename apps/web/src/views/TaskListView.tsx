@@ -402,6 +402,7 @@ export function TaskListView({
                   <button
                     key={mode}
                     type="button"
+                    data-haptic
                     title={label}
                     onClick={() => {
                       if (!on) haptic("light");
@@ -430,6 +431,7 @@ export function TaskListView({
             {/* Phones have no N key: quick capture lives here, by the title. */}
             <motion.button
               type="button"
+              data-haptic
               onClick={onQuickCapture}
               aria-label="Quick capture"
               whileTap={{ scale: 0.9 }}
