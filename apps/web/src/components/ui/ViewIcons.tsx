@@ -2,8 +2,8 @@ import type { SVGProps } from "react";
 
 /**
  * Orbit's own view-mode glyphs, drawn on one 24px grid so they read as a set:
- * the same 3.5px margins, 3px corner radius, round caps and stroke weight.
- * Active glyphs fill their shapes softly instead of getting heavier strokes.
+ * the same box, 4px corner radius, round caps and stroke weight.
+ * Outline only; the active one is marked by its pill, not by a fill.
  */
 type GlyphProps = Omit<SVGProps<SVGSVGElement>, "children"> & { active?: boolean };
 
@@ -26,53 +26,52 @@ function Glyph({ active, strokeWidth = 1.6, children, ...rest }: GlyphProps & { 
   );
 }
 
-const SOFT_FILL = { fill: "currentColor", fillOpacity: 0.14 } as const;
+/**
+ * Every glyph fills the same 18 x 16 box (x 3-21, y 4-20) so they sit as
+ * equals side by side. Outline only, like the rest of the app: dots are
+ * zero-length strokes with round caps.
+ */
+const FRAME = { x: 3, y: 4, width: 18, height: 16, rx: 4 } as const;
+const DOT = 2.4;
 
-/** Rows: a round bullet and a line, three times. */
+/** Rows: a dot and a line, three times, spanning the full box. */
 export function ListGlyph({ active, ...props }: GlyphProps) {
   return (
     <Glyph active={active} {...props}>
-      {[6.5, 12, 17.5].map((y) => (
+      {[5, 12, 19].map((y) => (
         <g key={y}>
-          <circle cx="5" cy={y} r="1.5" fill="currentColor" stroke="none" />
-          <path d={`M9.5 ${y}H20`} />
+          <path d={`M4.2 ${y}h.01`} strokeWidth={DOT} />
+          <path d={`M8.5 ${y}H20.2`} />
         </g>
       ))}
     </Glyph>
   );
 }
 
-/** The frame the board and calendar share, so the two read as siblings. */
-const FRAME = { x: 3, y: 4, width: 18, height: 16, rx: 4 } as const;
-
-/** Board: the shared frame split into three columns, a card at the head of each. */
+/** Board: the frame split into three columns. */
 export function BoardGlyph({ active, ...props }: GlyphProps) {
   return (
     <Glyph active={active} {...props}>
-      <rect {...FRAME} {...(active ? SOFT_FILL : {})} />
+      <rect {...FRAME} />
       <path d="M9 4V20M15 4V20" />
-      {[6, 12, 18].map((cx) => (
-        <rect key={cx} x={cx - 1.4} y="7" width="2.8" height="2.8" rx="0.9" fill="currentColor" stroke="none" />
-      ))}
     </Glyph>
   );
 }
 
-/** Calendar: a solid header band over a grid of days. */
+/** Calendar: the same frame with a header rule and a few days. */
 export function CalendarGlyph({ active, ...props }: GlyphProps) {
   return (
     <Glyph active={active} {...props}>
-      <rect {...FRAME} {...(active ? SOFT_FILL : {})} />
-      <path d="M3 9.5V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v1.5Z" fill="currentColor" />
-      <path d="M7 4V2.75M17 4V2.75" />
+      <rect {...FRAME} />
+      <path d="M3 9H21" />
       {[
         [7.5, 13],
         [12, 13],
         [16.5, 13],
         [7.5, 16.5],
         [12, 16.5],
-      ].map(([cx, cy]) => (
-        <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="1.2" fill="currentColor" stroke="none" />
+      ].map(([x, y]) => (
+        <path key={`${x}-${y}`} d={`M${x} ${y}h.01`} strokeWidth={DOT} />
       ))}
     </Glyph>
   );
