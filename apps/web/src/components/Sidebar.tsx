@@ -37,6 +37,10 @@ export type ActiveRoute =
   | { kind: "saved-view"; viewId: string }
   | { kind: "design-system" };
 
+/** Outlined secondary button, as on the "+ N" quick-capture button. */
+export const OUTLINED_BUTTON =
+  "h-7 pl-1.5 pr-2 inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-[0_1px_1px_rgba(0,0,0,0.04)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors duration-150 cursor-pointer";
+
 interface SidebarProps {
   route: ActiveRoute;
   projects: Project[];
@@ -119,7 +123,7 @@ export function Sidebar({
               title="Quick Capture (N)"
               aria-label="Quick Capture"
               aria-keyshortcuts="N"
-              className="h-7 pl-1.5 pr-2 inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-[0_1px_1px_rgba(0,0,0,0.04)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors duration-150 cursor-pointer"
+              className={OUTLINED_BUTTON}
             >
               <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span className="text-[11px] font-medium leading-none text-[var(--text-tertiary)]">N</span>

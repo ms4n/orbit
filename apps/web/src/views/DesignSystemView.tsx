@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { motion, type Transition } from "motion/react";
+import type { Label, Project } from "@orbit/shared";
 import {
   Badge,
   Button,
   Checkbox,
+  cn,
   FieldLabel,
   Input,
   Kbd,
@@ -15,6 +18,15 @@ import {
   TaskSheet,
   Textarea,
 } from "../components/ui";
+import { Calendar, Check, ChevronRight, Clock, Flag, Inbox, Plus, SunMedium, Trash2 } from "../components/ui/Icon";
+import { LabelChips } from "../components/LabelChips";
+import { ProjectPicker } from "../components/ProjectPicker";
+import { Avatar, ProfileMenu, type ProfileUser } from "../components/ProfileMenu";
+import { OUTLINED_BUTTON } from "../components/Sidebar";
+import * as menu from "../components/TaskContextMenu";
+import { OrbitOrb, type OrbPhase } from "../features/assistant/OrbitOrb";
+import { paletteVar, type PaletteKey } from "../lib/colors";
+import { INDICATOR_SPRING, PANEL_SPRING, PANEL_TRANSITION, SHEET_SPRING } from "../lib/motion";
 
 const SWATCHES = [
   { name: "Canvas (Z0)", token: "--bg-canvas" },
@@ -28,8 +40,62 @@ const SWATCHES = [
   { name: "Success", token: "--status-success" },
 ];
 
+const STAMP = "2026-12-04T00:00:00.000Z";
+const LABELS: Label[] = [
+  { id: "l1", name: "ops", color: "#007AFF", createdAt: STAMP },
+  { id: "l2", name: "hiring", color: "#AF52DE", createdAt: STAMP },
+  { id: "l3", name: "budget", color: "#FF9500", createdAt: STAMP },
+];
+const PROJECTS: Project[] = [
+  { id: "p1", name: "Engineering", color: "#34C759", icon: null, sortOrder: "a", archivedAt: null, createdAt: STAMP, updatedAt: STAMP },
+  { id: "p2", name: "Leadership", color: "#FF2D55", icon: null, sortOrder: "b", archivedAt: null, createdAt: STAMP, updatedAt: STAMP },
+];
+const USER: ProfileUser = { email: "ada@orbit.dev", name: "Ada Lovelace" };
+const noop = () => {};
+
+const TABS: { label: string; icon: typeof Inbox; tint: PaletteKey }[] = [
+  { label: "Inbox", icon: Inbox, tint: "blue" },
+  { label: "Today", icon: SunMedium, tint: "orange" },
+  { label: "Upcoming", icon: Calendar, tint: "red" },
+  { label: "Waiting", icon: Clock, tint: "purple" },
+];
+
+const ORB_PHASES: OrbPhase[] = ["idle", "listening", "thinking"];
+
+const SPRINGS: { name: string; transition: Transition; use: string }[] = [
+  { name: "PANEL_SPRING", transition: PANEL_SPRING, use: "Desktop panels, inspector, popovers. Snappy, no overshoot (~250ms)." },
+  { name: "PANEL_TRANSITION", transition: PANEL_TRANSITION, use: "PANEL_SPRING plus a 160ms fade (PANEL_FADE) for panels that also fade." },
+  { name: "SHEET_SPRING", transition: SHEET_SPRING, use: "Phone sheets and drawers. Softer, no bounce (~300ms)." },
+  { name: "INDICATOR_SPRING", transition: INDICATOR_SPRING, use: "Small indicators: the active tab pill, press feedback." },
+];
+
+/** The one-line rule under each pattern. */
+function Rule({ children }: { children: ReactNode }) {
+  return <p className="orbit-meta text-[var(--text-secondary)] px-3">{children}</p>;
+}
+
+function SpringDemo({ name, transition, use }: (typeof SPRINGS)[number]) {
+  const [on, setOn] = useState(false);
+  return (
+    <div className="flex items-center gap-3">
+      <button type="button" className={cn(OUTLINED_BUTTON, "w-[136px] justify-center")} onClick={() => setOn((v) => !v)}>
+        <span className="text-[11px] font-mono">{name}</span>
+      </button>
+      <div className="relative flex-1 h-6 rounded-full bg-[var(--bg-hover)]">
+        <motion.span
+          className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[var(--focus-ring)]"
+          animate={{ x: on ? 120 : 0 }}
+          transition={transition}
+        />
+      </div>
+      <span className="w-[260px] shrink-0 orbit-meta text-[var(--text-tertiary)]">{use}</span>
+    </div>
+  );
+}
+
 export function DesignSystemView() {
   const [checks, setChecks] = useState<Record<number, boolean>>({ 1: false, 2: false, 3: true, 4: false });
+  const [tab, setTab] = useState(1);
 
   return (
     <TaskSheet>
@@ -115,10 +181,18 @@ export function DesignSystemView() {
             <Button variant="subtle" size="md">Subtle Action</Button>
             <Button variant="ghost" size="md">Ghost Action</Button>
             <Button variant="danger" size="md">Delete</Button>
+            <button type="button" className={OUTLINED_BUTTON} aria-label="Quick Capture">
+              <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span className="text-[11px] font-medium leading-none text-[var(--text-tertiary)]">N</span>
+            </button>
           </div>
+          <Rule>
+            Secondary actions use the outlined button (OUTLINED_BUTTON from Sidebar.tsx): hairline border, surface
+            fill, border strengthens on hover. Keyboard focus is outline var(--focus-ring).
+          </Rule>
           <div className="flex flex-wrap items-center gap-2 px-3 pt-1">
             <Badge tone="neutral">Neutral</Badge>
-            <Badge tone="accent">#ops</Badge>
+            <Badge tone="accent">Accent</Badge>
             <Badge tone="waiting">Waiting</Badge>
             <Badge tone="urgent" pill={false}>Due Tomorrow</Badge>
             <Badge tone="high">P2 High</Badge>
@@ -149,6 +223,202 @@ export function DesignSystemView() {
               </FieldLabel>
             </div>
           </div>
+          <Rule>
+            Select draws its own chevron (tokens.css base layer) and needs pr-7 so text never runs under it; the
+            Select primitive already sets it.
+          </Rule>
+        </section>
+
+        {/* Focus Ring */}
+        <section className="space-y-3">
+          <SectionHeader title="Focus Ring" />
+          <div className="flex flex-wrap items-center gap-2.5 px-3">
+            {(["--focus-ring", "--focus-ring-soft"] as const).map((token) => (
+              <span key={token} className="inline-flex items-center gap-1.5 orbit-meta text-[var(--text-secondary)]">
+                <span
+                  className="w-4 h-4 rounded-[4px] border border-[var(--border-hairline)]"
+                  style={{ backgroundColor: `var(${token})` }}
+                />
+                <span className="font-mono">{token}</span>
+              </span>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3 px-3">
+            <div className="w-[200px]">
+              <Input placeholder="Tab here: one inset ring" />
+            </div>
+            <Button variant="subtle">Outline ring</Button>
+            <Checkbox priority={3} checked={false} onCheckedChange={noop} aria-label="Focus ring example" />
+          </div>
+          <Rule>
+            macOS blue only: inputs get a single inset ring (CONTROL_BASE in Input.tsx), buttons and checkboxes get
+            outline var(--focus-ring). Never black rings, never double rings. Tab through the row above.
+          </Rule>
+        </section>
+
+        {/* Pills */}
+        <section className="space-y-3">
+          <SectionHeader title="Pills: Labels & Project" />
+          <div className="flex flex-wrap items-center gap-4 px-3">
+            <LabelChips
+              labels={LABELS.slice(0, 2)}
+              allLabels={LABELS}
+              onChange={noop}
+              onCreateLabel={(name) => Promise.resolve({ id: name, name, color: "#5E6676", createdAt: STAMP })}
+            />
+            <LabelChips labels={[]} allLabels={LABELS} onChange={noop} onCreateLabel={() => Promise.resolve(LABELS[0]!)} />
+            <ProjectPicker projectId="p1" projects={PROJECTS} onChange={noop} />
+          </div>
+          <Rule>
+            Labels are tinted 24px chips with a × and a dashed &ldquo;+ Label&rdquo; chip last; the project is an
+            outlined 24px pill that opens a popover listbox.
+          </Rule>
+        </section>
+
+        {/* Menus */}
+        <section className="space-y-3">
+          <SectionHeader title="Menus" />
+          {/* Static copy of TaskContextMenu built from its own classes; data attributes fake the live states. */}
+          <div className="flex items-start gap-1 px-3">
+            <div className={menu.CONTENT} role="presentation">
+              <div className={menu.ITEM}>
+                <Check className={menu.ICON} strokeWidth={1.75} />
+                <span className="flex-1">Complete</span>
+              </div>
+              <div className={menu.ITEM} data-highlighted="">
+                <SunMedium className={menu.ICON} strokeWidth={1.75} />
+                <span className="flex-1">Today</span>
+              </div>
+              <div className={menu.SEPARATOR} />
+              <div className={menu.SUB_TRIGGER} data-state="open">
+                <Flag className={menu.SUB_ICON} strokeWidth={1.75} />
+                <span className="flex-1">Priority</span>
+                <ChevronRight className={menu.SUB_ICON} strokeWidth={1.75} />
+              </div>
+              <div className={menu.SEPARATOR} />
+              <div className={menu.DANGER_ITEM}>
+                <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                <span className="flex-1">Delete</span>
+              </div>
+            </div>
+            <div className={`${menu.CONTENT} min-w-[160px] mt-[64px]`} role="presentation">
+              {[
+                { label: "Urgent", color: "var(--p1-urgent)" },
+                { label: "High", color: "var(--p2-high)" },
+              ].map((p) => (
+                <div key={p.label} className={menu.ITEM}>
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                  <span className="flex-1">{p.label}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <Rule>
+            Highlighted rows and an open submenu&rsquo;s parent are focus-ring blue with white text; destructive rows
+            are red. Right-click a task row to see the real one.
+          </Rule>
+        </section>
+
+        {/* Account */}
+        <section className="space-y-3">
+          <SectionHeader title="Account" />
+          <div className="flex flex-wrap items-center gap-4 px-3">
+            <Avatar user={USER} size={24} />
+            <Avatar user={USER} size={32} />
+            <Avatar user={{ email: "orbit@orbit.dev" }} size={40} />
+            <div className="w-[240px] flex">
+              <ProfileMenu user={USER} onOpenSettings={noop} onOpenHelp={noop} onLogout={noop} />
+            </div>
+          </div>
+          <Rule>
+            Avatar shows the Google photo, else initials on the green gradient; ProfileMenu is the sidebar foot row.
+          </Rule>
+        </section>
+
+        {/* Mobile */}
+        <section className="space-y-3">
+          <SectionHeader title="Mobile Tab Bar" />
+          {/* Static copy: MobileNav itself is position:fixed and md:hidden. */}
+          <div className="flex items-center gap-3 px-3 py-4 rounded-[12px] bg-[var(--bg-hover)] mx-3">
+            <nav aria-label="Tab bar example" className="mobile-tabbar flex-1 max-w-[340px] h-[60px] p-[5px] rounded-full flex">
+              {TABS.map((t, i) => {
+                const Icon = t.icon;
+                const shown = tab === i;
+                return (
+                  <button
+                    key={t.label}
+                    type="button"
+                    onClick={() => setTab(i)}
+                    className="relative flex-1 min-w-0 h-full rounded-full flex flex-col items-center justify-center gap-[3px] cursor-pointer"
+                  >
+                    {shown && (
+                      <motion.span
+                        layoutId="ds-tab-active"
+                        className="mobile-tabbar-active absolute inset-0 rounded-full"
+                        transition={INDICATOR_SPRING}
+                      />
+                    )}
+                    <Icon
+                      className="relative w-5 h-5"
+                      strokeWidth={shown ? 1.9 : 1.6}
+                      style={{ color: shown ? paletteVar(t.tint) : "var(--text-secondary)" }}
+                    />
+                    <span
+                      className="relative text-[10px] leading-[12px] font-medium"
+                      style={{ color: shown ? "var(--text-primary)" : "var(--text-secondary)" }}
+                    >
+                      {t.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+            <span className="w-[60px] h-[60px] shrink-0">
+              <OrbitOrb phase="idle" />
+            </span>
+          </div>
+          <Rule>
+            Phones get a floating blurred pill (.mobile-tabbar) with a raised active pill (.mobile-tabbar-active) on
+            INDICATOR_SPRING; press anywhere and slide to switch tabs. The voice orb sits to its right.
+          </Rule>
+        </section>
+
+        {/* Voice */}
+        <section className="space-y-3">
+          <SectionHeader title="Voice" />
+          <div className="flex flex-wrap items-end gap-6 px-3">
+            {ORB_PHASES.map((phase) => (
+              <div key={phase} className="flex flex-col items-center gap-1.5">
+                <span className="w-14 h-14">
+                  <OrbitOrb phase={phase} />
+                </span>
+                <span className="orbit-meta text-[var(--text-secondary)]">{phase}</span>
+              </div>
+            ))}
+            {/* Miniature of .voice-frame: the real one is a fixed full-screen overlay. */}
+            <div
+              className="w-[96px] h-[150px] rounded-[22px] p-[8px] bg-[#97cd45]"
+              aria-label="Voice frame example"
+              role="img"
+            >
+              <div className="w-full h-full rounded-[14px] bg-[var(--bg-canvas)] shadow-[inset_0_0_28px_2px_rgba(151,205,69,0.55)]" />
+            </div>
+          </div>
+          <Rule>
+            Hold to talk, double tap for hands-free. While listening or thinking the screen gets the green #97cd45
+            frame; the orb rests when idle, tumbles while listening and spins fast while thinking.
+          </Rule>
+        </section>
+
+        {/* Motion */}
+        <section className="space-y-3">
+          <SectionHeader title="Motion (lib/motion.ts)" />
+          <div className="space-y-2 px-3">
+            {SPRINGS.map((spring) => (
+              <SpringDemo key={spring.name} {...spring} />
+            ))}
+          </div>
+          <Rule>Use these shared transitions; don&rsquo;t hand-tune new springs. Click one to play it.</Rule>
         </section>
 
         {/* Elevation Layers */}
@@ -161,7 +431,7 @@ export function DesignSystemView() {
             </div>
             <div className="surface-z3 p-4 rounded-[12px]">
               <div className="orbit-nav-item">Z3 Frosted Panel</div>
-              <p className="orbit-meta text-[var(--text-tertiary)] mt-1">Details panel &amp; popovers</p>
+              <p className="orbit-meta text-[var(--text-tertiary)] mt-1">Details panel, popovers &amp; menus</p>
             </div>
             <div className="surface-z4 p-4">
               <div className="orbit-nav-item">Z4 Spotlight</div>

@@ -23,15 +23,18 @@ const PRIORITIES: { value: TaskPriority; label: string; color: string }[] = [
   { value: 4, label: "Low", color: "var(--text-tertiary)" },
 ];
 
-const CONTENT =
+/** Menu classes are exported so the Design System page can show the same surface. */
+export const CONTENT =
   "surface-z3 animate-spotlight-in z-50 min-w-[200px] rounded-[10px] p-1 text-[13px] text-[var(--text-primary)] focus:outline-none";
-const ITEM =
+export const ITEM =
   "relative flex items-center gap-2 h-7 pl-2 pr-2 rounded-[6px] select-none cursor-default outline-none data-[highlighted]:bg-[var(--focus-ring)] data-[highlighted]:text-white data-[disabled]:opacity-40";
-const ICON = "w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)] [[data-highlighted]_&]:text-white";
+export const ICON = "w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)] [[data-highlighted]_&]:text-white";
 /** A submenu's parent stays blue while its submenu is open, as on macOS. */
-const SUB_TRIGGER = `${ITEM} group/sub data-[state=open]:bg-[var(--focus-ring)] data-[state=open]:text-white`;
-const SUB_ICON = `${ICON} group-data-[state=open]/sub:text-white`;
-const SEPARATOR = "my-1 mx-2 h-px bg-[var(--border-hairline)]";
+export const SUB_TRIGGER = `${ITEM} group/sub data-[state=open]:bg-[var(--focus-ring)] data-[state=open]:text-white`;
+export const SUB_ICON = `${ICON} group-data-[state=open]/sub:text-white`;
+export const SEPARATOR = "my-1 mx-2 h-px bg-[var(--border-hairline)]";
+/** Destructive rows are red, and turn solid red when highlighted. */
+export const DANGER_ITEM = cn(ITEM, "text-[var(--p1-urgent)] data-[highlighted]:bg-[var(--p1-urgent)]");
 
 /**
  * Right-click (or Ctrl-click) menu for a task row, like a Finder context menu:
@@ -150,7 +153,7 @@ export function TaskContextMenu({
           <Menu.Separator className={SEPARATOR} />
 
           <Menu.Item
-            className={cn(ITEM, "text-[var(--p1-urgent)] data-[highlighted]:bg-[var(--p1-urgent)]")}
+            className={DANGER_ITEM}
             onSelect={() => onDelete(task.id)}
           >
             <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
