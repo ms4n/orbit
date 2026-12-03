@@ -1,0 +1,219 @@
+import { createTaskSchema, updateTaskSchema, type Project, type Task } from "@orbit/shared";
+import { ProjectService } from "../services/project-service";
+import { HttpError, TaskService } from "../services/task-service";
+import type { AssistantAction, ToolExecutor, ToolResult, ToolSpec } from "./types";
+
+const DATE = { type: ["string", "null"], description: "YYYY-MM-DD, or null to clear" };
+const PRIORITY = { type: "integer", enum: [1, 2, 3, 4], description: "1 urgent, 2 high, 3 normal (default), 4 low" };
+
+export const ASSISTANT_TOOLS: ToolSpec[] = [
+  {
+    name: "create_task",
+    description:
+      "Create a task. Use for anything the user wants to remember or do: a todo, note, reminder or follow-up.",
+    parameters: {
+      type: "object",
+      required: ["title"],
+      additionalProperties: false,
+      properties: {
+        title: { type: "string", description: "Short title in the house style" },
+        notes: { type: "string", description: "Extra detail in the house style, using bullets when there are several points" },
+        scheduledDate: { ...DATE, description: "Day the user plans to do it (YYYY-MM-DD)" },
+        deadline: { ...DATE, description: "Hard due date, only if the user says due / deadline / by (YYYY-MM-DD)" },
+        priority: PRIORITY,
+        status: { type: "string", enum: ["open", "waiting"], description: "waiting = blocked on someone else" },
+        projectName: { type: "string", description: "Existing project name, if the user names one" },
+        estimatedMinutes: { type: "integer", minimum: 1, maximum: 1440 },
+        labels: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+  {
+    name: "update_task",
+    description: "Change an existing task. Only send the fields that change.",
+    parameters: {
+      type: "object",
+      required: ["taskId"],
+      additionalProperties: false,
+      properties: {
+        taskId: { type: "string" },
+        title: { type: "string" },
+        notes: { type: ["string", "null"] },
+        scheduledDate: DATE,
+        deadline: DATE,
+        priority: PRIORITY,
+        status: { type: "string", enum: ["open", "waiting"] },
+        projectName: { type: ["string", "null"], description: "Move to this project, or null for Inbox" },
+      },
+    },
+  },
+  {
+    name: "complete_task",
+    description: "Mark a task done.",
+    parameters: {
+      type: "object",
+      required: ["taskId"],
+      additionalProperties: false,
+      properties: { taskId: { type: "string" } },
+    },
+  },
+  {
+    name: "delete_task",
+    description: "Move a task to Trash. Only when the user clearly asks to delete or remove it.",
+    parameters: {
+      type: "object",
+      required: ["taskId"],
+      additionalProperties: false,
+      properties: { taskId: { type: "string" } },
+    },
+  },
+  {
+    name: "search_tasks",
+    description: "Find tasks (including completed ones) by words in the title or notes, when the task isn't in the open-task list.",
+    parameters: {
+      type: "object",
+      required: ["query"],
+      additionalProperties: false,
+      properties: { query: { type: "string" } },
+    },
+  },
+  {
+    name: "list_tasks",
+    description: "List tasks in a view, to answer questions like \"what's on today\".",
+    parameters: {
+      type: "object",
+      required: ["view"],
+      additionalProperties: false,
+      properties: { view: { type: "string", enum: ["today", "upcoming", "inbox", "waiting", "completed"] } },
+    },
+  },
+  {
+    name: "create_project",
+    description: "Create a project, only when the user explicitly asks for a new project.",
+    parameters: {
+      type: "object",
+      required: ["name"],
+      additionalProperties: false,
+      properties: { name: { type: "string" } },
+    },
+  },
+];
+
+/** Compact task shape sent to the model: enough to act on, cheap on tokens. */
+export function compactTask(t: Task) {
+  return {
+    id: t.id,
+    title: t.title,
+    status: t.status,
+    scheduledDate: t.scheduledDate,
+    deadline: t.deadline,
+    priority: t.priority,
+  };
+}
+
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
+/**
+ * Builds the executor the model's tool calls run through. Every change goes
+ * through the same services as the UI and MCP, logged with source "assistant".
+ */
+export function createToolExecutor(db: D1Database, projects: Project[], today: string) {
+  const taskSvc = new TaskService(db);
+  const projSvc = new ProjectService(db);
+  const actions: AssistantAction[] = [];
+
+  const projectIdFor = (name: unknown): string | null | undefined => {
+    if (name === null) return null;
+    const n = str(name)?.toLowerCase();
+    if (!n) return undefined;
+    const match =
+      projects.find((p) => p.name.toLowerCase() === n) ??
+      projects.find((p) => p.name.toLowerCase().includes(n) || n.includes(p.name.toLowerCase()));
+    if (!match) throw new HttpError(400, `No project named "${String(name)}". Leave projectName out, or ask the user.`);
+    return match.id;
+  };
+
+  const fail = (message: string): ToolResult => ({ ok: false, output: { error: message } });
+
+  const execute: ToolExecutor = async ({ name, args }) => {
+    try {
+      switch (name) {
+        case "create_task": {
+          const parsed = createTaskSchema.safeParse({
+            title: str(args.title),
+            description: str(args.notes) ?? null,
+            scheduledDate: args.scheduledDate ?? null,
+            deadline: args.deadline ?? null,
+            priority: args.priority ?? 3,
+            status: args.status ?? "open",
+            projectId: projectIdFor(args.projectName) ?? null,
+            estimatedMinutes: args.estimatedMinutes ?? null,
+            labelNames: Array.isArray(args.labels) ? args.labels.map(String) : undefined,
+          });
+          if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+          const task = await taskSvc.createTask(parsed.data, "assistant");
+          actions.push({ type: "created", taskId: task.id, title: task.title, scheduledDate: task.scheduledDate });
+          return { ok: true, output: compactTask(task) };
+        }
+        case "update_task": {
+          const taskId = str(args.taskId);
+          if (!taskId) return fail("taskId is required");
+          const patch: Record<string, unknown> = {};
+          if (args.title !== undefined) patch.title = str(args.title);
+          if (args.notes !== undefined) patch.description = args.notes === null ? null : str(args.notes) ?? null;
+          if (args.scheduledDate !== undefined) patch.scheduledDate = args.scheduledDate;
+          if (args.deadline !== undefined) patch.deadline = args.deadline;
+          if (args.priority !== undefined) patch.priority = args.priority;
+          if (args.status !== undefined) patch.status = args.status;
+          if (args.projectName !== undefined) patch.projectId = projectIdFor(args.projectName);
+          const parsed = updateTaskSchema.safeParse(patch);
+          if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+          const task = await taskSvc.updateTask(taskId, parsed.data, "assistant");
+          actions.push({ type: "updated", taskId: task.id, title: task.title, scheduledDate: task.scheduledDate });
+          return { ok: true, output: compactTask(task) };
+        }
+        case "complete_task": {
+          const taskId = str(args.taskId);
+          if (!taskId) return fail("taskId is required");
+          const { task } = await taskSvc.completeTask(taskId, "assistant", today);
+          actions.push({ type: "completed", taskId, title: task.title });
+          return { ok: true, output: { completed: taskId } };
+        }
+        case "delete_task": {
+          const taskId = str(args.taskId);
+          if (!taskId) return fail("taskId is required");
+          const existing = await taskSvc.getTaskById(taskId);
+          if (!existing) return fail("Task not found");
+          await taskSvc.softDeleteTask(taskId, "assistant");
+          actions.push({ type: "deleted", taskId, title: existing.title });
+          return { ok: true, output: { deleted: taskId } };
+        }
+        case "search_tasks": {
+          const query = str(args.query);
+          if (!query) return fail("query is required");
+          const found = await taskSvc.searchTasks(query);
+          return { ok: true, output: found.slice(0, 15).map(compactTask) };
+        }
+        case "list_tasks": {
+          const view = String(args.view) as "today" | "upcoming" | "inbox" | "waiting" | "completed";
+          const list = await taskSvc.listTasks({ view, today, limit: 30 });
+          return { ok: true, output: list.map(compactTask) };
+        }
+        case "create_project": {
+          const projName = str(args.name);
+          if (!projName) return fail("name is required");
+          const project = await projSvc.createProject({ name: projName, color: "#8E8E93" });
+          projects.push(project);
+          actions.push({ type: "project_created", title: project.name });
+          return { ok: true, output: { id: project.id, name: project.name } };
+        }
+        default:
+          return fail(`Unknown tool: ${name}`);
+      }
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : "Tool failed");
+    }
+  };
+
+  return { execute, actions };
+}
