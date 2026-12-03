@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useTransform } from "motion/react";
-import { ArrowUp, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
+import { ArrowUp, Mic, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
 import { sendCommand, sendVoice, type AssistantResult } from "./api";
+import { classifyMicError, micSettingsSteps, requestMic, type MicProblem } from "./micPermission";
 import { OrbitOrb } from "./OrbitOrb";
 import { useLiveTranscriber } from "./useLiveTranscriber";
 import { useRecorder } from "./useRecorder";
@@ -72,6 +73,8 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   const [typing, setTyping] = useState(false);
   const [text, setText] = useState("");
   const [bubble, setBubble] = useState<Bubble>(null);
+  /** Why the mic couldn't open, when the user can do something about it. */
+  const [micProblem, setMicProblem] = useState<MicProblem | null>(null);
   const [unsent, setUnsent] = useState<Unsent | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -146,6 +149,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
       setTyping(false);
       setUnsent((cur) => (cur ? { ...cur, open: false } : cur));
       showBubble(null);
+      setMicProblem(null);
       const stream = recorder.start();
       // Words are transcribed while you speak; if this can't connect, the recording is uploaded instead.
       startLive(stream);
@@ -154,9 +158,12 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
           setPhase("listening");
           return true;
         })
-        .catch(() => {
+        .catch(async (err) => {
           cancelLive();
-          showBubble({ kind: "error", text: "microphone access is blocked, tap the orb to type instead" }, 8000);
+          const problem = await classifyMicError(err);
+          if (problem === "missing") showBubble({ kind: "error", text: "no microphone found on this device" }, 6000);
+          else if (problem === "busy") showBubble({ kind: "error", text: "another app is using the microphone" }, 6000);
+          else setMicProblem(problem);
           return false;
         })
         .finally(() => {
@@ -252,7 +259,25 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   const openTyping = useCallback(() => {
     setTyping(true);
     showBubble(null);
+    setMicProblem(null);
     requestAnimationFrame(() => inputRef.current?.focus());
+  }, [showBubble]);
+
+  /** From the "Allow microphone" button: a real tap, so the browser can prompt. */
+  const allowMic = useCallback(async () => {
+    const problem = await requestMic();
+    if (!problem) {
+      setMicProblem(null);
+      showBubble({ kind: "hint", text: "Mic is on. Hold the orb to talk, or double tap for hands-free." }, 5000);
+    } else if (problem === "missing") {
+      setMicProblem(null);
+      showBubble({ kind: "error", text: "no microphone found on this device" }, 6000);
+    } else if (problem === "busy") {
+      setMicProblem(null);
+      showBubble({ kind: "error", text: "another app is using the microphone" }, 6000);
+    } else {
+      setMicProblem(problem);
+    }
   }, [showBubble]);
 
   const submitText = useCallback(() => {
@@ -448,6 +473,80 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
                     {bubble.text}
                   </span>
                 </motion.button>
+              )}
+            </AnimatePresence>
+
+            {/* The mic couldn't open: ask for it from a tap, or say where to turn it back on. */}
+            <AnimatePresence>
+              {micProblem && phase === "idle" && !typing && (
+                <motion.div
+                  key="mic"
+                  role="alert"
+                  className="pointer-events-auto surface-z3 rounded-[18px] p-3.5 w-[340px] max-md:w-full origin-bottom"
+                  initial={{ opacity: 0, scale: 0.4, y: 40 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.5, y: 36 }}
+                  transition={{ type: "spring", stiffness: 420, damping: 30, mass: 0.8 }}
+                >
+                  <div className="flex items-start gap-3">
+                    <span
+                      className="w-9 h-9 shrink-0 rounded-full inline-flex items-center justify-center"
+                      style={{ backgroundColor: "rgba(151, 205, 69, 0.18)", color: "#4A7F0E" }}
+                    >
+                      <Mic className="w-4 h-4" strokeWidth={1.75} />
+                    </span>
+                    <div className="flex-1 min-w-0 pt-0.5">
+                      <p className="text-[14px] font-semibold leading-[18px] text-[var(--text-primary)]">
+                        {micProblem === "ask"
+                          ? "Let Orbit use your microphone"
+                          : micProblem === "denied"
+                            ? "Microphone is turned off for Orbit"
+                            : "Voice needs a secure connection"}
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] leading-[17px] text-[var(--text-secondary)]">
+                        {micProblem === "ask"
+                          ? "Orbit only listens while you hold the orb, or after a double tap."
+                          : micProblem === "denied"
+                            ? micSettingsSteps()
+                            : "Open Orbit over https to talk to it. You can still type."}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMicProblem(null)}
+                      aria-label="Close"
+                      title="Close"
+                      className="w-7 h-7 -mr-1 -mt-1 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" strokeWidth={2} />
+                    </button>
+                  </div>
+                  <motion.div
+                    className="mt-3 flex gap-2"
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: 0.08, duration: 0.18 }}
+                  >
+                    {micProblem === "ask" && (
+                      <button
+                        type="button"
+                        onClick={() => void allowMic()}
+                        className="flex-1 h-10 rounded-full inline-flex items-center justify-center gap-1.5 text-[14px] font-semibold text-white active:scale-[0.97] transition-transform cursor-pointer"
+                        style={{ background: "linear-gradient(180deg, #7FB534 0%, #4A7F0E 100%)" }}
+                      >
+                        <Mic className="w-4 h-4" strokeWidth={2} />
+                        Allow microphone
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={openTyping}
+                      className={`h-10 px-4 rounded-full text-[14px] font-medium text-[var(--text-secondary)] bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-[0.97] transition-transform cursor-pointer${micProblem === "ask" ? "" : " flex-1"}`}
+                    >
+                      Type instead
+                    </button>
+                  </motion.div>
+                </motion.div>
               )}
             </AnimatePresence>
 
