@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "orbit-app",
+  "name": "orbit",
   "main": "apps/worker/src/index.ts",
   "compatibility_date": "2025-01-15",
   "compatibility_flags": ["nodejs_compat"],
@@ -17,18 +17,21 @@
     {
       "binding": "DB",
       "database_name": "orbit-db",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "754b2f2b-d826-400a-adb1-d2fcc9cf4516",
       "migrations_dir": "migrations"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "FILES",
-      "bucket_name": "orbit-files"
-    }
-  ],
+  // Note attachments. R2 isn't enabled on the account yet, so uploads answer 501
+  // until it is: enable R2, run `wrangler r2 bucket create orbit-files`, uncomment.
+  // "r2_buckets": [
+  //   {
+  //     "binding": "FILES",
+  //     "bucket_name": "orbit-files"
+  //   }
+  // ],
+  // OWNER_EMAIL, GOOGLE_CLIENT_ID/SECRET, SESSION_SECRET and OPENAI_API_KEY are
+  // Cloudflare secrets (wrangler secret put); locally they come from .dev.vars.
   "vars": {
-    "APP_URL": "http://localhost:8787",
-    "OWNER_EMAIL": "you@example.com"
+    "APP_URL": "https://orbit.sjay.workers.dev"
   }
 }
