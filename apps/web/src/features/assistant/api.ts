@@ -24,12 +24,16 @@ async function parse(res: Response): Promise<AssistantResult> {
   return { transcript: body.transcript ?? "", reply: body.reply ?? "", actions: body.actions ?? [] };
 }
 
-/** Typed command. The AI key lives on the server; the browser never sees it. */
-export async function sendCommand(text: string, signal?: AbortSignal): Promise<AssistantResult> {
+/**
+ * Typed command, or a spoken one already transcribed live. The AI key lives on
+ * the server; the browser never sees it. `key` (e.g. `live:<clip id>`) makes a
+ * retry of the same recording return the first result instead of acting twice.
+ */
+export async function sendCommand(text: string, signal?: AbortSignal, key?: string): Promise<AssistantResult> {
   const res = await fetch("/api/v1/assistant/command", {
     method: "POST",
     credentials: "include",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(key ? { "X-Idempotency-Key": key } : {}) },
     body: JSON.stringify({ text, ...context() }),
     signal,
   });

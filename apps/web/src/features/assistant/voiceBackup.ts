@@ -10,6 +10,11 @@ export interface SavedClip {
   /** Recording length in seconds. */
   seconds: number;
   createdAt: number;
+  /**
+   * What was heard live, if live transcription worked. A retry then re-sends
+   * this text (with the same idempotency key) instead of the audio.
+   */
+  transcript?: string;
 }
 
 const DB_NAME = "orbit-voice";

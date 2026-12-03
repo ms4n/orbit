@@ -30,7 +30,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api": "http://localhost:8787",
+      // ws: live transcription (/api/v1/assistant/live) is a WebSocket.
+      "/api": { target: "http://localhost:8787", ws: true },
       "/auth": "http://localhost:8787",
     },
   },

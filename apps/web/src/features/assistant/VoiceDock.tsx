@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useTransform } from "motion/react";
 import { ArrowUp, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
 import { sendCommand, sendVoice, type AssistantResult } from "./api";
 import { OrbitOrb } from "./OrbitOrb";
+import { useLiveTranscriber } from "./useLiveTranscriber";
 import { useRecorder } from "./useRecorder";
 import { deleteClip, listClips, saveClip, type SavedClip } from "./voiceBackup";
 
@@ -29,6 +30,21 @@ function failureReason(err: unknown): string {
   return (err as Error)?.message || "Something went wrong.";
 }
 
+/**
+ * Sends a recording: as text when it was transcribed live, else as audio.
+ * Each keeps one idempotency key per recording, so a retry can't act twice.
+ */
+const sendClip = (clip: SavedClip) => (signal: AbortSignal) =>
+  clip.transcript ? sendCommand(clip.transcript, signal, `live:${clip.id}`) : sendVoice(clip.blob, signal, clip.id);
+
+/** The last words of a live transcript, so the newest text is what shows. */
+function captionTail(text: string, max = 96): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(-max);
+  const space = cut.indexOf(" ");
+  return `…${space > 0 && space < 24 ? cut.slice(space + 1) : cut}`;
+}
+
 const clipLength = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
 interface VoiceDockProps {
@@ -49,6 +65,7 @@ interface VoiceDockProps {
  */
 export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceDockProps) {
   const recorder = useRecorder();
+  const { liveText, start: startLive, finish: finishLive, cancel: cancelLive } = useLiveTranscriber();
   const [phase, setPhase] = useState<Phase>("idle");
   const [mode, setMode] = useState<Mode>("hold");
   const [pressed, setPressed] = useState(false);
@@ -64,6 +81,10 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   const lastTap = useRef(0);
   const startPromise = useRef<Promise<boolean> | null>(null);
   const keyDownAt = useRef(0);
+  /** True from release until the recording is handed to run(), so it can't be sent twice. */
+  const finishing = useRef(false);
+  /** Bumped by cancel, so a send still being prepared knows to stop. */
+  const generation = useRef(0);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
 
@@ -111,10 +132,11 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
         }
       } finally {
         abortRef.current = null;
+        cancelLive();
         setPhase("idle");
       }
     },
-    [offerNextUnsent, onApplied, showBubble]
+    [cancelLive, offerNextUnsent, onApplied, showBubble]
   );
 
   const startListening = useCallback(
@@ -124,13 +146,16 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
       setTyping(false);
       setUnsent((cur) => (cur ? { ...cur, open: false } : cur));
       showBubble(null);
-      const p = recorder
-        .start()
+      const stream = recorder.start();
+      // Words are transcribed while you speak; if this can't connect, the recording is uploaded instead.
+      startLive(stream);
+      const p = stream
         .then(() => {
           setPhase("listening");
           return true;
         })
         .catch(() => {
+          cancelLive();
           showBubble({ kind: "error", text: "microphone access is blocked, tap the orb to type instead" }, 8000);
           return false;
         })
@@ -139,30 +164,52 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
         });
       startPromise.current = p;
     },
-    [recorder, showBubble]
+    [cancelLive, recorder, showBubble, startLive]
   );
 
   const finishListening = useCallback(async () => {
-    const seconds = recorder.elapsed;
-    // Released before the mic was ready: wait for it, then stop.
-    if (startPromise.current && !(await startPromise.current)) return;
-    const audio = await recorder.stop();
-    if (!audio) {
-      setPhase("idle");
-      showBubble({ kind: "error", text: "didn't catch that, hold a little longer" }, 4000);
-      return;
+    if (finishing.current) return;
+    finishing.current = true;
+    const gen = generation.current;
+    try {
+      const seconds = recorder.elapsed;
+      // Released before the mic was ready: wait for it, then stop.
+      if (startPromise.current && !(await startPromise.current)) return;
+      // Commit the last words right away; they finish transcribing while the clip is saved.
+      const transcript = finishLive();
+      const audio = await recorder.stop();
+      if (!audio) {
+        cancelLive();
+        setPhase("idle");
+        showBubble({ kind: "error", text: "didn't catch that, hold a little longer" }, 4000);
+        return;
+      }
+      setPhase("thinking");
+      // Keep a copy on this device first, so a bad connection can't lose it.
+      const clip: SavedClip = { id: crypto.randomUUID(), blob: audio, seconds: Math.max(1, seconds), createdAt: Date.now() };
+      await saveClip(clip).catch(() => {});
+      setUnsent(null);
+      const text = await transcript;
+      if (gen !== generation.current) {
+        // Cancelled while the last words were coming in.
+        void deleteClip(clip.id).catch(() => {});
+        return;
+      }
+      if (text) {
+        clip.transcript = text;
+        await saveClip(clip).catch(() => {});
+      }
+      if (!navigator.onLine) {
+        cancelLive();
+        setPhase("idle");
+        setUnsent({ clip, reason: "You're offline.", open: true });
+        return;
+      }
+      await run(sendClip(clip), clip);
+    } finally {
+      finishing.current = false;
     }
-    // Keep a copy on this device first, so a bad connection can't lose it.
-    const clip: SavedClip = { id: crypto.randomUUID(), blob: audio, seconds: Math.max(1, seconds), createdAt: Date.now() };
-    await saveClip(clip).catch(() => {});
-    setUnsent(null);
-    if (!navigator.onLine) {
-      setPhase("idle");
-      setUnsent({ clip, reason: "You're offline.", open: true });
-      return;
-    }
-    await run((signal) => sendVoice(clip.blob, signal, clip.id), clip);
-  }, [recorder, run, showBubble]);
+  }, [cancelLive, finishLive, recorder, run, showBubble]);
 
   const retryUnsent = useCallback(() => {
     if (!unsent || phaseRef.current !== "idle") return;
@@ -172,7 +219,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
       return;
     }
     setUnsent(null);
-    void run((signal) => sendVoice(clip.blob, signal, clip.id), clip);
+    void run(sendClip(clip), clip);
   }, [run, unsent]);
 
   const discardUnsent = useCallback(() => {
@@ -194,11 +241,13 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   }, []);
 
   const cancel = useCallback(() => {
+    generation.current++;
     if (phaseRef.current === "listening" || startPromise.current) recorder.cancel();
+    cancelLive();
     abortRef.current?.abort();
     startPromise.current = null;
     setPhase("idle");
-  }, [recorder]);
+  }, [cancelLive, recorder]);
 
   const openTyping = useCallback(() => {
     setTyping(true);
@@ -506,6 +555,24 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
                     <ArrowUp className="w-4 h-4" strokeWidth={2} />
                   </button>
                 </motion.form>
+              )}
+            </AnimatePresence>
+
+            {/* What's been heard so far, newest words last. */}
+            <AnimatePresence>
+              {phase !== "idle" && liveText && !typing && (
+                <motion.p
+                  key="live"
+                  aria-live="polite"
+                  className="pointer-events-none surface-z3 rounded-[14px] px-3 py-1.5 max-w-[min(360px,calc(100vw-32px))] text-[13px] leading-[18px] line-clamp-2 max-md:text-right"
+                  style={{ color: phase === "thinking" ? "var(--text-secondary)" : "var(--text-primary)" }}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 4 }}
+                  transition={SPRING}
+                >
+                  {captionTail(liveText)}
+                </motion.p>
               )}
             </AnimatePresence>
 

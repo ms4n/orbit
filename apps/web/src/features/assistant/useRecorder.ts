@@ -13,7 +13,8 @@ export interface Recorder {
   /** Mic loudness 0..1, smoothed, updated every frame without re-rendering. */
   level: MotionValue<number>;
   elapsed: number;
-  start: () => Promise<void>;
+  /** Starts recording and resolves with the mic stream (shared with live transcription). */
+  start: () => Promise<MediaStream>;
   /** Stops and returns the audio, or null if nothing usable was captured. */
   stop: () => Promise<Blob | null>;
   cancel: () => void;
@@ -105,6 +106,7 @@ export function useRecorder(): Recorder {
       if (secs >= MAX_SECONDS) void stop();
     }, 250);
     setRecording(true);
+    return stream;
   }, [level, stop, teardown]);
 
   const cancel = useCallback(() => {
