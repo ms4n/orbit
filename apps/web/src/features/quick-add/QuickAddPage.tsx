@@ -6,7 +6,7 @@ import { UnauthorizedError } from "../../lib/api";
 import { desktopInvoke } from "../../lib/desktop";
 
 /**
- * The desktop app's floating quick-add window (⌥Space from any app): only
+ * The desktop app's floating quick-add window (⌥⇧Space from any app): only
  * the quick-capture card, on a transparent window, so a task can be added
  * without opening Orbit. Enter saves and hides it, ⌘Enter saves and stays
  * for the next one, Escape (or clicking away) hides it.
@@ -17,7 +17,7 @@ import { desktopInvoke } from "../../lib/desktop";
 export function QuickAddPage() {
   useTheme();
   const { bootstrapQuery, createTask } = useOrbitData();
-  // Closed after a save or Escape, so the next ⌥Space starts with an empty
+  // Closed after a save or Escape, so the next ⌥⇧Space starts with an empty
   // card. Clicking away only hides the window: the draft is still there.
   const [open, setOpen] = useState(true);
 

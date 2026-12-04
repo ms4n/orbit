@@ -8,7 +8,7 @@
 //!
 //! Shortcuts, from any app:
 //! - ⌥O opens the main window.
-//! - ⌥Space shows a floating quick-add card (the site's /quick page) over
+//! - ⌥⇧Space shows a floating quick-add card (the site's /quick page) over
 //!   whatever you are doing. Enter saves the task and hands focus back to the
 //!   app you were in; Escape or clicking away dismisses it.
 
@@ -207,7 +207,7 @@ mod mac {
 
 fn main() {
     let open_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyO);
-    let quick_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::Space);
+    let quick_shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space);
 
     let app = tauri::Builder::default()
         .manage(PreviousApp(Mutex::new(None)))
@@ -237,7 +237,7 @@ fn main() {
             build_main(handle)?;
             build_quick(handle)?;
 
-            for (shortcut, name) in [(open_shortcut, "⌥O"), (quick_shortcut, "⌥Space")] {
+            for (shortcut, name) in [(open_shortcut, "⌥O"), (quick_shortcut, "⌥⇧Space")] {
                 if let Err(e) = app.global_shortcut().register(shortcut) {
                     eprintln!("orbit: {name} is taken by another app: {e}");
                 }
@@ -245,7 +245,7 @@ fn main() {
 
             // Menu bar icon.
             let open = MenuItem::with_id(app, "open", "Open Orbit", true, Some("Alt+O"))?;
-            let quick = MenuItem::with_id(app, "quick", "Quick Add", true, Some("Alt+Space"))?;
+            let quick = MenuItem::with_id(app, "quick", "Quick Add", true, Some("Alt+Shift+Space"))?;
             let quit = MenuItem::with_id(app, "quit", "Quit Orbit", true, Some("CmdOrCtrl+Q"))?;
             let separator = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&open, &quick, &separator, &quit])?;
@@ -266,7 +266,7 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            // Closing keeps Orbit running in the menu bar, ready for ⌥Space.
+            // Closing keeps Orbit running in the menu bar, ready for ⌥⇧Space.
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 if window.label() == "quick" {
