@@ -209,6 +209,17 @@ select:not([multiple]) {
     --titlebar-h: env(titlebar-area-height, 33px);
   }
 }
+/* The Orbit desktop app: the page runs under a transparent title bar, with the
+   traffic lights over its top-left corner. */
+.desktop-app {
+  --titlebar-h: 28px;
+}
+/* The desktop app's floating quick-add window: only the card is drawn. */
+.quick-window,
+.quick-window body,
+.quick-window #root {
+  background: transparent !important;
+}
 .titlebar-drag {
   position: fixed;
   inset: 0 0 auto 0;

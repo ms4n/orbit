@@ -15,6 +15,8 @@
           .querySelector('meta[name="viewport"]')
           .setAttribute("content", "width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover");
       }
+      // The Orbit desktop app (Tauri) sets this flag before the page loads.
+      if (window.__ORBIT_DESKTOP__) document.documentElement.classList.add("desktop-app");
       // iPhones: the display's corner radius in points (the values iOS itself
       // reports), looked up by screen size, so the app frame's corners can
       // follow the glass. CSS cannot ask for it. Sizes not listed here fall

@@ -307,7 +307,7 @@ export function App() {
     <SidebarContext.Provider value={sidebar}>
     <MotionConfig reducedMotion="user">
     <div className="h-full flex md:gap-2 md:p-2 md:pt-[calc(var(--titlebar-h)+8px)] surface-z0 overflow-hidden">
-      <div className="titlebar-drag" aria-hidden="true" />
+      <div className="titlebar-drag" aria-hidden="true" data-tauri-drag-region />
       <StatusBanners
         isOffline={isOffline}
         queuedCount={queuedCount}
