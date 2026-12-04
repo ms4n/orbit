@@ -9,10 +9,12 @@
 //! Shortcuts, from any app:
 //! - ⌥O opens the main window.
 //! - ⌥P shows a floating quick-add card (the site's /quick page) over
-//!   whatever you are doing. Enter saves the task and hands focus back to the
-//!   app you were in; Escape or clicking away dismisses it.
-
-use std::sync::Mutex;
+//!   whatever you are doing, full-screen apps included. Enter saves the task;
+//!   Escape or clicking away dismisses it.
+//!
+//! On macOS the quick-add window is a non-activating panel (like Spotlight):
+//! it takes the keyboard without making Orbit the active app, so it can sit
+//! on a full-screen app's space and the app you were in keeps focus.
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -59,10 +61,6 @@ window.__ORBIT_DESKTOP__ = true;
 })();
 "#;
 
-/// The app that was in front when the quick-add card appeared, so focus can
-/// go back to it after a save.
-struct PreviousApp(Mutex<Option<i32>>);
-
 fn site_url(path: &str) -> WebviewUrl {
     WebviewUrl::External(format!("{SITE}{path}").parse().expect("valid site URL"))
 }
@@ -93,7 +91,6 @@ fn build_quick(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
-        .visible_on_all_workspaces(true)
         .visible(false)
         .user_agent(SAFARI_UA)
         .initialization_script(INIT_SCRIPT)
@@ -132,34 +129,22 @@ fn place_quick(app: &AppHandle, window: &WebviewWindow) {
 
 fn toggle_quick(app: &AppHandle) {
     let Some(window) = app.get_webview_window("quick") else { return };
-    if window.is_visible().unwrap_or(false) {
-        hide_quick(app, true);
+    if quick_panel::is_visible(app) {
+        hide_quick(app);
         return;
     }
-    *app.state::<PreviousApp>().0.lock().unwrap() = mac::frontmost_other_app();
     place_quick(app, &window);
-    let _ = window.show();
-    let _ = window.set_focus();
+    quick_panel::show(app);
 }
 
-/// Hides the card. After a save or Escape, focus goes back to the app the
-/// user was in; after clicking away it is already somewhere else.
-fn hide_quick(app: &AppHandle, give_focus_back: bool) {
-    // Taken first: hiding fires a focus-lost event that also lands here.
-    let previous = app.state::<PreviousApp>().0.lock().unwrap().take();
-    if let Some(window) = app.get_webview_window("quick") {
-        let _ = window.hide();
-    }
-    if give_focus_back {
-        if let Some(pid) = previous {
-            mac::activate(pid);
-        }
-    }
+fn hide_quick(app: &AppHandle) {
+    quick_panel::hide(app);
 }
 
 #[tauri::command]
 fn hide_quick_add(app: AppHandle) {
-    hide_quick(&app, true);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || hide_quick(&handle));
 }
 
 #[tauri::command]
@@ -178,39 +163,97 @@ fn open_external(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-mod mac {
-    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+mod quick_panel {
+    use tauri::{AppHandle, Manager};
+    use tauri_nspanel::{
+        tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt,
+    };
 
-    /// The process id of the app in front, unless that is Orbit itself.
-    pub fn frontmost_other_app() -> Option<i32> {
-        let workspace = NSWorkspace::sharedWorkspace();
-        let app = workspace.frontmostApplication()?;
-        let pid = app.processIdentifier();
-        (pid != std::process::id() as i32).then_some(pid)
+    tauri_panel! {
+        panel!(QuickPanel {
+            config: {
+                can_become_key_window: true,
+                is_floating_panel: true
+            }
+        })
+
+        panel_event!(QuickPanelEvents {
+            window_did_resign_key(notification: &NSNotification) -> ()
+        })
     }
 
-    pub fn activate(pid: i32) {
-        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-            #[allow(deprecated)]
-            app.activateWithOptions(NSApplicationActivationOptions::empty());
+    /// Turns the quick-add window into a panel. Call once, on the main thread.
+    pub fn setup(app: &AppHandle) -> Result<(), String> {
+        let window = app.get_webview_window("quick").ok_or("no quick-add window")?;
+        let panel = window
+            .to_panel::<QuickPanel>()
+            .map_err(|e| format!("could not make the quick-add panel: {e:?}"))?;
+        panel.set_level(PanelLevel::Floating.value());
+        // Takes the keyboard without activating Orbit, which would pull the
+        // user off a full-screen app's space onto Orbit's.
+        let _ = panel.add_style_mask(StyleMask::empty().nonactivating_panel().into());
+        panel.set_collection_behavior(
+            CollectionBehavior::new()
+                .full_screen_auxiliary()
+                .can_join_all_spaces()
+                .into(),
+        );
+        // Clicking anywhere else dismisses the card.
+        let handler = QuickPanelEvents::new();
+        let handle = app.clone();
+        handler.window_did_resign_key(move |_| hide(&handle));
+        panel.set_event_handler(Some(handler.as_ref()));
+        Ok(())
+    }
+
+    pub fn is_visible(app: &AppHandle) -> bool {
+        app.get_webview_panel("quick").map(|p| p.is_visible()).unwrap_or(false)
+    }
+
+    pub fn show(app: &AppHandle) {
+        if let Ok(panel) = app.get_webview_panel("quick") {
+            panel.show_and_make_key();
+        }
+    }
+
+    pub fn hide(app: &AppHandle) {
+        if let Ok(panel) = app.get_webview_panel("quick") {
+            panel.hide();
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-mod mac {
-    pub fn frontmost_other_app() -> Option<i32> {
-        None
+mod quick_panel {
+    use tauri::{AppHandle, Manager};
+
+    pub fn setup(_app: &AppHandle) -> Result<(), String> {
+        Ok(())
     }
-    pub fn activate(_pid: i32) {}
+    pub fn is_visible(app: &AppHandle) -> bool {
+        app.get_webview_window("quick").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+    }
+    pub fn show(app: &AppHandle) {
+        if let Some(w) = app.get_webview_window("quick") {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+    pub fn hide(app: &AppHandle) {
+        if let Some(w) = app.get_webview_window("quick") {
+            let _ = w.hide();
+        }
+    }
 }
 
 fn main() {
     let open_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyO);
     let quick_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyP);
 
-    let app = tauri::Builder::default()
-        .manage(PreviousApp(Mutex::new(None)))
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -236,6 +279,7 @@ fn main() {
             let handle = app.handle();
             build_main(handle)?;
             build_quick(handle)?;
+            quick_panel::setup(handle)?;
 
             for (shortcut, name) in [(open_shortcut, "⌥O"), (quick_shortcut, "⌥P")] {
                 if let Err(e) = app.global_shortcut().register(shortcut) {
@@ -270,14 +314,16 @@ fn main() {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 if window.label() == "quick" {
-                    hide_quick(window.app_handle(), false);
+                    hide_quick(window.app_handle());
                 } else {
                     let _ = window.hide();
                 }
             }
-            // Clicking anywhere else dismisses the quick-add card.
+            // Off macOS, clicking anywhere else dismisses the quick-add card
+            // (the macOS panel handles this itself).
+            #[cfg(not(target_os = "macos"))]
             WindowEvent::Focused(false) if window.label() == "quick" => {
-                hide_quick(window.app_handle(), false);
+                hide_quick(window.app_handle());
             }
             _ => {}
         })
