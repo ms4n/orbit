@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "orbit-site",
+  "description": "What the Orbit site may do in the app's windows: drag the window by its title bar, hide the quick-add window, open links in the browser.",
+  "windows": ["main", "quick"],
+  "remote": {
+    "urls": ["https://orbit.sjay.workers.dev", "https://orbit.sjay.workers.dev/*"]
+  },
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "allow-hide-quick-add",
+    "allow-quick-add-ready",
+    "allow-open-external"
+  ]
+}

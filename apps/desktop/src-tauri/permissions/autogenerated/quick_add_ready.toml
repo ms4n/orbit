@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-add-ready"
+description = "Enables the quick_add_ready command without any pre-configured scope."
+commands.allow = ["quick_add_ready"]
+
+[[permission]]
+identifier = "deny-quick-add-ready"
+description = "Denies the quick_add_ready command without any pre-configured scope."
+commands.deny = ["quick_add_ready"]

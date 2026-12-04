@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hide-quick-add"
+description = "Enables the hide_quick_add command without any pre-configured scope."
+commands.allow = ["hide_quick_add"]
+
+[[permission]]
+identifier = "deny-hide-quick-add"
+description = "Denies the hide_quick_add command without any pre-configured scope."
+commands.deny = ["hide_quick_add"]
