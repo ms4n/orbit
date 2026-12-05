@@ -25,6 +25,8 @@ import { announceTasksChanged, onTasksChangedElsewhere } from "../lib/sync";
 
 /** While a window is on screen, it also checks for changes made on other devices this often. */
 const BACKGROUND_REFRESH_MS = 60_000;
+/** A new task's category arrives from AI a moment after it is saved; refresh then. */
+const AUTO_SORT_REFRESH_MS = 4_000;
 
 export const BOOTSTRAP_KEY = ["orbit", "bootstrap"] as const;
 /** Recently completed tasks, one list per project plus "all". */
@@ -223,7 +225,17 @@ export function useOrbitData() {
       }
       return { prev };
     },
-    onSuccess: () => announceTasksChanged(),
+    onSuccess: (_res, input) => {
+      announceTasksChanged();
+      // AI picks the category in the background: look again once it has.
+      const hasCategories = (qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY)?.categories ?? []).length > 0;
+      if (input.categoryId === undefined && hasCategories) {
+        window.setTimeout(() => {
+          qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+          announceTasksChanged();
+        }, AUTO_SORT_REFRESH_MS);
+      }
+    },
     onError: (_err, _vars, ctx) => {
       if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
     },

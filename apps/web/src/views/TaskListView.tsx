@@ -363,15 +363,19 @@ export function TaskListView({
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     if (groupedByCategory && moveToCategory(String(active.id), String(over.id))) return;
-    const oldIdx = flatTasks.findIndex((t) => t.id === active.id);
-    const newIdx = flatTasks.findIndex((t) => t.id === over.id);
+    // In a grouped Inbox the neighbours come from the task's own group only.
+    const list = groupedByCategory
+      ? sections.find((s) => s.tasks.some((t) => t.id === active.id))?.tasks ?? []
+      : flatTasks;
+    const oldIdx = list.findIndex((t) => t.id === active.id);
+    const newIdx = list.findIndex((t) => t.id === over.id);
     if (oldIdx === -1 || newIdx === -1) return;
-    const moved = flatTasks[oldIdx]!;
+    const moved = list[oldIdx]!;
     const prev =
-      newIdx > 0 ? flatTasks[newIdx - (newIdx > oldIdx ? 0 : 1)]?.sortOrder ?? null : null;
+      newIdx > 0 ? list[newIdx - (newIdx > oldIdx ? 0 : 1)]?.sortOrder ?? null : null;
     const next =
-      newIdx < flatTasks.length - 1
-        ? flatTasks[newIdx + (newIdx > oldIdx ? 1 : 0)]?.sortOrder ?? null
+      newIdx < list.length - 1
+        ? list[newIdx + (newIdx > oldIdx ? 1 : 0)]?.sortOrder ?? null
         : null;
     onReorderTask(moved.id, midpointOrder(prev, next), moved.version);
   };

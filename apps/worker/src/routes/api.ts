@@ -24,12 +24,10 @@ import { idempotencyMiddleware } from "../middleware/idempotency";
 import { ProjectService } from "../services/project-service";
 import { HttpError, TaskService } from "../services/task-service";
 import { CategoryService } from "../services/category-service";
-import { sortTasks, suggestAndSort, withinTime } from "../assistant/categorize";
+import { sortTasks, suggestAndSort } from "../assistant/categorize";
 import { createChatProvider } from "../assistant/providers";
 import { AssistantError } from "../assistant/types";
 
-/** How long creating a task waits for AI to pick its category. */
-const AUTO_SORT_WAIT_MS = 6_000;
 
 export const apiRoutes = new Hono<AppBindings>();
 
@@ -71,18 +69,18 @@ apiRoutes.post("/tasks", zValidator("json", createTaskSchema), async (c) => {
   const db = c.get("db");
   const svc = new TaskService(db);
   const input = c.req.valid("json");
-  let task = await svc.createTask(input, "manual");
-  // No category given: AI picks one, if the account has categories. A slow
-  // or failing AI never blocks the save; the task just stays uncategorized
-  // (or picks up its category a moment later).
+  const task = await svc.createTask(input, "manual");
+  // No category given: AI picks one in the background, if the account has
+  // categories (the app refreshes a few seconds later). The save itself never
+  // waits for it, so the new task has its real id at once.
   if (input.categoryId === undefined && !input.parentTaskId) {
     try {
-      const work = sortTasks(db, createChatProvider(c.env), [task.id]).catch((err) => {
-        console.warn("[categories] auto-sort failed", err instanceof Error ? err.message : err);
-        return 0;
-      });
-      c.executionCtx.waitUntil(work);
-      if (await withinTime(work, AUTO_SORT_WAIT_MS)) task = (await svc.getTaskById(task.id)) ?? task;
+      const chat = createChatProvider(c.env);
+      c.executionCtx.waitUntil(
+        sortTasks(db, chat, [task.id]).catch((err) => {
+          console.warn("[categories] auto-sort failed", err instanceof Error ? err.message : err);
+        })
+      );
     } catch (err) {
       // No AI key configured: categories are manual only.
       if (!(err instanceof AssistantError)) throw err;

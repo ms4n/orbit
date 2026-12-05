@@ -335,7 +335,9 @@ export class ProjectService {
       await this.createProject({ name: p.name, color: p.color ?? "#3B6EF8" });
     }
     for (const t of toCreate) {
-      await taskSvc.createTask(t, "api");
+      // Category ids in an export don't exist here; AI can sort the tasks afterwards.
+      const { categoryId: _category, ...task } = t as typeof t & { categoryId?: unknown };
+      await taskSvc.createTask(task, "api");
     }
 
     return {

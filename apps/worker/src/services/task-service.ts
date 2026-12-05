@@ -240,7 +240,18 @@ export class TaskService {
     return hydrated ?? null;
   }
 
+  /**
+   * A category that no longer exists (deleted while a change waited in the
+   * offline queue) becomes "none" rather than failing the whole change.
+   */
+  private async liveCategory(id: string | null | undefined): Promise<string | null | undefined> {
+    if (!id) return id;
+    const [cat] = await this.db.select(categories, eq(categories.id, id)).limit(1);
+    return cat ? id : null;
+  }
+
   async createTask(input: CreateTaskInput, source: TaskSource = "manual"): Promise<Task> {
+    input = { ...input, categoryId: await this.liveCategory(input.categoryId) };
     await this.assertOwnRefs(input);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
@@ -304,6 +315,7 @@ export class TaskService {
   }
 
   async updateTask(id: string, input: UpdateTaskInput, source: TaskSource = "manual"): Promise<Task> {
+    if (input.categoryId !== undefined) input = { ...input, categoryId: await this.liveCategory(input.categoryId) };
     const existing = await this.getTaskById(id);
     if (!existing) throw new HttpError(404, "Task not found");
 

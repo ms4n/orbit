@@ -142,9 +142,8 @@ export function createToolExecutor(db: AccountDb, projects: Project[], today: st
     const n = str(name);
     if (!n) return undefined;
     const lower = n.toLowerCase();
-    const match =
-      categories.find((c) => c.name.toLowerCase() === lower) ??
-      categories.find((c) => c.name.toLowerCase().includes(lower) || lower.includes(c.name.toLowerCase()));
+    // Exact name (any case) or id. No partial matching: "homework" is not "Work".
+    const match = categories.find((c) => c.id === n || c.name.toLowerCase() === lower);
     if (match) return match.id;
     // The assistant writes in lowercase; category names are Title Case.
     const display = n === n.toLowerCase() ? n.replace(/\b\p{L}/gu, (ch) => ch.toUpperCase()) : n;

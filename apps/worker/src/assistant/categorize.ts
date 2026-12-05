@@ -207,9 +207,3 @@ ${RULES}`,
 
   return apply(db, cats, assignments, new Set(list.map((t) => t.row.id)));
 }
-
-/** Runs `work` but gives up waiting after `ms` (the work itself carries on). */
-export function withinTime<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
-  return Promise.race([work, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms))]);
-}
-

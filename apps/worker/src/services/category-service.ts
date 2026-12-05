@@ -30,9 +30,12 @@ export class CategoryService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.db.insert(categories, category);
-    all.push(category);
-    return category;
+    // Two windows sorting at once can race to the same name: keep the first.
+    await this.db.insert(categories, category).onConflictDoNothing();
+    const [stored] = await this.db.select(categories, eq(categories.name, input.name)).limit(1);
+    const result = stored ? toCategory(stored) : category;
+    all.push(result);
+    return result;
   }
 
   async update(id: string, input: UpdateCategoryInput): Promise<Category> {
