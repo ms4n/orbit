@@ -17,7 +17,7 @@
 //! on a full-screen app's space and the app you were in keeps focus.
 
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem},
     AppHandle, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
@@ -297,6 +297,27 @@ fn main() {
                     eprintln!("orbit: {name} is taken by another app: {e}");
                 }
             }
+
+            // App menu: macOS's standard menus, plus View > Reload (⌘R), which
+            // loads the newest version of Orbit and fresh data.
+            let app_menu = Menu::default(handle)?;
+            let reload = MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?;
+            let view = app_menu.items()?.into_iter().find_map(|item| match item {
+                MenuItemKind::Submenu(sub) if sub.text().map(|t| t == "View").unwrap_or(false) => Some(sub),
+                _ => None,
+            });
+            match view {
+                Some(view) => view.prepend(&reload)?,
+                None => app_menu.append(&reload)?,
+            }
+            app.set_menu(app_menu)?;
+            app.on_menu_event(|app, event| {
+                if event.id.as_ref() == "reload" {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.reload();
+                    }
+                }
+            });
 
             // Menu bar icon.
             let open = MenuItem::with_id(app, "open", "Open Orbit", true, Some("Alt+O"))?;
