@@ -10,6 +10,7 @@ import { Placeholder } from "@tiptap/extensions";
 import { NotesToolbar, insertAttachment } from "./NotesToolbar";
 import { useStoredHeight } from "./useStoredHeight";
 import { TabIndent } from "./tabIndent";
+import { BlankLineParagraph, trimTrailingBlankLines } from "./blankLines";
 import "./notes-editor.css";
 
 interface NotesEditorProps {
@@ -19,7 +20,8 @@ interface NotesEditorProps {
   onChange: (markdown: string) => void;
 }
 
-const SAVE_DELAY_MS = 700;
+/** Saves once typing pauses this long (and always on blur or when the app is put away). */
+const SAVE_DELAY_MS = 1200;
 
 /**
  * Apple Notes-style rich text for a task's notes. Content is kept as markdown,
@@ -39,7 +41,7 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    const md = editor.isEmpty ? "" : editor.getMarkdown().trim();
+    const md = editor.isEmpty ? "" : trimTrailingBlankLines(editor.getMarkdown().trim());
     if (md !== lastSaved.current) {
       lastSaved.current = md;
       onChangeRef.current(md);
@@ -49,9 +51,12 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
+        // Replaced by BlankLineParagraph, which keeps blank lines.
+        paragraph: false,
         heading: { levels: [1, 2, 3] },
         link: { openOnClick: true, autolink: true, linkOnPaste: true },
       }),
+      BlankLineParagraph,
       TaskList,
       TaskItem.configure({ nested: true }),
       Table.configure({ resizable: false }),

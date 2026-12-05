@@ -71,6 +71,12 @@ function restoreCompleted(qc: QC, snapshot: Array<[readonly unknown[], Task[] | 
   for (const [key, list] of snapshot) qc.setQueryData(key, list);
 }
 
+/** A patch that only changes a task's notes (the editor's autosave). */
+function isNotesOnly(data: UpdateTaskInput): boolean {
+  const keys = Object.keys(data).filter((k) => data[k as keyof UpdateTaskInput] !== undefined);
+  return keys.length > 0 && keys.every((k) => k === "description");
+}
+
 export interface UndoAction {
   id: string;
   label: string;
@@ -248,6 +254,9 @@ export function useOrbitData() {
   const updateTask = useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateTaskInput }) => api.updateTask(id, data),
     onMutate: async ({ id, data }) => {
+      // Notes autosave while typing: nothing on screen but the editor shows
+      // them, so skip the optimistic redraw and the full refetch (see onSuccess).
+      if (isNotesOnly(data)) return { prev: undefined, oldTask: undefined, notesOnly: true };
       await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
       const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
       const oldTask = prev?.tasks.find((t) => t.id === id);
@@ -259,9 +268,24 @@ export function useOrbitData() {
           ),
         });
       }
-      return { prev, oldTask };
+      return { prev, oldTask, notesOnly: false };
     },
-    onSuccess: (_res, vars, ctx) => {
+    onSuccess: (res, vars, ctx) => {
+      if (ctx?.notesOnly) {
+        // One task changes in the cache (its notes and new version), nothing else.
+        const saved = (res as { task?: Task } | undefined)?.task;
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, (prev) =>
+          prev
+            ? {
+                ...prev,
+                tasks: prev.tasks.map((t) =>
+                  t.id === vars.id ? (saved ? { ...saved, labels: saved.labels ?? t.labels } : { ...t, ...vars.data }) : t
+                ),
+              }
+            : prev
+        );
+        return;
+      }
       if (vars.data.scheduledDate !== undefined && ctx?.oldTask) {
         const previousDate = ctx.oldTask.scheduledDate;
         setUndoToast({
@@ -277,9 +301,9 @@ export function useOrbitData() {
       if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
       if (err instanceof ConflictError) setConflict(err);
     },
-    onSettled: async () => {
+    onSettled: async (_res, err, _vars, ctx) => {
       setQueuedCount(await countQueuedForActive());
-      if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      if (navigator.onLine && (!ctx?.notesOnly || err)) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
     },
   });
 
