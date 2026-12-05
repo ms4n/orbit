@@ -7,9 +7,11 @@ import { QuickAddPage } from "./features/quick-add/QuickAddPage";
 import { AccountProvider } from "./hooks/useAccounts";
 import { installIOSHaptics } from "./lib/haptics";
 import { startAppUpdates } from "./lib/appUpdate";
+import { installFocusRefresh } from "./lib/sync";
 
 installIOSHaptics();
 startAppUpdates();
+installFocusRefresh();
 
 const queryClient = new QueryClient();
 

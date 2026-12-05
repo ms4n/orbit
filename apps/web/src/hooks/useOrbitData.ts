@@ -21,6 +21,10 @@ import {
   loadBootstrapCache,
   saveBootstrapCache,
 } from "../lib/offline-queue";
+import { announceTasksChanged, onTasksChangedElsewhere } from "../lib/sync";
+
+/** While a window is on screen, it also checks for changes made on other devices this often. */
+const BACKGROUND_REFRESH_MS = 60_000;
 
 export const BOOTSTRAP_KEY = ["orbit", "bootstrap"] as const;
 /** Recently completed tasks, one list per project plus "all". */
@@ -138,11 +142,26 @@ export function useOrbitData() {
       qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
     };
     const onOffline = () => setIsOffline(true);
+    // Another window (the desktop quick-add, another tab) saved something.
+    const stopListening = onTasksChangedElsewhere(() => {
+      qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      qc.invalidateQueries({ queryKey: COMPLETED_KEY });
+    });
+    // A window left open (say, on a second screen) still picks up changes
+    // from the phone. focusManager would pause a TanStack interval whenever
+    // the window is not focused, so this one only checks that it is on screen.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      }
+    }, BACKGROUND_REFRESH_MS);
 
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     return () => {
+      stopListening();
+      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
@@ -203,6 +222,7 @@ export function useOrbitData() {
       }
       return { prev };
     },
+    onSuccess: () => announceTasksChanged(),
     onError: (_err, _vars, ctx) => {
       if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
     },

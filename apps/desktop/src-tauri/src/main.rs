@@ -147,6 +147,17 @@ fn hide_quick_add(app: AppHandle) {
     let _ = app.run_on_main_thread(move || hide_quick(&handle));
 }
 
+/// A window saved a task: the other windows refresh. The windows may not
+/// share a BroadcastChannel, so the page asks the app to pass it on.
+#[tauri::command]
+fn tasks_changed(app: AppHandle, webview: tauri::Webview) {
+    for (label, window) in app.webview_windows() {
+        if label != webview.label() {
+            let _ = window.eval("window.dispatchEvent(new Event('orbit:tasks-changed'))");
+        }
+    }
+}
+
 #[tauri::command]
 fn quick_add_ready() {
     #[cfg(debug_assertions)]
@@ -274,7 +285,7 @@ fn main() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![hide_quick_add, quick_add_ready, open_external])
+        .invoke_handler(tauri::generate_handler![hide_quick_add, quick_add_ready, open_external, tasks_changed])
         .setup(move |app| {
             let handle = app.handle();
             build_main(handle)?;

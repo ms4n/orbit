@@ -33,6 +33,7 @@ import { nextProjectColor } from "./lib/colors";
 import { VoiceDock } from "./features/assistant";
 import { TrashView } from "./views/TrashView";
 import { haptic } from "./lib/haptics";
+import { announceTasksChanged } from "./lib/sync";
 
 export function App() {
   const {
@@ -533,7 +534,10 @@ export function App() {
       />
 
       <VoiceDock
-        onApplied={() => void bootstrapQuery.refetch()}
+        onApplied={() => {
+          void bootstrapQuery.refetch();
+          announceTasksChanged();
+        }}
         hidden={multiSelectedIds.size > 0 || (!isDesktop && !!selectedTask)}
         shortcutsEnabled={
           !(quickCaptureOpen || commandPaletteOpen || rescheduleOpen || viewBuilderOpen || settingsOpen || helpOpen)
