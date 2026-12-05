@@ -10,7 +10,7 @@ import { Placeholder } from "@tiptap/extensions";
 import { NotesToolbar, insertAttachment } from "./NotesToolbar";
 import { useStoredHeight } from "./useStoredHeight";
 import { TabIndent } from "./tabIndent";
-import { BlankLineParagraph, trimTrailingBlankLines } from "./blankLines";
+import { BackslashHardBreak, BlankLineParagraph, textToParagraphs, trimTrailingBlankLines } from "./blankLines";
 import "./notes-editor.css";
 
 interface NotesEditorProps {
@@ -53,10 +53,12 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
       StarterKit.configure({
         // Replaced by BlankLineParagraph, which keeps blank lines.
         paragraph: false,
+        hardBreak: false,
         heading: { levels: [1, 2, 3] },
         link: { openOnClick: true, autolink: true, linkOnPaste: true },
       }),
       BlankLineParagraph,
+      BackslashHardBreak,
       TaskList,
       TaskItem.configure({ nested: true }),
       Table.configure({ resizable: false }),
@@ -79,6 +81,8 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
         // Tab indents inside the editor, so say how to move on.
         "aria-description": "Tab indents. Press Escape, then Tab, to leave the notes.",
       },
+      // Plain-text paste (no HTML on the clipboard) keeps its blank lines.
+      clipboardTextParser: (text, _context, _plain, view) => textToParagraphs(text, view),
       handleDrop: (view, event, _slice, moved) => {
         const files = Array.from(event.dataTransfer?.files ?? []);
         if (moved || files.length === 0 || !editorRef.current) return false;

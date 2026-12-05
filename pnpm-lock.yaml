@@ -53,6 +53,9 @@ importers:
       '@tanstack/react-query':
         specifier: ^5.64.2
         version: 5.108.4(@types/react@19.3.3)(react@19.3.1)
+      '@tiptap/extension-hard-break':
+        specifier: ^3.35.1
+        version: 3.35.1(@tiptap/core@3.35.1(@tiptap/pm@3.35.1))
       '@tiptap/extension-highlight':
         specifier: ^3.35.1
         version: 3.35.1(@tiptap/core@3.35.1(@tiptap/pm@3.35.1))
