@@ -598,3 +598,10 @@ body,
     background: var(--bg-canvas);
   }
 }
+
+/* A sidebar list a dragged task row is over (TaskListView). */
+[data-task-drop][data-drop-over] {
+  background-color: color-mix(in srgb, var(--accent-primary) 14%, transparent) !important;
+  box-shadow: inset 0 0 0 1.5px var(--accent-primary);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}

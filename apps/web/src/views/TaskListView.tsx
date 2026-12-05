@@ -13,6 +13,7 @@ import {
   useSensors,
   type CollisionDetection,
   type DragEndEvent,
+  type DragMoveEvent,
   type DragOverEvent,
   type DragStartEvent,
   type DropAnimation,
@@ -420,6 +421,14 @@ export function TaskListView({
   const previewRef = useRef(preview);
   previewRef.current = preview;
   const justMovedRef = useRef(false);
+  // The pointer has left the list (towards the sidebar): the row floats
+  // freely and no group takes it; `dropTarget` is the sidebar list under it.
+  const listRef = useRef<HTMLDivElement>(null);
+  const outsideRef = useRef(false);
+  const dropTargetRef = useRef<HTMLElement | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const collision: CollisionDetection = (args) => (outsideRef.current ? [] : pointerThenClosest(args));
+  const followPointer: Modifier = (args) => (outsideRef.current ? args.transform : lockToVertical(args));
   const justDroppedRef = useRef(false);
   const clearTimerRef = useRef<number | undefined>(undefined);
 
@@ -458,7 +467,54 @@ export function TaskListView({
     return (!!a.categoryGroup && !!b.categoryGroup) || (a.sectionId !== undefined && b.sectionId !== undefined);
   };
 
+  const setTargetEl = (el: HTMLElement | null) => {
+    if (dropTargetRef.current === el) return;
+    dropTargetRef.current?.removeAttribute("data-drop-over");
+    el?.setAttribute("data-drop-over", "");
+    dropTargetRef.current = el;
+    setDropTarget(el?.dataset.taskDrop ?? null);
+  };
+
+  const handleDragMove = ({ activatorEvent, delta }: DragMoveEvent) => {
+    const start = activatorEvent as MouseEvent;
+    const rect = listRef.current?.getBoundingClientRect();
+    if (typeof start.clientX !== "number" || !rect) return; // keyboard drags stay in the list
+    const x = start.clientX + delta.x;
+    const y = start.clientY + delta.y;
+    outsideRef.current = x < rect.left - 12 || x > rect.right + 12;
+    const el = outsideRef.current
+      ? (document.elementsFromPoint(x, y).find((n) => n instanceof HTMLElement && n.closest("[data-task-drop]")) as
+          | HTMLElement
+          | undefined)
+      : undefined;
+    setTargetEl((el?.closest("[data-task-drop]") as HTMLElement | null) ?? null);
+  };
+
+  /** What dropping on a sidebar list changes, or null if the task is already there. */
+  const patchFor = (task: Task, target: string): UpdateTaskInput | null => {
+    if (target === "inbox") {
+      if (!task.projectId && !task.scheduledDate) return null;
+      return { projectId: null, sectionId: null, scheduledDate: null, scheduledTime: null };
+    }
+    if (target === "today") return task.scheduledDate === todayIso ? null : { scheduledDate: todayIso };
+    if (target === "upcoming") {
+      const tomorrow = addDays(todayIso, 1);
+      return task.scheduledDate === tomorrow ? null : { scheduledDate: tomorrow };
+    }
+    if (target === "waiting") return task.status === "waiting" ? null : { status: "waiting" };
+    if (target.startsWith("project:")) {
+      const projectId = target.slice("project:".length);
+      return task.projectId === projectId ? null : { projectId, sectionId: null };
+    }
+    return null;
+  };
+
   const endDrag = () => {
+    outsideRef.current = false;
+    // Only the highlight goes; `dropTarget` stays until the next drag so the
+    // overlay knows not to fly back (see DragOverlay below).
+    dropTargetRef.current?.removeAttribute("data-drop-over");
+    dropTargetRef.current = null;
     setActiveId(null);
     document.body.style.removeProperty("cursor");
     justDroppedRef.current = true;
@@ -467,6 +523,7 @@ export function TaskListView({
 
   const handleDragStart = ({ active }: DragStartEvent) => {
     window.clearTimeout(clearTimerRef.current);
+    setDropTarget(null);
     setActiveId(String(active.id));
     setPreview(layout);
     document.body.style.cursor = "grabbing";
@@ -500,7 +557,19 @@ export function TaskListView({
   };
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    const sidebarTarget = dropTargetRef.current?.dataset.taskDrop;
     endDrag();
+    if (!sidebarTarget) setDropTarget(null);
+    if (sidebarTarget) {
+      setPreview(null);
+      const task = taskById.get(String(active.id));
+      const patch = task ? patchFor(task, sidebarTarget) : null;
+      if (task && patch) {
+        haptic("medium");
+        onUpdateTask?.(task.id, { ...patch, version: task.version });
+      }
+      return;
+    }
     let l = previewRef.current;
     const activeKey = String(active.id);
     let container = l ? containerOf(activeKey, l) : undefined;
@@ -556,6 +625,7 @@ export function TaskListView({
 
   const handleDragCancel = () => {
     endDrag();
+    setDropTarget(null);
     setPreview(null);
   };
 
@@ -739,13 +809,15 @@ export function TaskListView({
           ) : (
             <DndContext
               sensors={sensors}
-              collisionDetection={pointerThenClosest}
+              collisionDetection={collision}
               onDragStart={handleDragStart}
+              onDragMove={handleDragMove}
               onDragOver={handleDragOver}
               onDragEnd={handleDragEnd}
               onDragCancel={handleDragCancel}
             >
               <div
+                ref={listRef}
                 className="space-y-6"
                 // A drop ends with a mouseup; don't let it also open a row.
                 onClickCapture={(e) => {
@@ -866,10 +938,14 @@ export function TaskListView({
                 })}
               </div>
               {createPortal(
-                <DragOverlay dropAnimation={DROP_ANIMATION} modifiers={[lockToVertical]} zIndex={60}>
+                // Dropped on a sidebar list, the row leaves this view: no fly-back.
+                <DragOverlay dropAnimation={dropTarget ? null : DROP_ANIMATION} modifiers={[followPointer]} zIndex={60}>
                   {activeTask ? (
                     <div
-                      className="rounded-[var(--radius-row)] bg-[var(--bg-elevated)] cursor-grabbing scale-[1.015]"
+                      className={cn(
+                        "rounded-[var(--radius-row)] bg-[var(--bg-elevated)] cursor-grabbing transition-[scale,opacity] duration-150",
+                        dropTarget ? "scale-[0.9] opacity-80" : "scale-[1.015]"
+                      )}
                       style={{ boxShadow: "var(--shadow-popover)" }}
                     >
                       <TaskRow

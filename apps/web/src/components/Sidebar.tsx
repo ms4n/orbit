@@ -149,6 +149,8 @@ export function Sidebar({
               <button
                 key={item.key}
                 type="button"
+                // A task row dragged here moves to this list (TaskListView).
+                data-task-drop={item.key === "all" ? undefined : item.key}
                 onClick={() => onSelectRoute({ kind: item.key })}
                 style={{
                   backgroundColor: active ? "var(--bg-active)" : undefined,
@@ -319,6 +321,7 @@ function ProjectRow({
     >
       <button
         type="button"
+        data-task-drop={`project:${project.id}`}
         onClick={onSelect}
         style={{ backgroundColor: active || menuOpen ? "var(--bg-active)" : undefined }}
         className="w-full flex items-center gap-2.5 pl-2.5 pr-8 py-1.5 rounded-[8px] orbit-nav-item text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
