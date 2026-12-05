@@ -3,6 +3,7 @@ import type {
   ApiToken,
   BootstrapPayload,
   BulkUpdateTasksInput,
+  Category,
   CreateProjectInput,
   CreateSectionInput,
   CreateTaskInput,
@@ -184,6 +185,28 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name, color }),
     }),
+
+  createCategory: (name: string, color?: string) =>
+    request<{ category: Category }>("/api/v1/categories", {
+      method: "POST",
+      body: JSON.stringify({ name, color }),
+    }),
+
+  updateCategory: (id: string, patch: { name?: string; color?: string; sortOrder?: string }) =>
+    request<{ category: Category }>(`/api/v1/categories/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  deleteCategory: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/categories/${id}`, { method: "DELETE" }),
+
+  /** AI proposes categories from the open tasks (when there are none) and sorts every task. */
+  suggestCategories: () =>
+    request<{ categories: Category[]; sorted: number }>("/api/v1/categories/suggest", { method: "POST" }),
+
+  /** AI sorts every open task without a category into the existing ones. */
+  sortCategories: () => request<{ sorted: number }>("/api/v1/categories/sort", { method: "POST" }),
 
   createSavedView: (input: { name: string; color?: string; filterAst: FilterGroup; pinned?: boolean }) =>
     request<{ view: SavedView }>("/api/v1/views", {

@@ -37,6 +37,23 @@ export const sections = sqliteTable(
   })
 );
 
+/** One per task, for sorting and filtering (see migrations/0004_categories.sql). */
+export const categories = sqliteTable(
+  "categories",
+  {
+    id: text("id").primaryKey(),
+    userId: userId(),
+    name: text("name").notNull(),
+    color: text("color").notNull().default("#8E8E93"),
+    sortOrder: text("sort_order").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => ({
+    namePerAccount: unique().on(table.userId, table.name),
+  })
+);
+
 export const tasks = sqliteTable(
   "tasks",
   {
@@ -47,6 +64,7 @@ export const tasks = sqliteTable(
     status: text("status").notNull().default("open"),
     priority: integer("priority").notNull().default(3),
     projectId: text("project_id").references(() => projects.id, { onDelete: "set null" }),
+    categoryId: text("category_id").references(() => categories.id, { onDelete: "set null" }),
     sectionId: text("section_id"),
     parentTaskId: text("parent_task_id"),
     scheduledDate: text("scheduled_date"),

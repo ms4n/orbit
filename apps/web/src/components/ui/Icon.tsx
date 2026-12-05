@@ -57,6 +57,7 @@ import {
   Upload04Icon,
   UserAdd01Icon,
   WifiOff01Icon,
+  AiMagicIcon,
 } from "@hugeicons/core-free-icons";
 
 /**
@@ -145,6 +146,7 @@ export const Repeat = makeIcon(RepeatIcon, "Repeat");
 export const RotateCcw = makeIcon(RotateLeft01Icon, "RotateCcw");
 export const Search = makeIcon(Search01Icon, "Search");
 export const Settings = makeIcon(Settings01Icon, "Settings");
+export const Sparkles = makeIcon(AiMagicIcon, "Sparkles");
 export const Square = makeIcon(StopIcon, "Square");
 export const Sun = makeIcon(Sun03Icon, "Sun");
 export const SunMedium = makeIcon(Sun01Icon, "SunMedium");

@@ -8,6 +8,8 @@ import { INDICATOR_SPRING, PANEL_TRANSITION } from "../lib/motion";
 import { BoardGlyph, CalendarGlyph, ListGlyph } from "../components/ui/ViewIcons";
 import { AccountMenuButton } from "../components/AccountMenuButton";
 import { useCollapsedSections } from "../hooks/useCollapsedSections";
+import { UNCATEGORIZED, useCategoryFilter } from "../hooks/useCategoryFilter";
+import { CategoryBar } from "../components/CategoryBar";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import {
   InlineAddTask,
@@ -23,6 +25,7 @@ import {
   isWithinNext48Hours,
   midpointOrder,
   parseLocalDate,
+  type Category,
   type Project,
   type SavedView,
   type Section,
@@ -47,6 +50,7 @@ import {
 import { KanbanView } from "./KanbanView";
 import { CalendarView } from "./CalendarView";
 import { haptic } from "../lib/haptics";
+import { cssColor } from "../lib/colors";
 
 export interface TaskSection {
   id: string;
@@ -60,6 +64,12 @@ export interface TaskSection {
   sectionId?: string | null;
   /** Project color dot shown in the section header (All view). */
   color?: string;
+  /**
+   * A category group (Inbox): it folds, and dropping a task on it moves the
+   * task there. `categoryId` is null for "Uncategorized".
+   */
+  categoryGroup?: boolean;
+  categoryId?: string | null;
 }
 
 function SortableTaskRow(props: Parameters<typeof TaskRow>[0]) {
@@ -83,6 +93,8 @@ export function buildSections(
     savedView?: SavedView;
     /** Projects in sidebar order; used by the "all" view to group tasks. */
     projects?: Project[];
+    /** The Inbox is grouped by these, when there are any. */
+    categories?: Category[];
   }
 ): { sections: TaskSection[]; flatTasks: Task[] } {
   const topTasks = tasks.filter((t) => !t.parentTaskId);
@@ -103,7 +115,23 @@ export function buildSections(
       sections.push({ id: "all:none", label: "No Project", tasks: unassigned });
     }
   } else if (kind === "inbox") {
-    sections = [{ id: "inbox", label: "", tasks: topTasks.filter((t) => !t.projectId && !t.scheduledDate) }];
+    const inbox = topTasks.filter((t) => !t.projectId && !t.scheduledDate);
+    const cats = options?.categories ?? [];
+    if (cats.length === 0) {
+      sections = [{ id: "inbox", label: "", tasks: inbox }];
+    } else {
+      const known = new Set(cats.map((c) => c.id));
+      for (const c of cats) {
+        const catTasks = inbox.filter((t) => t.categoryId === c.id);
+        if (catTasks.length > 0) {
+          sections.push({ id: `cat:${c.id}`, label: c.name, tasks: catTasks, color: c.color, categoryGroup: true, categoryId: c.id });
+        }
+      }
+      const rest = inbox.filter((t) => !t.categoryId || !known.has(t.categoryId));
+      if (rest.length > 0) {
+        sections.push({ id: "cat:none", label: "Uncategorized", tasks: rest, categoryGroup: true, categoryId: null });
+      }
+    }
   } else if (kind === "waiting") {
     sections = [{ id: "waiting", label: "", tasks: topTasks.filter((t) => t.status === "waiting") }];
   } else if (kind === "saved-view" && options?.savedView) {
@@ -206,6 +234,14 @@ interface TaskListViewProps {
   onReopenTask: (id: string) => void;
   onReorderTask: (id: string, newSortOrder: string, version: number) => void;
   onMoveStatus: (id: string, status: TaskStatus, version: number) => void;
+  categories?: Category[];
+  /** AI: suggest categories (none yet) or sort the uncategorized tasks. */
+  onSortWithAI?: () => void;
+  sortingCategories?: boolean;
+  sortCategoriesError?: string | null;
+  onCreateCategory?: (name: string) => void;
+  onRenameCategory?: (id: string, name: string) => void;
+  onDeleteCategory?: (id: string) => void;
 }
 
 const EMPTY_COPY: Record<string, string> = {
@@ -218,16 +254,22 @@ const EMPTY_COPY: Record<string, string> = {
   "saved-view": "No tasks match this filter.",
 };
 
+const shownIn = (sections: TaskSection[], keep: (t: Task) => boolean): TaskSection[] =>
+  sections
+    .map((s) => ({ ...s, tasks: s.tasks.filter(keep) }))
+    // Category groups emptied by the filter go; other sections keep their place.
+    .filter((s) => !s.categoryGroup || s.tasks.length > 0);
+
 export function TaskListView({
   routeKind,
   title,
   titleColor,
-  sections,
-  flatTasks,
+  sections: allSections,
+  flatTasks: allFlatTasks,
   subtasksMap,
   projectMap,
   todayIso,
-  calendarTasks,
+  calendarTasks: allCalendarTasks,
   onCreateOnDate,
   focusedTaskId,
   selectedTaskId,
@@ -250,7 +292,40 @@ export function TaskListView({
   onReopenTask,
   onReorderTask,
   onMoveStatus,
+  categories = [],
+  onSortWithAI,
+  sortingCategories = false,
+  sortCategoriesError,
+  onCreateCategory,
+  onRenameCategory,
+  onDeleteCategory,
 }: TaskListViewProps) {
+  // Category filter, remembered per view. Ids of deleted categories are ignored.
+  const filterKey = `${routeKind}:${activeProjectId ?? (routeKind === "saved-view" ? title : "")}`;
+  const categoryFilter = useCategoryFilter(filterKey);
+  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+  const categoryOf = (t: Task) => (t.categoryId && categoryById.has(t.categoryId) ? t.categoryId : null);
+  const activeFilter = useMemo(
+    () => new Set([...categoryFilter.selected].filter((id) => id === UNCATEGORIZED || categoryById.has(id))),
+    [categoryFilter.selected, categoryById]
+  );
+  const keep = (t: Task) => activeFilter.size === 0 || activeFilter.has(categoryOf(t) ?? UNCATEGORIZED);
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of allFlatTasks) {
+      const key = t.categoryId && categoryById.has(t.categoryId) ? t.categoryId : UNCATEGORIZED;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [allFlatTasks, categoryById]);
+  const filtering = activeFilter.size > 0;
+  const sections = filtering ? shownIn(allSections, keep) : allSections;
+  const flatTasks = filtering ? allFlatTasks.filter(keep) : allFlatTasks;
+  const calendarTasks = filtering ? allCalendarTasks.filter(keep) : allCalendarTasks;
+  const groupedByCategory = allSections.some((s) => s.categoryGroup);
+  const showCategoryBar =
+    !!onSortWithAI && (categories.length > 0 || (routeKind === "inbox" && allFlatTasks.length > 0));
+
   const [displayMode, setDisplayMode] = useState<"list" | "kanban" | "calendar">("list");
   const [addingSection, setAddingSection] = useState(false);
   const [sectionName, setSectionName] = useState("");
@@ -268,7 +343,7 @@ export function TaskListView({
   };
   const hasProjectSections = sections.some((sec) => sec.sectionId !== undefined);
   const isFolded = (sec: TaskSection) =>
-    sec.sectionId !== undefined && collapsedSections.isCollapsed(sec.id);
+    (sec.sectionId !== undefined || !!sec.categoryGroup) && collapsedSections.isCollapsed(sec.id);
   // Folded sections' rows aren't mounted, so keep them out of the sortable list.
   const sortableIds = useMemo(
     () => sections.filter((sec) => !isFolded(sec)).flatMap((sec) => sec.tasks.map((t) => t.id)),
@@ -287,6 +362,7 @@ export function TaskListView({
     }
     const { active, over } = event;
     if (!over || active.id === over.id) return;
+    if (groupedByCategory && moveToCategory(String(active.id), String(over.id))) return;
     const oldIdx = flatTasks.findIndex((t) => t.id === active.id);
     const newIdx = flatTasks.findIndex((t) => t.id === over.id);
     if (oldIdx === -1 || newIdx === -1) return;
@@ -298,6 +374,22 @@ export function TaskListView({
         ? flatTasks[newIdx + (newIdx > oldIdx ? 1 : 0)]?.sortOrder ?? null
         : null;
     onReorderTask(moved.id, midpointOrder(prev, next), moved.version);
+  };
+
+  /**
+   * Inbox grouped by category: dropping a task on another group (its header
+   * or one of its rows) moves the task to that category. True if it did.
+   */
+  const moveToCategory = (taskId: string, overId: string): boolean => {
+    const groupOf = (id: string) => sections.find((s) => s.categoryGroup && s.tasks.some((t) => t.id === id));
+    const target = overId.startsWith(SECTION_HEAD_PREFIX)
+      ? sections.find((s) => s.id === overId.slice(SECTION_HEAD_PREFIX.length))
+      : groupOf(overId);
+    if (!target?.categoryGroup) return false;
+    if (groupOf(taskId) === target) return false;
+    haptic("light");
+    onUpdateTask?.(taskId, { categoryId: target.categoryId ?? null });
+    return true;
   };
 
   /** Reorders within a section, or moves a task to another section. */
@@ -442,6 +534,26 @@ export function TaskListView({
             </motion.button>
           </div>
         </div>
+        {showCategoryBar && (
+          <div className="mt-2.5 max-md:mt-2 -mx-1">
+            <CategoryBar
+              // A fresh bar per view, so it starts scrolled to "All".
+              key={filterKey}
+              categories={categories}
+              counts={categoryCounts}
+              total={allFlatTasks.length}
+              selected={activeFilter}
+              onToggle={categoryFilter.toggle}
+              onClear={categoryFilter.clear}
+              onSortWithAI={() => onSortWithAI?.()}
+              sorting={sortingCategories}
+              sortError={sortCategoriesError}
+              onCreate={(name) => onCreateCategory?.(name)}
+              onRename={(id, name) => onRenameCategory?.(id, name)}
+              onDelete={(id) => onDeleteCategory?.(id)}
+            />
+          </div>
+        )}
       </StickyBlurHeader>
 
       {displayMode === "kanban" ? (
@@ -470,7 +582,9 @@ export function TaskListView({
           {totalCount === 0 && sections.length <= 1 ? (
             <div className="py-14 text-center space-y-1.5">
               <p className="text-[14px] text-[var(--text-secondary)]">
-                {EMPTY_COPY[routeKind] ?? "All clear."}
+                {filtering && allFlatTasks.length > 0
+                  ? "Nothing in these categories."
+                  : EMPTY_COPY[routeKind] ?? "All clear."}
               </p>
               <p className="md:hidden orbit-meta text-[var(--text-tertiary)]">
                 Tap + to capture, or hold the orb to talk.
@@ -490,6 +604,7 @@ export function TaskListView({
                           key={task.id}
                           task={task}
                           projects={projects ?? []}
+                          categories={categories}
                           todayIso={todayIso}
                           onOpen={(id) => onSelectTask(id, false)}
                           onComplete={onCompleteTask}
@@ -503,6 +618,10 @@ export function TaskListView({
                             task.projectId && routeKind !== "project" && routeKind !== "all"
                               ? projectMap.get(task.projectId)
                               : undefined
+                          }
+                          category={
+                            // The Inbox's groups already say which category a row is in.
+                            !groupedByCategory && task.categoryId ? categoryById.get(task.categoryId) : undefined
                           }
                           subtasks={subtasksMap.get(task.id)}
                           onOpenTask={(id) => onSelectTask(id, false)}
@@ -519,6 +638,40 @@ export function TaskListView({
                       ))}
                     </div>
                   );
+
+                  if (section.categoryGroup) {
+                    const folded = isFolded(section);
+                    const catId = section.categoryId;
+                    return (
+                      <section key={section.id} className="space-y-1">
+                        <ProjectSectionHeader
+                          id={section.id}
+                          title={section.label}
+                          count={section.tasks.length}
+                          collapsed={folded}
+                          editable={!!catId}
+                          dotColor={section.color ? cssColor(section.color) : undefined}
+                          onToggle={() => collapsedSections.toggle(section.id)}
+                          onRename={(name) => catId && onRenameCategory?.(catId, name)}
+                          onDelete={() => catId && onDeleteCategory?.(catId)}
+                        />
+                        <AnimatePresence initial={false}>
+                          {!folded && (
+                            <motion.div
+                              key="rows"
+                              initial={{ height: 0, opacity: 0 }}
+                              animate={{ height: "auto", opacity: 1 }}
+                              exit={{ height: 0, opacity: 0 }}
+                              transition={PANEL_TRANSITION}
+                              className="overflow-hidden"
+                            >
+                              {rows}
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </section>
+                    );
+                  }
 
                   if (section.sectionId === undefined) {
                     return (

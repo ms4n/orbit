@@ -16,6 +16,8 @@ interface ProjectSectionHeaderProps {
   collapsed: boolean;
   /** False for the built-in "General" group, which can't be renamed or deleted. */
   editable: boolean;
+  /** Colour dot before the name (category groups). */
+  dotColor?: string;
   onToggle: () => void;
   onRename: (name: string) => void;
   onDelete: () => void;
@@ -32,6 +34,7 @@ export function ProjectSectionHeader({
   count,
   collapsed,
   editable,
+  dotColor,
   onToggle,
   onRename,
   onDelete,
@@ -93,6 +96,9 @@ export function ProjectSectionHeader({
         </motion.span>
       </button>
 
+      {dotColor && (
+        <span aria-hidden className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: dotColor }} />
+      )}
       {editing ? (
         <input
           autoFocus

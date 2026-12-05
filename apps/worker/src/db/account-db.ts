@@ -62,9 +62,10 @@ export class AccountDb {
     table: T,
     set: Omit<SQLiteUpdateSetSource<T>, "userId">,
     column: SQLiteColumn,
-    ids: readonly string[]
+    ids: readonly string[],
+    ...conds: Cond[]
   ) {
-    for (const part of chunk(ids)) await this.update(table, set, inArray(column, [...part]));
+    for (const part of chunk(ids)) await this.update(table, set, inArray(column, [...part]), ...conds);
   }
 
   /** INSERT with user_id set to this account (it can't be passed in). */

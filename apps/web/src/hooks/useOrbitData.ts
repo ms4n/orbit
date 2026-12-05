@@ -198,6 +198,7 @@ export function useOrbitData() {
           status: input.status ?? "open",
           priority: input.priority ?? 3,
           projectId: input.projectId ?? null,
+          categoryId: input.categoryId ?? null,
           sectionId: input.sectionId ?? null,
           parentTaskId: input.parentTaskId ?? null,
           scheduledDate: input.scheduledDate ?? null,
@@ -487,6 +488,67 @@ export function useOrbitData() {
     onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
   });
 
+  /** Changes made through categories: refresh, and tell the other windows. */
+  const afterCategoryChange = () => {
+    qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    announceTasksChanged();
+  };
+
+  const createCategory = useMutation({
+    mutationFn: (name: string) => api.createCategory(name),
+    onSettled: afterCategoryChange,
+  });
+
+  const updateCategory = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: { name?: string; color?: string; sortOrder?: string } }) =>
+      api.updateCategory(id, patch),
+    onMutate: async ({ id, patch }) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          categories: (prev.categories ?? []).map((c) => (c.id === id ? { ...c, ...patch } : c)),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: afterCategoryChange,
+  });
+
+  /** Deletes a category; its tasks become uncategorized. */
+  const deleteCategory = useMutation({
+    mutationFn: (id: string) => api.deleteCategory(id),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          categories: (prev.categories ?? []).filter((c) => c.id !== id),
+          tasks: prev.tasks.map((t) => (t.categoryId === id ? { ...t, categoryId: null } : t)),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: afterCategoryChange,
+  });
+
+  /** AI: proposes categories when there are none, otherwise sorts uncategorized tasks. */
+  const sortWithAI = useMutation({
+    mutationFn: async (hasCategories: boolean) => {
+      if (hasCategories) return { sorted: (await api.sortCategories()).sorted };
+      return { sorted: (await api.suggestCategories()).sorted };
+    },
+    onSettled: afterCategoryChange,
+  });
+
   const createReminder = useMutation({
     mutationFn: ({ taskId, remindAt }: { taskId: string; remindAt: string }) =>
       api.createReminder(taskId, remindAt),
@@ -531,6 +593,10 @@ export function useOrbitData() {
     deleteSection,
     createSavedView,
     deleteSavedView,
+    createCategory,
+    updateCategory,
+    deleteCategory,
+    sortWithAI,
     createReminder,
     deleteReminder,
   };

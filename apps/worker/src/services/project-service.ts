@@ -22,6 +22,7 @@ import {
 import {
   activityLog,
   apiTokens,
+  categories,
   labels,
   projects,
   pushSubscriptions,
@@ -293,12 +294,13 @@ export class ProjectService {
 
   // Export & Import (Phase 3)
   async exportWorkspace() {
-    const [allProjects, allSections, allLabels, allTasks, allViews] = await this.db.batch([
+    const [allProjects, allSections, allLabels, allTasks, allViews, allCategories] = await this.db.batch([
       this.db.select(projects),
       this.db.select(sections),
       this.db.select(labels),
       this.db.select(tasks, isNull(tasks.deletedAt)),
       this.db.select(savedViews),
+      this.db.select(categories),
     ]);
     const strip = <T extends { userId: string }>({ userId: _u, ...r }: T) => r;
     return {
@@ -307,6 +309,7 @@ export class ProjectService {
       projects: allProjects.map(strip),
       sections: allSections.map(strip),
       labels: allLabels.map(strip),
+      categories: allCategories.map(strip),
       tasks: allTasks.map(strip),
       savedViews: allViews.map(strip),
     };

@@ -9,6 +9,7 @@ import {
   parseRecurrenceRule,
   type CreateTaskInput,
   type Label,
+  type Category,
   type Project,
   type Reminder,
   type Section,
@@ -35,6 +36,7 @@ interface TaskInspectorProps {
   projects: Project[];
   sections: Section[];
   allLabels: Label[];
+  categories?: Category[];
   onClose: () => void;
   onUpdate: (id: string, data: UpdateTaskInput) => void;
   onCreateLabel: (name: string) => Promise<Label>;
@@ -59,6 +61,7 @@ export function TaskInspector({
   projects,
   sections,
   allLabels,
+  categories = [],
   onClose,
   onUpdate,
   onCreateLabel,
@@ -151,7 +154,9 @@ export function TaskInspector({
 
   const project = projects.find((p) => p.id === task.projectId);
   const todayIso = getLocalToday();
+  const category = categories.find((c) => c.id === task.categoryId);
   const summary = [
+    category?.name,
     task.scheduledDate && formatFriendlyDate(task.scheduledDate, todayIso),
     task.deadline && `Due ${formatFriendlyDate(task.deadline, todayIso)}`,
     task.status === "waiting" && "Waiting",
@@ -428,6 +433,22 @@ export function TaskInspector({
               <option value="monthly">Monthly</option>
             </Select>
           </FieldLabel>
+
+          {categories.length > 0 && (
+            <FieldLabel label="Category">
+              <Select
+                value={task.categoryId ?? ""}
+                onChange={(e) =>
+                  onUpdate(task.id, { categoryId: e.target.value || null, version: task.version })
+                }
+              >
+                <option value="">None</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </Select>
+            </FieldLabel>
+          )}
 
           {projectSections.length > 0 && (
             <FieldLabel label="Section">

@@ -17,6 +17,16 @@ export interface Label {
   createdAt: string;
 }
 
+/** A task's category: one per task, suggested and assigned by AI, editable. */
+export interface Category {
+  id: string;
+  name: string;
+  color: string;
+  sortOrder: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -43,6 +53,7 @@ export interface Task {
   status: TaskStatus;
   priority: TaskPriority;
   projectId: string | null;
+  categoryId: string | null;
   sectionId: string | null;
   parentTaskId: string | null;
   scheduledDate: string | null;
@@ -122,7 +133,7 @@ export interface ApiToken {
 
 export interface ActivityLogEntry {
   id: string;
-  entityType: "task" | "project" | "label" | "view";
+  entityType: "task" | "project" | "label" | "view" | "category";
   entityId: string;
   action: string;
   source: TaskSource;
@@ -155,6 +166,7 @@ export interface BootstrapPayload {
   projects: Project[];
   sections: Section[];
   labels: Label[];
+  categories: Category[];
   savedViews: SavedView[];
   reminders: Reminder[];
   syncedAt: string;

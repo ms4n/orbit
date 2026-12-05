@@ -3,6 +3,7 @@ import { zValidator } from "@hono/zod-validator";
 import {
   bulkUpdateTasksSchema,
   createApiTokenSchema,
+  createCategorySchema,
   createLabelSchema,
   createProjectSchema,
   createReminderSchema,
@@ -12,6 +13,7 @@ import {
   importPayloadSchema,
   pushSubscribeSchema,
   taskQuerySchema,
+  updateCategorySchema,
   updateProjectSchema,
   updateSectionSchema,
   updateTaskSchema,
@@ -21,6 +23,13 @@ import { requireAuth } from "../middleware/auth";
 import { idempotencyMiddleware } from "../middleware/idempotency";
 import { ProjectService } from "../services/project-service";
 import { HttpError, TaskService } from "../services/task-service";
+import { CategoryService } from "../services/category-service";
+import { sortTasks, suggestAndSort, withinTime } from "../assistant/categorize";
+import { createChatProvider } from "../assistant/providers";
+import { AssistantError } from "../assistant/types";
+
+/** How long creating a task waits for AI to pick its category. */
+const AUTO_SORT_WAIT_MS = 6_000;
 
 export const apiRoutes = new Hono<AppBindings>();
 
@@ -33,6 +42,7 @@ apiRoutes.onError((err, c) => {
   if (err instanceof HttpError) {
     return c.json({ error: err.message }, err.status as 400 | 403 | 404 | 409 | 500);
   }
+  if (err instanceof AssistantError) return c.json({ error: err.message }, err.status);
   console.error("[Orbit API Error]", err);
   return c.json({ error: "Internal Server Error" }, 500);
 });
@@ -58,8 +68,27 @@ apiRoutes.get("/tasks", zValidator("query", taskQuerySchema), async (c) => {
 });
 
 apiRoutes.post("/tasks", zValidator("json", createTaskSchema), async (c) => {
-  const svc = new TaskService(c.get("db"));
-  return c.json({ task: await svc.createTask(c.req.valid("json"), "manual") }, 201);
+  const db = c.get("db");
+  const svc = new TaskService(db);
+  const input = c.req.valid("json");
+  let task = await svc.createTask(input, "manual");
+  // No category given: AI picks one, if the account has categories. A slow
+  // or failing AI never blocks the save; the task just stays uncategorized
+  // (or picks up its category a moment later).
+  if (input.categoryId === undefined && !input.parentTaskId) {
+    try {
+      const work = sortTasks(db, createChatProvider(c.env), [task.id]).catch((err) => {
+        console.warn("[categories] auto-sort failed", err instanceof Error ? err.message : err);
+        return 0;
+      });
+      c.executionCtx.waitUntil(work);
+      if (await withinTime(work, AUTO_SORT_WAIT_MS)) task = (await svc.getTaskById(task.id)) ?? task;
+    } catch (err) {
+      // No AI key configured: categories are manual only.
+      if (!(err instanceof AssistantError)) throw err;
+    }
+  }
+  return c.json({ task }, 201);
 });
 
 apiRoutes.post("/tasks/bulk", zValidator("json", bulkUpdateTasksSchema), async (c) => {
@@ -154,6 +183,35 @@ apiRoutes.delete("/labels/:id", async (c) => {
   const svc = new ProjectService(c.get("db"));
   await svc.deleteLabel(c.req.param("id"));
   return c.json({ ok: true });
+});
+
+// Categories (one per task; AI suggests and sorts, the user edits)
+apiRoutes.get("/categories", async (c) => {
+  return c.json({ categories: await new CategoryService(c.get("db")).list() });
+});
+
+apiRoutes.post("/categories", zValidator("json", createCategorySchema), async (c) => {
+  return c.json({ category: await new CategoryService(c.get("db")).create(c.req.valid("json")) }, 201);
+});
+
+apiRoutes.patch("/categories/:id", zValidator("json", updateCategorySchema), async (c) => {
+  const svc = new CategoryService(c.get("db"));
+  return c.json({ category: await svc.update(c.req.param("id"), c.req.valid("json")) });
+});
+
+apiRoutes.delete("/categories/:id", async (c) => {
+  await new CategoryService(c.get("db")).remove(c.req.param("id"));
+  return c.json({ ok: true });
+});
+
+/** No categories yet: AI proposes some from the open tasks and sorts every task. */
+apiRoutes.post("/categories/suggest", async (c) => {
+  return c.json(await suggestAndSort(c.get("db"), createChatProvider(c.env)));
+});
+
+/** AI sorts every open task without a category into the existing ones. */
+apiRoutes.post("/categories/sort", async (c) => {
+  return c.json({ sorted: await sortTasks(c.get("db"), createChatProvider(c.env)) });
 });
 
 // Saved Smart Views (Phase 3)

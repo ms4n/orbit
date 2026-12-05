@@ -6,6 +6,7 @@ import {
   parseRecurrenceRule,
   type BootstrapPayload,
   type BulkUpdateTasksInput,
+  type Category,
   type CreateTaskInput,
   type FilterGroup,
   type Label,
@@ -21,6 +22,7 @@ import {
 } from "@orbit/shared";
 import {
   activityLog,
+  categories,
   labels,
   projects,
   reminders,
@@ -62,8 +64,13 @@ export class TaskService {
     projectId?: string | null;
     sectionId?: string | null;
     parentTaskId?: string | null;
+    categoryId?: string | null;
     labelIds?: string[];
   }): Promise<void> {
+    if (refs.categoryId) {
+      const [cat] = await this.db.select(categories, eq(categories.id, refs.categoryId)).limit(1);
+      if (!cat) throw new HttpError(404, "Category not found");
+    }
     if (refs.projectId) {
       const [p] = await this.db.select(projects, eq(projects.id, refs.projectId)).limit(1);
       if (!p) throw new HttpError(404, "Project not found");
@@ -84,7 +91,7 @@ export class TaskService {
   }
 
   private async logActivity(
-    entityType: "task" | "project" | "label" | "view",
+    entityType: "task" | "project" | "label" | "view" | "category",
     entityId: string,
     action: string,
     source: TaskSource,
@@ -104,7 +111,7 @@ export class TaskService {
   }
 
   async getBootstrap(user: SessionUser, accounts: SessionUser[]): Promise<BootstrapPayload> {
-    const [activeTaskRows, projectRows, sectionRows, labelRows, joinRows, viewRows, reminderRows] =
+    const [activeTaskRows, projectRows, sectionRows, labelRows, joinRows, viewRows, reminderRows, categoryRows] =
       await this.db.batch([
         this.db
           .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
@@ -115,6 +122,7 @@ export class TaskService {
         this.db.select(taskLabels),
         this.db.select(savedViews).orderBy(asc(savedViews.sortOrder)),
         this.db.select(reminders, isNull(reminders.sentAt)),
+        this.db.select(categories).orderBy(asc(categories.sortOrder)),
       ]);
 
     const labelMap = new Map<string, Label>();
@@ -153,6 +161,7 @@ export class TaskService {
       projects: projectRows.map(toProject),
       sections: sectionRows.map(toSection),
       labels: labelRows.map(toLabel),
+      categories: categoryRows.map(toCategory),
       savedViews: parsedViews,
       reminders: reminderRows.map(toReminder),
       syncedAt: new Date().toISOString(),
@@ -244,6 +253,7 @@ export class TaskService {
       status: input.status ?? "open",
       priority: input.priority ?? 3,
       projectId: input.projectId ?? null,
+      categoryId: input.categoryId ?? null,
       sectionId: input.sectionId ?? null,
       parentTaskId: input.parentTaskId ?? null,
       scheduledDate: input.scheduledDate ?? null,
@@ -304,6 +314,7 @@ export class TaskService {
       projectId: input.projectId,
       sectionId: input.sectionId,
       parentTaskId: input.parentTaskId,
+      categoryId: input.categoryId,
       labelIds: input.labelIds,
     });
 
@@ -324,6 +335,7 @@ export class TaskService {
         status: nextStatus,
         priority: input.priority ?? existing.priority,
         projectId: input.projectId !== undefined ? input.projectId : existing.projectId,
+        categoryId: input.categoryId !== undefined ? input.categoryId : existing.categoryId,
         sectionId: input.sectionId !== undefined ? input.sectionId : existing.sectionId,
         parentTaskId: input.parentTaskId !== undefined ? input.parentTaskId : existing.parentTaskId,
         scheduledDate:
@@ -371,10 +383,14 @@ export class TaskService {
     if (input.patch.delete) {
       await this.db.updateIn(tasks, { deletedAt: now, updatedAt: now }, tasks.id, ownIds);
     } else {
-      if (input.patch.projectId) await this.assertOwnRefs({ projectId: input.patch.projectId });
+      await this.assertOwnRefs({
+        projectId: input.patch.projectId,
+        categoryId: input.patch.categoryId,
+      });
       const updates: Record<string, unknown> = { updatedAt: now };
       if (input.patch.scheduledDate !== undefined) updates.scheduledDate = input.patch.scheduledDate;
       if (input.patch.projectId !== undefined) updates.projectId = input.patch.projectId;
+      if (input.patch.categoryId !== undefined) updates.categoryId = input.patch.categoryId;
       if (input.patch.priority !== undefined) updates.priority = input.patch.priority;
       if (input.patch.status !== undefined) updates.status = input.patch.status;
       await this.db.updateIn(tasks, updates, tasks.id, ownIds);
@@ -428,6 +444,7 @@ export class TaskService {
             status: "open",
             priority: existing.priority,
             projectId: existing.projectId,
+            categoryId: existing.categoryId,
             sectionId: existing.sectionId,
             parentTaskId: existing.parentTaskId,
             scheduledDate: nextDate,
@@ -538,6 +555,9 @@ export function toTask({ userId: _u, ...r }: Row<typeof tasks>): Omit<Task, "lab
   };
 }
 export function toLabel({ userId: _u, ...r }: Row<typeof labels>): Label {
+  return r;
+}
+export function toCategory({ userId: _u, ...r }: Row<typeof categories>): Category {
   return r;
 }
 export function toProject({ userId: _u, ...r }: Row<typeof projects>): Project {

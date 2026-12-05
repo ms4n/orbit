@@ -61,6 +61,10 @@ export function App() {
     createSavedView,
     createReminder,
     deleteReminder,
+    createCategory,
+    updateCategory,
+    deleteCategory,
+    sortWithAI,
   } = useOrbitData();
 
   const { preference: themePref, resolved: resolvedTheme, cycleTheme } = useTheme();
@@ -93,6 +97,7 @@ export function App() {
   const projects = bootstrapQuery.data?.projects ?? [];
   const sections = bootstrapQuery.data?.sections ?? [];
   const labels = bootstrapQuery.data?.labels ?? [];
+  const categories = useMemo(() => bootstrapQuery.data?.categories ?? [], [bootstrapQuery.data?.categories]);
   const savedViews = bootstrapQuery.data?.savedViews ?? [];
   const reminders = bootstrapQuery.data?.reminders ?? [];
 
@@ -147,8 +152,8 @@ export function App() {
     if (route.kind === "all") {
       return buildSections("all", tasks, todayIso, { projects });
     }
-    return buildSections(route.kind, tasks, todayIso);
-  }, [route, tasks, projects, sections, savedViews, todayIso]);
+    return buildSections(route.kind, tasks, todayIso, { categories });
+  }, [route, tasks, projects, sections, savedViews, todayIso, categories]);
 
   // Calendar shows every dated task (not just the current list), so newly scheduled
   // future tasks appear on their day. Project and smart-view routes stay scoped.
@@ -285,6 +290,7 @@ export function App() {
           projects={projects}
           sections={sections}
           allLabels={labels}
+          categories={categories}
           onClose={closeInspector}
           onUpdate={(id, data) => updateTask.mutate({ id, data })}
           onCreateLabel={async (name) => {
@@ -457,6 +463,13 @@ export function App() {
           onMoveStatus={(id, status, version) =>
             updateTask.mutate({ id, data: { status, version } })
           }
+          categories={categories}
+          onSortWithAI={() => sortWithAI.mutate(categories.length > 0)}
+          sortingCategories={sortWithAI.isPending}
+          sortCategoriesError={sortWithAI.error instanceof Error ? sortWithAI.error.message : null}
+          onCreateCategory={(name) => createCategory.mutate(name)}
+          onRenameCategory={(id, name) => updateCategory.mutate({ id, patch: { name } })}
+          onDeleteCategory={(id) => deleteCategory.mutate(id)}
         />
       )}
 

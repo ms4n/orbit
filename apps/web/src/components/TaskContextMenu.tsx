@@ -1,14 +1,15 @@
 import { useRef, type ReactNode } from "react";
 import * as Menu from "@radix-ui/react-context-menu";
-import { addDays, type Project, type Task, type TaskPriority, type UpdateTaskInput } from "@orbit/shared";
+import { addDays, type Category, type Project, type Task, type TaskPriority, type UpdateTaskInput } from "@orbit/shared";
 import { cssColor } from "../lib/colors";
 import { cn } from "./ui";
 import { haptic } from "../lib/haptics";
-import { Calendar, CalendarDays, Check, ChevronRight, Flag, Folder, Inbox, Sun, Trash2 } from "./ui/Icon";
+import { Calendar, CalendarDays, Check, ChevronRight, Flag, Folder, Inbox, Sun, Tag, Trash2 } from "./ui/Icon";
 
 interface TaskContextMenuProps {
   task: Task;
   projects: Project[];
+  categories?: Category[];
   todayIso: string;
   onOpen: (id: string) => void;
   onComplete: (id: string) => void;
@@ -44,6 +45,7 @@ export const DANGER_ITEM = cn(ITEM, "text-[var(--p1-urgent)] data-[highlighted]:
 export function TaskContextMenu({
   task,
   projects,
+  categories = [],
   todayIso,
   onOpen,
   onComplete,
@@ -152,6 +154,46 @@ export function TaskContextMenu({
               </Menu.SubContent>
             </Menu.Portal>
           </Menu.Sub>
+
+          {categories.length > 0 && (
+            <Menu.Sub>
+              <Menu.SubTrigger data-haptic className={SUB_TRIGGER}>
+                <Tag className={SUB_ICON} strokeWidth={1.75} />
+                <span className="flex-1">Category</span>
+                <ChevronRight className={SUB_ICON} strokeWidth={1.75} />
+              </Menu.SubTrigger>
+              <Menu.Portal>
+                <Menu.SubContent
+                  className={cn(CONTENT, "min-w-[180px] max-h-[300px] overflow-y-auto")}
+                  sideOffset={4}
+                  alignOffset={-4}
+                >
+                  {categories.map((c) => (
+                    <Menu.Item
+                      key={c.id}
+                      data-haptic
+                      className={ITEM}
+                      onSelect={() => c.id !== task.categoryId && update({ categoryId: c.id })}
+                    >
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(c.color) }} />
+                      <span className="flex-1 truncate">{c.name}</span>
+                      {task.categoryId === c.id && <Check className={ICON} strokeWidth={2} />}
+                    </Menu.Item>
+                  ))}
+                  <Menu.Separator className={SEPARATOR} />
+                  <Menu.Item
+                    data-haptic
+                    className={ITEM}
+                    onSelect={() => task.categoryId && update({ categoryId: null })}
+                  >
+                    <span className="w-2 shrink-0" />
+                    <span className="flex-1">None</span>
+                    {!task.categoryId && <Check className={ICON} strokeWidth={2} />}
+                  </Menu.Item>
+                </Menu.SubContent>
+              </Menu.Portal>
+            </Menu.Sub>
+          )}
 
           <Menu.Separator className={SEPARATOR} />
 
