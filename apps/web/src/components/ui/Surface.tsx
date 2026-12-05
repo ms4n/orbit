@@ -41,7 +41,7 @@ export function StickyBlurHeader({
   return (
     <header
       className={cn(
-        "progressive-blur-top px-4 md:px-6 pt-[var(--header-top)] md:pt-7 pb-3 md:pb-4 transition-[padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+        "progressive-blur-top px-4 md:px-6 pt-[var(--header-top)] md:pt-7 pb-4 md:pb-6 transition-[padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
         // With the sidebar hidden, keep clear of the fixed toggle in the window's corner.
         collapsed && "md:pl-14",
         className

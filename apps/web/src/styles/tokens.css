@@ -358,19 +358,22 @@ body,
   pointer-events: none;
 }
 
-/* Top progressive ramp: 4px -> 10px -> 20px + soft surface scrim */
+/* Top progressive ramp: 4px -> 10px -> 20px + soft surface scrim.
+   It stays covered down to the header's last ~28px and fades out only
+   there, so a taller header (with the category chips) still hides the rows
+   scrolling under its lower edge. */
 .pblur-ramp-top .pblur-l1 {
   backdrop-filter: blur(4px) saturate(135%);
   -webkit-backdrop-filter: blur(4px) saturate(135%);
-  mask-image: linear-gradient(to bottom, black 0%, black 60%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 60%, transparent 100%);
+  mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 10px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 10px), transparent 100%);
 }
 
 .pblur-ramp-top .pblur-l2 {
   backdrop-filter: blur(10px) saturate(155%);
   -webkit-backdrop-filter: blur(10px) saturate(155%);
-  mask-image: linear-gradient(to bottom, black 0%, black 42%, transparent 82%);
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 42%, transparent 82%);
+  mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 24px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 24px), transparent 100%);
 }
 
 .pblur-ramp-top .pblur-l3 {
@@ -378,12 +381,12 @@ body,
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   background: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--bg-surface) 82%, transparent) 0%,
-    color-mix(in srgb, var(--bg-surface) 58%, transparent) 46%,
+    color-mix(in srgb, var(--bg-surface) 86%, transparent) 0%,
+    color-mix(in srgb, var(--bg-surface) 74%, transparent) calc(100% - 30px),
     transparent 100%
   );
-  mask-image: linear-gradient(to bottom, black 0%, black 30%, transparent 72%);
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 30%, transparent 72%);
+  mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 30px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 30px), transparent 100%);
 }
 
 /* Bottom progressive ramp: 4px -> 10px -> 20px + soft upward scrim */
