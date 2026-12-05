@@ -115,7 +115,7 @@ export class TaskService {
       await this.db.batch([
         this.db
           .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
-          .orderBy(asc(tasks.priority), asc(tasks.sortOrder)),
+          .orderBy(asc(tasks.sortOrder)),
         this.db.select(projects, isNull(projects.archivedAt)).orderBy(asc(projects.sortOrder)),
         this.db.select(sections).orderBy(asc(sections.sortOrder)),
         this.db.select(labels).orderBy(asc(labels.name)),
