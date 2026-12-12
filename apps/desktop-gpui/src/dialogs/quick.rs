@@ -81,8 +81,12 @@ impl Orbit {
             self.toast("Give the task a title", cx);
             return;
         }
-        if title.chars().count() > 500 {
+        if title.encode_utf16().count() > 500 {
             self.toast("Task titles can have up to 500 characters", cx);
+            return;
+        }
+        if items(&parsed.body, "labelNames").len() > 20 {
+            self.toast("Choose up to 20 labels", cx);
             return;
         }
         self.mutate("POST", "/api/v1/tasks", parsed.body, cx);
@@ -172,12 +176,8 @@ impl Orbit {
                         a.dialog.project = id.clone();
                         a.dialog.picker = false;
                         let mut text = a.value(cx);
-                        if a.parsed(cx).project.is_some() {
-                            text = text
-                                .split_whitespace()
-                                .filter(|t| !t.starts_with('#'))
-                                .collect::<Vec<_>>()
-                                .join(" ")
+                        if let Some(index) = a.parsed(cx).project_index {
+                            text = capture::remove_project(&text, index, &mut a.dialog.dismissed);
                         }
                         a.dialog.input.as_ref().unwrap().update(cx, |i, cx| {
                             i.set_value(text, w, cx);

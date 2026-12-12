@@ -52,6 +52,7 @@ pub struct Parsed {
     pub body: Value,
     pub chips: Vec<(String, String)>,
     pub project: Option<String>,
+    pub project_index: Option<usize>,
 }
 pub fn parse(raw: &str, now: NaiveDate, dismissed: &HashSet<String>) -> Parsed {
     static DURATION: LazyLock<Regex> =
@@ -62,6 +63,7 @@ pub fn parse(raw: &str, now: NaiveDate, dismissed: &HashSet<String>) -> Parsed {
     let mut labels: Vec<String> = vec![];
     let mut body = json!({});
     let mut project = None;
+    let mut project_index = None;
     let mut i = 0;
     while i < words.len() {
         let w = words[i];
@@ -133,7 +135,10 @@ pub fn parse(raw: &str, now: NaiveDate, dismissed: &HashSet<String>) -> Parsed {
             };
             chips.push((id, label));
             match key {
-                "project" => project = Some(w[1..].to_owned()),
+                "project" => {
+                    project = Some(w[1..].to_owned());
+                    project_index = Some(i);
+                }
                 "label" => {
                     if !labels.iter().any(|l| l.eq_ignore_ascii_case(&w[1..])) {
                         labels.push(w[1..].into())
@@ -150,7 +155,34 @@ pub fn parse(raw: &str, now: NaiveDate, dismissed: &HashSet<String>) -> Parsed {
         body,
         chips,
         project,
+        project_index,
     }
+}
+
+// A picker selection replaces just the parsed project. Other hashtags and
+// dismissed metadata must stay literal after the word positions shift.
+pub fn remove_project(raw: &str, index: usize, dismissed: &mut HashSet<String>) -> String {
+    let mut words: Vec<_> = raw.split_whitespace().collect();
+    if index >= words.len() {
+        return raw.to_owned();
+    }
+    words.remove(index);
+    *dismissed = dismissed
+        .drain()
+        .filter_map(|id| {
+            let mut parts = id.splitn(3, ':');
+            let key = parts.next()?;
+            let at = parts.next()?.parse::<usize>().ok()?;
+            let token = parts.next()?;
+            (at != index).then(|| format!("{key}:{}:{token}", at - usize::from(at > index)))
+        })
+        .collect();
+    for (i, word) in words.iter().enumerate() {
+        if word.starts_with('#') {
+            dismissed.insert(format!("project:{i}:{word}"));
+        }
+    }
+    words.join(" ")
 }
 
 #[cfg(test)]
@@ -181,6 +213,16 @@ mod tests {
         }
         let t = "Review Mayberg memo about p50 latency ☕ Feb 30";
         assert_eq!(parsed(t).body["title"], t);
+    }
+    #[test]
+    fn changing_project_keeps_literal_hashtags_and_dismissed_dates() {
+        let raw = "Discuss #design #123 due:fri";
+        let p = parsed(raw);
+        let mut dismissed = HashSet::from([p.chips.last().unwrap().0.clone()]);
+        let raw = remove_project(raw, p.project_index.unwrap(), &mut dismissed);
+        let p = parse(&raw, "2026-12-04".parse().unwrap(), &dismissed);
+        assert!(p.project.is_none());
+        assert_eq!(p.body["title"], "Discuss #123 due:fri");
     }
     #[test]
     fn dismissed_chip_stays_in_title() {
