@@ -197,6 +197,7 @@ fn offline_create_rewrites_both_queued_and_late_task_references() -> Result<()> 
     let data = api.bootstrap()?;
     let temporary = data["tasks"][1]["id"].as_str().unwrap().to_owned();
     assert!(temporary.starts_with("local-"));
+    api.save_draft(&temporary, &json!({"text":"Before reconnect"}))?;
     api.request(
         "POST",
         "/api/v1/tasks",
@@ -205,6 +206,9 @@ fn offline_create_rewrites_both_queued_and_late_task_references() -> Result<()> 
     let synced = api.bootstrap()?;
     assert_eq!(synced["_queued"], 0);
     assert_eq!(synced["_assigned"][&temporary], "server-id");
+    assert_eq!(api.draft("server-id")?["text"], "Before reconnect");
+    api.save_draft(&temporary, &json!({"text":"Late editor save"}))?;
+    assert_eq!(api.draft("server-id")?["text"], "Late editor save");
     drop(api);
     let api = Api::connect(&origin, path.clone())?;
     api.request(

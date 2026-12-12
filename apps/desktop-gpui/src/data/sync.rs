@@ -193,6 +193,15 @@ impl Queue {
 }
 
 impl Api {
+    pub(super) fn assigned_task(&self, email: &str, temporary: &str) -> Result<Option<String>> {
+        let queue: Queue = self.shared.store.read(&Queue::name(email))?;
+        Ok(queue
+            .assigned
+            .into_iter()
+            .find(|(temp, _)| temp == temporary)
+            .map(|(_, id)| id))
+    }
+
     pub(super) fn mutate(
         &self,
         email: &str,
@@ -246,19 +255,21 @@ impl Api {
                 }
             };
             let done = queue.pending.pop_front().unwrap();
-            if done.path == "/api/v1/tasks"
-                && let Some(assigned) = response["task"]["id"].as_str()
-            {
+            // The editor can still be debouncing a draft on the UI thread.
+            // Move it and publish its new id together, outside all network I/O.
+            let assigning = done.path == "/api/v1/tasks" && direct != Some(&done.key);
+            let draft_lock = assigning.then(|| self.shared.drafts.lock().unwrap());
+            if assigning && let Some(assigned) = response["task"]["id"].as_str() {
                 let local = done.local_id();
                 for next in &mut queue.pending {
                     next.replace_id(&local, assigned);
                 }
-                if direct != Some(&done.key) {
-                    queue.assigned.push_front((local, assigned.to_owned()));
-                    queue.assigned.truncate(256);
-                }
+                store.move_draft(email, &local, assigned)?;
+                queue.assigned.push_front((local, assigned.to_owned()));
+                queue.assigned.truncate(256);
             }
             store.save(&name, queue)?;
+            drop(draft_lock);
             let snapshot = Store::snapshot(email);
             let mut cached: Value = store.read(&snapshot)?;
             if cached["user"]["email"] == email {

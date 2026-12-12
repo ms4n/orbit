@@ -90,6 +90,19 @@ impl Store {
         }
     }
 
+    pub fn draft(email: &str, key: &str) -> String {
+        format!("draft-{}", hash(&format!("{email}:{key}")))
+    }
+
+    pub fn move_draft(&self, email: &str, old: &str, new: &str) -> Result<()> {
+        let src = self.0.join(Self::draft(email, old));
+        let dest = self.0.join(Self::draft(email, new));
+        match fs::rename(src, dest) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn snapshot(email: &str) -> String {
         format!("bootstrap-{}", hash(email))
     }

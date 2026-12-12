@@ -32,6 +32,7 @@ struct Shared {
     store: Store,
     session: Mutex<Session>,
     changes: Mutex<()>,
+    drafts: Mutex<()>,
     login_cancelled: AtomicBool,
 }
 
@@ -109,6 +110,7 @@ impl Api {
                 store,
                 session,
                 changes: Mutex::new(()),
+                drafts: Mutex::new(()),
                 login_cancelled: AtomicBool::new(false),
             }),
             account: None,
@@ -329,10 +331,16 @@ impl Api {
     fn draft_name(&self, key: &str) -> Result<String> {
         let email = self.active()?;
         ensure!(!email.is_empty(), "No active account");
-        Ok(format!("draft-{}", store::hash(&format!("{email}:{key}"))))
+        let assigned = if key.starts_with("local-") {
+            self.assigned_task(&email, key)?
+        } else {
+            None
+        };
+        Ok(Store::draft(&email, assigned.as_deref().unwrap_or(key)))
     }
 
     pub fn save_draft(&self, key: &str, value: &Value) -> Result<()> {
+        let _draft = self.shared.drafts.lock().unwrap();
         let name = self.draft_name(key)?;
         if value.is_null() {
             self.shared.store.remove(&name)
@@ -342,6 +350,7 @@ impl Api {
     }
 
     pub fn draft(&self, key: &str) -> Result<Value> {
+        let _draft = self.shared.drafts.lock().unwrap();
         self.shared.store.read(&self.draft_name(key)?)
     }
 }
