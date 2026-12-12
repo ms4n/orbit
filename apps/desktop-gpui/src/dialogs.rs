@@ -37,6 +37,7 @@ pub struct Dialog {
     pub rules: Vec<smart::Rule>,
     pub any: bool,
     pub opened: Option<Instant>,
+    pub anchor: Option<Point<Pixels>>,
 }
 impl Orbit {
     pub fn input_state(
@@ -76,6 +77,7 @@ impl Orbit {
             Panel::Type => "tell orbit what to do",
             Panel::Settings => "Token name (e.g. Claude Code / Cursor)",
             Panel::Project(id) => {
+                d.anchor = Some(w.mouse_position() + point(px(8.), px(6.)));
                 let projects = items(&self.data, "projects");
                 let existing = projects.iter().find(|t| Some(s(t, "id")) == *id);
                 if let Some(t) = existing {
@@ -185,10 +187,24 @@ impl Orbit {
             Panel::Search => self.run_choice(self.dialog.choice, w, cx),
             Panel::Capture => self.create_task(keep, w, cx),
             Panel::Project(id) if !value.is_empty() => {
-                let body = json!({"name":value,"color":COLORS[self.dialog.shade]});
+                if value.encode_utf16().count() > 80 {
+                    self.toast("Project names can have up to 80 characters", cx);
+                    return;
+                }
                 if let Some(id) = id {
-                    self.mutate("PATCH", &format!("/api/v1/projects/{id}"), body, cx)
+                    if items(&self.data, "projects")
+                        .iter()
+                        .any(|t| t["id"] == id && t["name"] != value)
+                    {
+                        self.mutate(
+                            "PATCH",
+                            &format!("/api/v1/projects/{id}"),
+                            json!({"name":value}),
+                            cx,
+                        )
+                    }
                 } else {
+                    let body = json!({"name":value,"color":COLORS[self.dialog.shade]});
                     self.mutate("POST", "/api/v1/projects", body, cx)
                 }
                 self.close(w, cx);
@@ -216,6 +232,7 @@ impl Orbit {
         }
     }
     pub fn colors(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let project = matches!(self.dialog.panel, Panel::Project(_));
         row()
             .gap(px(7.))
             .flex_wrap()
@@ -223,7 +240,14 @@ impl Orbit {
                 row()
                     .id(("swatch", i))
                     .justify_center()
-                    .size(px(24.))
+                    .size(px(if project { 33. } else { 24. }))
+                    .role(Role::RadioButton)
+                    .aria_label(SharedString::from(format!("Color {t}")))
+                    .aria_toggled(if self.dialog.shade == i {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
                     .rounded_full()
                     .cursor_pointer()
                     .bg(p.tint(t))
@@ -231,6 +255,14 @@ impl Orbit {
                         d.child(icon("Check", 15., white()))
                     })
                     .on_click(cx.listener(move |a, _, _, cx| {
+                        if let Panel::Project(Some(id)) = &a.dialog.panel {
+                            a.mutate(
+                                "PATCH",
+                                &format!("/api/v1/projects/{id}"),
+                                json!({"color":COLORS[i]}),
+                                cx,
+                            );
+                        }
                         a.dialog.shade = i;
                         cx.notify()
                     }))
@@ -244,35 +276,54 @@ impl Orbit {
             .child(meta("Color", p))
             .child(self.colors(p, cx));
         if let Some(pid) = id {
+            d = d.child(div().h(px(1.)).bg(p.border));
             if self.dialog.confirm {
-                d = d.child(meta("Delete project? Its tasks will move to Inbox.", p))
+                return d
+                    .child(meta("Delete project? Its tasks will move to Inbox.", p))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
+                                button("cancel-delete", p)
+                                    .flex_1()
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|a, _, _, cx| {
+                                        a.dialog.confirm = false;
+                                        cx.notify()
+                                    })),
+                            )
+                            .child(
+                                button("confirm-delete", p)
+                                    .flex_1()
+                                    .bg(p.red)
+                                    .text_color(white())
+                                    .child("Delete")
+                                    .on_click(cx.listener(move |a, _, w, cx| {
+                                        a.mutate(
+                                            "DELETE",
+                                            &format!("/api/v1/projects/{pid}"),
+                                            Value::Null,
+                                            cx,
+                                        );
+                                        if a.route == format!("project:{pid}") {
+                                            a.navigate("inbox".into(), cx)
+                                        }
+                                        a.close(w, cx);
+                                    })),
+                            ),
+                    );
             }
-            d = d.child(
+            return d.child(
                 button("delete-project", p)
+                    .justify_start()
                     .text_color(p.red)
-                    .child(if self.dialog.confirm {
-                        "Confirm deletion"
-                    } else {
-                        "Delete project"
-                    })
-                    .on_click(cx.listener(move |a, _, w, cx| {
-                        if !a.dialog.confirm {
-                            a.dialog.confirm = true;
-                            cx.notify();
-                            return;
-                        }
-                        a.mutate(
-                            "DELETE",
-                            &format!("/api/v1/projects/{pid}"),
-                            Value::Null,
-                            cx,
-                        );
-                        if a.route == format!("project:{pid}") {
-                            a.navigate("inbox".into(), cx)
-                        }
-                        a.close(w, cx);
+                    .child(icon("Trash2", 14., p.red))
+                    .child("Delete project")
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        a.dialog.confirm = true;
+                        cx.notify()
                     })),
-            )
+            );
         }
         d.child(
             primary("save-project", p)
@@ -349,7 +400,7 @@ impl Orbit {
             Panel::Search => (560., self.search_panel(p, cx)),
             Panel::Completed => (560., self.completed_preview(p, cx)),
             Panel::Capture => (560., self.quick_panel(p, cx)),
-            Panel::Project(id) => (195., self.project_panel(id, p, cx)),
+            Panel::Project(id) => (228., self.project_panel(id, p, cx)),
             Panel::RemoveView(id) => (
                 260.,
                 col().gap_2().p_3().child("Delete this Smart View?").child(
@@ -423,6 +474,7 @@ impl Orbit {
         } else {
             height * 0.22
         };
+        let anchor = self.dialog.anchor;
         let sheet = col()
             .id("dialog-sheet")
             .w(px(width))
@@ -435,6 +487,15 @@ impl Orbit {
             .shadow_xl()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(inner);
+        let sheet = if let Some(pos) = anchor {
+            anchored()
+                .position(pos)
+                .snap_to_window_with_margin(px(10.))
+                .child(sheet)
+                .into_any_element()
+        } else {
+            sheet.into_any_element()
+        };
         deferred(
             col()
                 .absolute()
@@ -442,7 +503,7 @@ impl Orbit {
                 .occlude()
                 .opacity(appear)
                 .items_center()
-                .when(!profile && !typing, |d| {
+                .when(!profile && !typing && anchor.is_none(), |d| {
                     d.bg(p.scrim).pt(px(offset + 7. * (1. - appear)))
                 })
                 .when(profile, |d| {
@@ -452,6 +513,12 @@ impl Orbit {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                        if matches!(a.dialog.panel, Panel::Project(Some(_)))
+                            && !a.value(cx).trim().is_empty()
+                        {
+                            a.submit(false, w, cx);
+                            return;
+                        }
                         a.close(w, cx);
                         let orb = point(
                             w.viewport_size().width / 2.,
