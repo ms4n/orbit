@@ -1,0 +1,292 @@
+use super::*;
+pub const NAV: [(&str, &str, &str, &str); 5] = [
+    ("inbox", "Inbox", "Inbox", "#007AFF"),
+    ("today", "Today", "SunMedium", "#FF9500"),
+    ("upcoming", "Upcoming", "Calendar", "#FF3B30"),
+    ("waiting", "Waiting", "Clock", "#AF52DE"),
+    ("all", "All", "Layers", "#5856D6"),
+];
+impl Orbit {
+    fn nav_row(
+        &self,
+        route: String,
+        label: String,
+        glyph: AnyElement,
+        count: usize,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.route == route;
+        button(SharedString::from(format!("route-{route}")), p)
+            .w_full()
+            .flex_none()
+            .h(px(31.))
+            .justify_start()
+            .gap(px(10.))
+            .px(px(10.))
+            .text_size(px(13.5))
+            .font_weight(FontWeight(450.))
+            .rounded(px(8.))
+            .when(active, |d| d.bg(p.active))
+            .child(glyph)
+            .child(div().min_w_0().flex_1().truncate().child(label))
+            .when(count > 0, |d| {
+                d.child(meta(count.to_string(), p).text_color(p.tertiary))
+            })
+            .on_click(cx.listener(move |a, _, w, cx| {
+                a.focus.focus(w, cx);
+                a.navigate(route.clone(), cx)
+            }))
+    }
+    fn group_heading(
+        &self,
+        title: &'static str,
+        panel: Panel,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        row()
+            .justify_between()
+            .pl(px(10.))
+            .pr(px(4.))
+            .h(px(30.))
+            .flex_none()
+            .child(
+                meta(title, p)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.tertiary),
+            )
+            .child(
+                button(title, p)
+                    .px(px(6.))
+                    .child(icon("Plus", 14., p.secondary))
+                    .on_click(cx.listener(move |a, _, w, cx| a.open(panel.clone(), w, cx))),
+            )
+    }
+    pub fn sidebar(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let mut nav = col()
+            .id("sidebar-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(2.))
+            .child(
+                row()
+                    .flex_none()
+                    .pl(px(8.))
+                    .h(px(32.))
+                    .gap(px(8.))
+                    .mb(px(14.))
+                    .child(img("orbit/logo.png").size(px(20.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Orbit"),
+                    )
+                    .child(
+                        button("capture", p)
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.border)
+                            .shadow_sm()
+                            .child(icon("Plus", 14., p.secondary))
+                            .child(meta("N", p).text_size(px(11.)))
+                            .on_click(cx.listener(|a, _, w, cx| a.capture(None, w, cx))),
+                    )
+                    .child(
+                        button("collapse-side", p)
+                            .px(px(5.))
+                            .child(icon("PanelLeft", 16., p.secondary))
+                            .on_click(cx.listener(|a, _, _, cx| a.toggle_sidebar(cx))),
+                    ),
+            )
+            .child(
+                button("search", p)
+                    .flex_none()
+                    .w_full()
+                    .mb(px(14.))
+                    .h(px(32.))
+                    .px(px(10.))
+                    .text_color(p.tertiary)
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.surface)
+                    .hover(move |d| d.border_color(p.strong))
+                    .child(icon("Search", 14., p.tertiary))
+                    .child(div().flex_1().child("Search…"))
+                    .child(
+                        meta(
+                            if cfg!(target_os = "macos") {
+                                "⌘K"
+                            } else {
+                                "Ctrl K"
+                            },
+                            p,
+                        )
+                        .text_size(px(11.))
+                        .rounded(px(4.))
+                        .px_1()
+                        .bg(p.hover),
+                    )
+                    .on_click(cx.listener(|a, _, w, cx| a.open(Panel::Search, w, cx))),
+            );
+        for (route, label, name, hex) in NAV {
+            nav = nav.child(self.nav_row(
+                route.into(),
+                label.into(),
+                icon(name, 16., p.tint(hex)).into_any_element(),
+                views::route_count(&self.data, route),
+                p,
+                cx,
+            ));
+        }
+        nav = nav.child(
+            self.group_heading("Smart Views", Panel::Smart, p, cx)
+                .mt(px(14.)),
+        );
+        for v in items(&self.data, "savedViews")
+            .iter()
+            .filter(|v| v["pinned"] == true)
+        {
+            let id = s(v, "id");
+            nav = nav.child(
+                self.nav_row(
+                    format!("saved-view:{id}"),
+                    s(v, "name"),
+                    icon("Filter", 14., p.tint(&s(v, "color"))).into_any_element(),
+                    0,
+                    p,
+                    cx,
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |a, _, w, cx| a.open(Panel::RemoveView(id.clone()), w, cx)),
+                ),
+            );
+        }
+        nav = nav.child(
+            self.group_heading("Projects", Panel::Project(None), p, cx)
+                .mt(px(14.)),
+        );
+        for project in items(&self.data, "projects") {
+            let id = s(project, "id");
+            let menu = id.clone();
+            let route = format!("project:{id}");
+            let count = views::route_count(&self.data, &route);
+            let dot = div()
+                .size(px(10.))
+                .rounded_full()
+                .bg(p.tint(&s(project, "color")));
+            nav = nav.child(
+                row()
+                    .group("project")
+                    .relative()
+                    .flex_none()
+                    .child(
+                        self.nav_row(
+                            route,
+                            s(project, "name"),
+                            dot.into_any_element(),
+                            count,
+                            p,
+                            cx,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |a, _, w, cx| a.project_menu(&id, w, cx)),
+                        ),
+                    )
+                    .child(
+                        button(SharedString::from(format!("menu-{menu}")), p)
+                            .absolute()
+                            .right(px(5.))
+                            .w(px(24.))
+                            .h(px(23.))
+                            .px_0()
+                            .invisible()
+                            .group_hover("project", move |d| d.visible().bg(p.canvas))
+                            .child(icon("MoreHorizontal", 14., p.secondary))
+                            .on_click(cx.listener(move |a, _, w, cx| a.project_menu(&menu, w, cx))),
+                    ),
+            );
+        }
+        let user = &self.data["user"];
+        let label = user["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| user["email"].as_str().unwrap_or("Orbit"))
+            .to_owned();
+        let initials = label
+            .split_whitespace()
+            .take(2)
+            .filter_map(|s| s.chars().next())
+            .collect::<String>()
+            .to_uppercase();
+        let theme = match self.prefs["theme"].as_str() {
+            Some("light") => "Sun",
+            Some("dark") => "Moon",
+            _ => "Monitor",
+        };
+        col()
+            .w(px(240.))
+            .h_full()
+            .py(px(12.))
+            .px(px(10.))
+            .bg(p.sidebar)
+            .rounded(px(12.))
+            .child(nav)
+            .child(
+                col()
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(p.border)
+                    .child(
+                        self.nav_row(
+                            "trash".into(),
+                            "Trash".into(),
+                            icon("Trash2", 14., p.secondary).into_any_element(),
+                            0,
+                            p,
+                            cx,
+                        )
+                        .text_size(px(12.))
+                        .text_color(p.secondary),
+                    )
+                    .child(
+                        row()
+                            .gap_1()
+                            .pt_1()
+                            .child(
+                                button("profile", p)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(36.))
+                                    .justify_start()
+                                    .gap_2()
+                                    .child(
+                                        row()
+                                            .size(px(24.))
+                                            .flex_none()
+                                            .rounded_full()
+                                            .bg(p.active)
+                                            .text_color(p.secondary)
+                                            .justify_center()
+                                            .text_size(px(11.))
+                                            .child(initials),
+                                    )
+                                    .child(div().flex_1().truncate().child(label))
+                                    .child(icon("ChevronDown", 12., p.tertiary))
+                                    .on_click(
+                                        cx.listener(|a, _, w, cx| a.open(Panel::Profile, w, cx)),
+                                    ),
+                            )
+                            .child(
+                                button("theme", p)
+                                    .child(icon(theme, 14., p.secondary))
+                                    .on_click(cx.listener(|a, _, w, cx| a.cycle_theme(w, cx))),
+                            ),
+                    ),
+            )
+    }
+}
