@@ -13,3 +13,4 @@ apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 *.tsbuildinfo
 dev-dist/
+apps/desktop-gpui/target/
