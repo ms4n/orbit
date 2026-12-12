@@ -37,8 +37,8 @@ impl Queue {
                         }
                     }
                 })();
-                let _ = send.send_blocking((result, auth));
                 let _ = finished.send_blocking(());
+                let _ = send.send_blocking((result, auth));
             }
         });
         cx.spawn(async move |this, cx| {
@@ -49,11 +49,15 @@ impl Queue {
                         app.queue.done.try_recv().ok();
                         app.ready = true;
                         if auth {
+                            app.logging_in = false;
                             app.auth_pending = false
                         }
                         match result {
                             Ok(value) if app.queue.pending == 0 || auth => app.adopt(value, cx),
                             Err(err) => {
+                                if !auth {
+                                    app.closing = false;
+                                }
                                 app.toast(format!("{err:#}"), cx);
                                 if app.queue.pending == 0 && !app.data.is_null() && !app.retrying {
                                     app.retrying = true;
@@ -61,6 +65,9 @@ impl Queue {
                                 }
                             }
                             _ => {}
+                        }
+                        if app.closing && app.queue.pending == 0 {
+                            cx.quit()
                         }
                         cx.notify();
                     })
@@ -125,6 +132,34 @@ impl Orbit {
             self.dialog = Default::default();
             self.notice = None;
         }
+        // Replay assigns permanent ids to locally created tasks. A task may
+        // still be open, focused or selected for a bulk operation at that point.
+        if let Some(ids) = value["_assigned"].as_object() {
+            let replace = |id: &mut String| {
+                if let Some(to) = ids.get(id.as_str()).and_then(Value::as_str) {
+                    *id = to.into()
+                }
+            };
+            if let Some(id) = self.selected.as_ref()
+                && ids.contains_key(id)
+            {
+                self.flush_inspector(cx)
+            }
+            if let Some(id) = &mut self.selected {
+                replace(id)
+            }
+            if let Some(id) = &mut self.focused {
+                replace(id)
+            }
+            self.multi = self
+                .multi
+                .drain()
+                .map(|mut id| {
+                    replace(&mut id);
+                    id
+                })
+                .collect();
+        }
         self.data = value;
         self.voice_pending();
         self.views_state.invalidate();
@@ -144,6 +179,7 @@ impl Orbit {
         if !self.auth_pending {
             self.flush_inspector(cx);
             self.auth_pending = true;
+            self.logging_in = true;
             self.enqueue(Job::Login, cx)
         }
     }

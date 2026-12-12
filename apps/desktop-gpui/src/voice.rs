@@ -100,7 +100,7 @@ impl Orbit {
         cx.notify();
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
-                if this
+                if !this
                     .update(cx, |a, cx| {
                         if a.voice.generation != generation {
                             return false;
@@ -118,7 +118,6 @@ impl Orbit {
                         }
                     })
                     .unwrap_or(false)
-                    == false
                 {
                     break;
                 }
@@ -293,6 +292,9 @@ impl Orbit {
                         .bg(p.surface)
                         .shadow_md(),
                 )
+            }
+            if cx.reduce_motion() {
+                frame = 0;
             }
             let status = if self.voice.busy {
                 "Working on it…".into()

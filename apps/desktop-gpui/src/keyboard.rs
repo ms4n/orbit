@@ -36,6 +36,12 @@ fn grip_width(current: f32, max: f32, key: &str, large: bool) -> Option<f32> {
 
 impl Orbit {
     pub(crate) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.auth_pending || self.closing {
+            if self.logging_in && e.keystroke.key == "escape" {
+                self.api.cancel_login();
+            }
+            return;
+        }
         if self.data.is_null() {
             return;
         }

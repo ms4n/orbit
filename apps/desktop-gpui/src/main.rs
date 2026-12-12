@@ -43,6 +43,8 @@ struct Orbit {
     queue: Queue,
     ready: bool,
     auth_pending: bool,
+    logging_in: bool,
+    closing: bool,
     retrying: bool,
     data: Value,
     route: String,
@@ -87,6 +89,8 @@ impl Orbit {
             queue: Queue::new(cx),
             ready: false,
             auth_pending: false,
+            logging_in: false,
+            closing: false,
             retrying: false,
             data: Value::Null,
             route: "today".into(),
@@ -120,40 +124,20 @@ impl Orbit {
         })
         .detach();
         cx.on_app_quit(|app, cx| {
+            app.api.cancel_login();
             app.flush_inspector(cx);
             app.queue.drain()
         })
         .detach();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |app, cx| {
-                app.flush_inspector(cx);
-                if app.queue.pending == 0 {
-                    return true;
-                }
-                app.toast("Finishing sync before closing…", cx);
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        Timer::after(Duration::from_millis(60)).await;
-                        if this
-                            .update(cx, |app, cx| {
-                                if app.queue.pending == 0 {
-                                    cx.quit();
-                                    true
-                                } else {
-                                    false
-                                }
-                            })
-                            .unwrap_or(true)
-                        {
-                            break;
-                        }
-                    }
-                })
-                .detach();
-                false
-            })
-            .unwrap_or(true)
+            weak.update(cx, Self::close_requested).unwrap_or(true)
+        });
+        let weak = cx.weak_entity();
+        App::on_action(cx, move |_: &Quit, cx| {
+            if weak.update(cx, Self::close_requested).unwrap_or(true) {
+                cx.quit()
+            }
         });
         cx.spawn(async move |this, cx| {
             loop {
@@ -175,6 +159,19 @@ impl Orbit {
         app.refresh(cx);
         app
     }
+    fn close_requested(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
+        self.api.cancel_login();
+        self.flush_inspector(cx);
+        if self.queue.pending == 0 {
+            return true;
+        }
+        self.closing = true;
+        self.toast("Finishing sync before closing…", cx);
+        false
+    }
     fn save_prefs(&self) {
         let path = &self.prefs_file;
         if let Some(dir) = path.parent()
@@ -195,9 +192,7 @@ impl Orbit {
             hotkey::{Code, HotKey, Modifiers},
         };
         #[cfg(target_os = "linux")]
-        if std::env::var_os("DISPLAY").is_none() {
-            return None;
-        }
+        std::env::var_os("DISPLAY")?;
         let manager = GlobalHotKeyManager::new().ok()?;
         let key = HotKey::new(Some(Modifiers::ALT), Code::Space);
         manager.register(key).ok()?;
@@ -213,7 +208,7 @@ impl Orbit {
                     .update_in(cx, |app, window, cx| {
                         cx.activate(true);
                         window.activate_window();
-                        if !app.data.is_null() {
+                        if !app.data.is_null() && !app.closing && !app.auth_pending {
                             app.capture(None, window, cx)
                         }
                     })
@@ -236,7 +231,7 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx| {
             gpui_component::init(cx);
             markdown_editor::init(cx);
-            cx.on_action(|_: &Quit, cx| cx.quit());
+
             cx.bind_keys([KeyBinding::new(
                 if cfg!(target_os = "macos") {
                     "cmd-q"

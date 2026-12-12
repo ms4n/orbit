@@ -13,6 +13,7 @@ impl Orbit {
             .child(img("orbit/logo.png").size(px(44.)))
             .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child("Orbit"))
             .child(meta(if !self.ready{"Opening your workspace…"}else if self.auth_pending{"Continue in your browser to finish signing in."}else{"Personal Task OS. Sign in with your allowlisted Google account to continue."},p).text_center())
+            .when(self.logging_in,|d|d.child(button("cancel-login",p).child("Cancel sign-in").on_click(cx.listener(|a,_,_,_|a.api.cancel_login()))))
             .when(self.ready&&!self.auth_pending,|d|d.child(primary("login",p).w_full().h(px(38.)).text_size(px(14.)).child("Continue with Google").on_click(cx.listener(|a,_,_,cx|a.login(cx))))
                 .child(button("retry",p).text_color(p.secondary).child("Retry connection").on_click(cx.listener(|a,_,_,cx|a.refresh(cx)))))
         )
@@ -46,7 +47,18 @@ impl Orbit {
         } else if self.auth_pending {
             b = b
                 .h(px(28.))
-                .child("Finish signing in through your browser…")
+                .child(if self.logging_in {
+                    "Finish signing in through your browser…"
+                } else {
+                    "Switching accounts…"
+                })
+                .when(self.logging_in, |d| {
+                    d.child(
+                        button("cancel-login", p)
+                            .child("Cancel")
+                            .on_click(cx.listener(|a, _, _, _| a.api.cancel_login())),
+                    )
+                })
         } else if self.data["_offline"] == true || count > 0 {
             b = b
                 .child(icon("WifiOff", 14., p.orange))
@@ -82,7 +94,11 @@ impl Orbit {
             1.
         };
         if let Some(start) = self.sidebar_start {
-            let t = spring(start, window);
+            let t = if cx.reduce_motion() {
+                1.
+            } else {
+                spring(start, window)
+            };
             side = if self.sidebar_collapsed { 1. - t } else { t };
             if t == 1. {
                 self.sidebar_start = None
@@ -120,7 +136,11 @@ impl Orbit {
         if self.selected.is_some() {
             let max = (width - 248. * side - 384.).clamp(320., 720.);
             let w = self.inspector_width.clamp(320., max);
-            let t = spring(self.inspector_opened, window);
+            let t = if cx.reduce_motion() {
+                1.
+            } else {
+                spring(self.inspector_opened, window)
+            };
             let handle =
                 div()
                     .id("inspector-grip")
@@ -252,6 +272,16 @@ impl Render for Orbit {
             if self.dialog.panel != Panel::None {
                 root = root.child(self.overlay(window, cx))
             }
+        }
+        if self.closing || self.auth_pending && !self.data.is_null() {
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .top(px(28.))
+                    .occlude()
+                    .bg(p.scrim),
+            );
         }
         if let Some(message) = self.notice.clone() {
             root = root.child(
