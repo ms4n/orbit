@@ -4,7 +4,7 @@ use super::{Api, Store, status, store::hash, transient};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Serialize, Deserialize)]
 struct Mutation {
@@ -133,6 +133,12 @@ fn patch(task: &mut Value, body: &Value, labels: &[Value]) {
 struct Queue {
     pending: VecDeque<Mutation>,
     blocked: Option<String>,
+    #[serde(default)]
+    can_overwrite: bool,
+    // Background jobs can arrive with a temporary id after a refresh assigned
+    // the real id. Keep recent mappings across refreshes and app restarts.
+    #[serde(default)]
+    assigned: VecDeque<(String, String)>,
 }
 
 impl Queue {
@@ -141,14 +147,45 @@ impl Queue {
     }
 
     fn render(&self, mut data: Value, offline: bool) -> Value {
+        // A completion or deletion hides its row. An offline Undo still
+        // needs the row, including changes queued before it was hidden.
+        let mut hidden = HashMap::new();
         for mutation in &self.pending {
+            let id = mutation.task_id();
+            let path = mutation.path.split('?').next().unwrap_or_default();
+            if let Some(tasks) = data["tasks"].as_array_mut() {
+                if (mutation.method == "DELETE" || path.ends_with("/complete"))
+                    && let Some(row) = tasks.iter().find(|row| row["id"] == id)
+                {
+                    let mut previous = row.clone();
+                    if path.ends_with("/complete") {
+                        previous["version"] =
+                            json!(row["version"].as_u64().unwrap_or_default() + 1);
+                        previous["status"] = json!("open");
+                    }
+                    hidden.insert(id, previous);
+                }
+                if (path.ends_with("/restore") || path.ends_with("/reopen"))
+                    && let Some(row) = hidden.remove(id)
+                {
+                    tasks.push(row);
+                }
+            }
             mutation.project(&mut data, &Value::Null);
+        }
+        if !self.assigned.is_empty() {
+            data["_assigned"] = Value::Object(
+                self.assigned
+                    .iter()
+                    .map(|(temp, id)| (temp.clone(), json!(id)))
+                    .collect(),
+            );
         }
         data["_queued"] = json!(self.pending.len());
         data["_offline"] = json!(offline);
         if let (Some(message), Some(m)) = (&self.blocked, self.pending.front()) {
             data["_conflict"] = json!({
-                "path":m.path, "body":m.body, "message":message, "canOverwrite":m.method=="PATCH"
+                "path":m.path, "body":m.body, "message":message, "canOverwrite":self.can_overwrite
             });
         }
         data
@@ -166,12 +203,16 @@ impl Api {
     ) -> Result<Value> {
         let name = Queue::name(email);
         let mut queue: Queue = self.shared.store.read(&name)?;
-        queue.pending.push_back(Mutation {
+        let mut mutation = Mutation {
             method: method.to_owned(),
             path: path.to_owned(),
             body,
             key: key.clone(),
-        });
+        };
+        for (temporary, assigned) in &queue.assigned {
+            mutation.replace_id(temporary, assigned);
+        }
+        queue.pending.push_back(mutation);
         self.shared.store.save(&name, &queue)?;
         self.replay(email, &mut queue, Some(&key))
     }
@@ -189,13 +230,16 @@ impl Api {
             let response = match self.json(&m.method, &m.path, &m.body, &m.key) {
                 Ok(data) => data,
                 Err(e) if transient(&e) => return Ok(json!({"queued":true})),
-                Err(e) if matches!(status(&e), Some(401 | 403 | 412)) => return Err(e),
+                // Don't consume the log after ambiguous responses (e.g.
+                // the server committed but its response was truncated).
+                Err(e) if matches!(status(&e), None | Some(401 | 403 | 412)) => return Err(e),
                 Err(e) if direct == Some(&m.key) && status(&e) != Some(409) => {
                     queue.pending.pop_front();
                     store.save(&name, queue)?;
                     return Err(e);
                 }
                 Err(e) => {
+                    queue.can_overwrite = status(&e) == Some(409) && m.method == "PATCH";
                     queue.blocked = Some(e.to_string());
                     store.save(&name, queue)?;
                     return Ok(json!({"conflict":true,"queued":true}));
@@ -208,6 +252,10 @@ impl Api {
                 let local = done.local_id();
                 for next in &mut queue.pending {
                     next.replace_id(&local, assigned);
+                }
+                if direct != Some(&done.key) {
+                    queue.assigned.push_front((local, assigned.to_owned()));
+                    queue.assigned.truncate(256);
                 }
             }
             store.save(&name, queue)?;
@@ -239,6 +287,20 @@ impl Api {
         let mut data = match fetch() {
             Ok(data) => data,
             Err(e) if status(&e) == Some(401) => return Ok(Value::Null),
+            Err(e) if matches!(status(&e), Some(403 | 412)) && self.account.is_none() => {
+                // Retry once without the removed account's header. The server
+                // may already have switched to another signed-in account.
+                if self.cookie().is_empty() {
+                    return Ok(Value::Null);
+                }
+                match fetch() {
+                    Ok(data) => data,
+                    Err(e) if matches!(status(&e), Some(401 | 403 | 412)) => {
+                        return Ok(Value::Null);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
             Err(e) if transient(&e) && !email.is_empty() => {
                 let cached: Value = store.read(&Store::snapshot(&email))?;
                 if cached["user"]["email"] != email {
@@ -286,7 +348,7 @@ impl Api {
             if overwrite {
                 let mutation = queue.pending.front_mut().context("No pending change")?;
                 ensure!(
-                    mutation.method == "PATCH",
+                    queue.can_overwrite && mutation.method == "PATCH",
                     "Only task edits can overwrite conflicts"
                 );
                 mutation.body["force"] = json!(true);

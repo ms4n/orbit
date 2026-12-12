@@ -50,7 +50,7 @@ fn status(error: &anyhow::Error) -> Option<u16> {
 }
 
 fn transient(error: &anyhow::Error) -> bool {
-    matches!(status(error), Some(408 | 429 | 500 | 502..=504))
+    matches!(status(error), Some(408 | 429 | 500..=599))
         || error
             .downcast_ref::<reqwest::Error>()
             .is_some_and(|e| e.is_connect() || e.is_timeout() || e.is_body() || e.is_request())
@@ -132,14 +132,18 @@ impl Api {
     }
 
     fn active(&self) -> Result<String> {
-        let email = self.shared.session.lock().unwrap().email.clone();
+        Ok(self.current_session()?.email)
+    }
+
+    fn current_session(&self) -> Result<Session> {
+        let session = self.shared.session.lock().unwrap().clone();
         ensure!(
             self.account
                 .as_ref()
-                .is_none_or(|expected| expected == &email),
+                .is_none_or(|expected| expected == &session.email),
             "The active account changed. Reload to continue."
         );
-        Ok(email)
+        Ok(session)
     }
 
     fn builder(&self, method: &str, path: &str) -> Result<RequestBuilder> {
@@ -147,7 +151,9 @@ impl Api {
             path.starts_with("/api/v1/") || path.starts_with("/auth/"),
             "Expected a relative Orbit API path"
         );
-        let email = self.active()?;
+        // Take the identity and cookie together. An account switch cannot pair
+        // a new session with a stale background attachment or voice request.
+        let Session { email, cookie } = self.current_session()?;
         let mut request = self
             .shared
             .client
@@ -156,7 +162,6 @@ impl Api {
                 format!("{}{path}", self.origin()),
             )
             .header(ORIGIN, self.origin());
-        let cookie = self.cookie();
         if !cookie.is_empty() {
             request = request.header(COOKIE, cookie);
         }
@@ -199,6 +204,15 @@ impl Api {
         }
         if result.as_ref().is_err_and(|e| status(e) == Some(401)) && path != "/auth/desktop" {
             next = Session::default();
+        }
+        if path == "/api/v1/bootstrap"
+            && result
+                .as_ref()
+                .is_err_and(|e| matches!(status(e), Some(403 | 412)))
+        {
+            // The Worker removed this account or replaced its active session.
+            // Fence pending writes and offline fallback until identity is known.
+            next.email.clear();
         }
         if next != *session {
             self.shared.store.save("session", &next)?;
@@ -319,7 +333,12 @@ impl Api {
     }
 
     pub fn save_draft(&self, key: &str, value: &Value) -> Result<()> {
-        self.shared.store.save(&self.draft_name(key)?, value)
+        let name = self.draft_name(key)?;
+        if value.is_null() {
+            self.shared.store.remove(&name)
+        } else {
+            self.shared.store.save(&name, value)
+        }
     }
 
     pub fn draft(&self, key: &str) -> Result<Value> {

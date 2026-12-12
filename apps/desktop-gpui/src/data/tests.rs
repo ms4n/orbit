@@ -171,3 +171,112 @@ fn stale_account_requests_cannot_write_or_read_drafts() -> Result<()> {
     fs::remove_dir_all(path)?;
     Ok(())
 }
+
+#[test]
+fn offline_create_rewrites_both_queued_and_late_task_references() -> Result<()> {
+    let path = root();
+    let assigned = json!({"id":"server-id","title":"New","status":"open","version":1});
+    let (origin, worker) = server(vec![
+        (200, SESSION, bootstrap("First")),
+        (503, "", Value::Null), // create
+        (503, "", Value::Null), // cached bootstrap
+        (503, "", Value::Null), // child queued while offline
+        (200, "", bootstrap("First")),
+        (201, "", json!({"task":assigned})),
+        (
+            201,
+            "",
+            json!({"task":{"id":"child","parentTaskId":"server-id"}}),
+        ),
+        (200, "", bootstrap("First")),
+        (200, "", json!({"task":assigned})),
+    ]);
+    let api = Api::connect(&origin, path.clone())?;
+    api.bootstrap()?;
+    api.request("POST", "/api/v1/tasks", json!({"title":"New"}))?;
+    let data = api.bootstrap()?;
+    let temporary = data["tasks"][1]["id"].as_str().unwrap().to_owned();
+    assert!(temporary.starts_with("local-"));
+    api.request(
+        "POST",
+        "/api/v1/tasks",
+        json!({"title":"Subtask","parentTaskId":temporary}),
+    )?;
+    let synced = api.bootstrap()?;
+    assert_eq!(synced["_queued"], 0);
+    assert_eq!(synced["_assigned"][&temporary], "server-id");
+    drop(api);
+    let api = Api::connect(&origin, path.clone())?;
+    api.request(
+        "PATCH",
+        &format!("/api/v1/tasks/{temporary}"),
+        json!({"description":temporary}),
+    )?;
+    let sent = worker.join().unwrap();
+    assert!(sent[6].contains("\"parentTaskId\":\"server-id\""));
+    assert!(sent[8].starts_with("PATCH /api/v1/tasks/server-id "));
+    assert!(sent[8].contains(&temporary)); // Text must never be rewritten.
+    fs::remove_dir_all(path)?;
+    Ok(())
+}
+
+#[test]
+fn offline_undo_restores_a_row_with_the_expected_version() -> Result<()> {
+    for (method, action, undo, version) in [
+        ("POST", "/complete?today=2026-12-01", "reopen", 3),
+        ("DELETE", "", "restore", 2),
+    ] {
+        let path = root();
+        let (origin, worker) = server(vec![
+            (200, SESSION, bootstrap("First")),
+            (503, "", Value::Null),
+            (503, "", Value::Null),
+            (503, "", Value::Null),
+            (503, "", Value::Null),
+        ]);
+        let api = Api::connect(&origin, path.clone())?;
+        api.bootstrap()?;
+        api.request(method, &format!("/api/v1/tasks/t{action}"), Value::Null)?;
+        assert_eq!(api.bootstrap()?["tasks"], json!([]));
+        api.request("POST", &format!("/api/v1/tasks/t/{undo}"), Value::Null)?;
+        let restored = api.bootstrap()?;
+        assert_eq!(restored["tasks"][0]["title"], "First");
+        assert_eq!(restored["tasks"][0]["version"], version);
+        worker.join().unwrap();
+        fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn removed_account_cannot_replay_pending_edits_against_another_workspace() -> Result<()> {
+    let path = root();
+    let (origin, worker) = server(vec![
+        (200, SESSION, bootstrap("First")),
+        (503, "", Value::Null),
+        (
+            403,
+            "Set-Cookie: orbit_session=replacement; Path=/\r\n",
+            json!({"code":"account_removed"}),
+        ),
+        (
+            200,
+            "",
+            json!({"user":{"email":"second@orbit.test"},"tasks":[]}),
+        ),
+        (503, "", Value::Null),
+    ]);
+    let api = Api::connect(&origin, path.clone())?;
+    api.bootstrap()?;
+    api.request("PATCH", "/api/v1/tasks/t", json!({"title":"Private"}))?;
+    let next = api.bootstrap()?;
+    assert_eq!(next["user"]["email"], "second@orbit.test");
+    assert_eq!(next["_queued"], 0);
+    assert_eq!(api.bootstrap()?["tasks"], json!([]));
+    let requests = worker.join().unwrap();
+    assert!(requests[3].contains("cookie: orbit_session=replacement"));
+    assert!(!requests[3].contains("x-orbit-account: "));
+    assert!(requests[4].contains("x-orbit-account: second@orbit.test"));
+    fs::remove_dir_all(path)?;
+    Ok(())
+}
