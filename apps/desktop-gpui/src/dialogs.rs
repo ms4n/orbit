@@ -177,7 +177,7 @@ impl Orbit {
         w.prevent_default();
         cx.stop_propagation()
     }
-    fn submit(&mut self, keep: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit(&mut self, keep: bool, w: &mut Window, cx: &mut Context<Self>) {
         let value = self.value(cx).trim().to_owned();
         match self.dialog.panel.clone() {
             Panel::Search => self.run_choice(self.dialog.choice, w, cx),
