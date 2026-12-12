@@ -213,7 +213,11 @@ impl Orbit {
                     .update_in(cx, |app, window, cx| {
                         cx.activate(true);
                         window.activate_window();
-                        if !app.data.is_null() && !app.closing && !app.auth_pending {
+                        if !app.data.is_null()
+                            && !app.closing
+                            && !app.auth_pending
+                            && app.dialog.panel == Panel::None
+                        {
                             app.capture(None, window, cx)
                         }
                     })
