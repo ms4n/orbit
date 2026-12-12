@@ -14,7 +14,7 @@ use reqwest::{
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 use store::{Session, Store};
@@ -32,6 +32,7 @@ struct Shared {
     store: Store,
     session: Mutex<Session>,
     changes: Mutex<()>,
+    login_cancelled: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -108,6 +109,7 @@ impl Api {
                 store,
                 session,
                 changes: Mutex::new(()),
+                login_cancelled: AtomicBool::new(false),
             }),
             account: None,
         })

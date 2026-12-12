@@ -81,11 +81,20 @@ authRoutes.get("/callback", async (c) => {
   const state = c.req.query("state");
   const expected = consumeOAuthStateCookie(c);
 
+  const flow = state && state === expected?.state ? desktopFromState(state) : null;
+  if (flow && c.req.query("error") === "access_denied") {
+    c.header("Cache-Control", "no-store");
+    c.header("Referrer-Policy", "no-referrer");
+    return c.redirect(`http://127.0.0.1:${flow.port}/orbit/callback?state=${flow.nonce}&error=cancelled`);
+  }
+
   if (!code || !state || !expected || state !== expected.state) {
     return c.html(authErrorPage("Sign-in expired", "That sign-in took too long or was opened twice. Please try again."), 400);
   }
   const adding = expected.add;
-  const retryHref = adding ? "/auth/google?add=1" : "/auth/google";
+  const retryHref = flow
+    ? `/auth/google?desktop_port=${flow.port}&nonce=${flow.nonce}&challenge=${flow.challenge}`
+    : adding ? "/auth/google?add=1" : "/auth/google";
 
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -139,7 +148,6 @@ authRoutes.get("/callback", async (c) => {
     picture: profile.picture,
   };
 
-  const flow = desktopFromState(state);
   if (flow) {
     // Preserve the browser's independent Orbit session.
     c.header("Cache-Control", "no-store");
@@ -164,6 +172,17 @@ authRoutes.get("/callback", async (c) => {
   await writeSession(c, { accounts: [...others, user], active: user.email });
 
   return c.redirect("/");
+});
+
+/** Prevent a desktop client waiting for a callback from an unconfigured Worker. */
+authRoutes.get("/desktop", async (c) => {
+  c.header("Cache-Control", "no-store");
+  try {
+    await c.env.DB.prepare("SELECT 1 FROM desktop_login_codes LIMIT 1").first();
+    return c.json({ protocol: 1 });
+  } catch {
+    return c.json({ error: "Desktop sign-in unavailable." }, 503);
+  }
 });
 
 /** The native client receives its own session over HTTPS, never in a URL. */

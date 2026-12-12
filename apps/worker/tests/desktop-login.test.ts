@@ -13,6 +13,7 @@ function database() {
     prepare(sql: string) {
       const stmt = sqlite.prepare(sql);
       return {
+        first: () => stmt.get(),
         bind(...values: string[]) {
           return { run: () => stmt.run(...values), first: () => stmt.get(...values) };
         },
@@ -47,6 +48,20 @@ describe("Orbit desktop sign-in", () => {
       expect(desktopFlow(port, nonce, challenge)).toBeNull();
     }
     expect((await authRoutes.request(origin + "/google?desktop_port=1234", {}, env)).status).toBe(400);
+  });
+
+  it("checks protocol readiness and forwards a verified cancellation to the app", async () => {
+    const ready = await authRoutes.request(origin + "/desktop", {}, env);
+    expect(await ready.json()).toEqual({ protocol: 1 });
+    const missing = await authRoutes.request(origin + "/desktop", {}, { ...env, DB: undefined });
+    expect(missing.status).toBe(503);
+    const login = await authRoutes.request(origin + start, {}, env);
+    const state = new URL(login.headers.get("location")!).searchParams.get("state")!;
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const url = origin + "/callback?error=access_denied&state=" + state;
+    expect((await authRoutes.request(url, {}, env)).status).toBe(400);
+    const denied = await authRoutes.request(url, { headers: { cookie } }, env);
+    expect(denied.headers.get("location")).toBe(`http://127.0.0.1:12345/orbit/callback?state=${nonce}&error=cancelled`);
   });
 
   it("preserves regular web sign-in", async () => {
