@@ -161,6 +161,7 @@ impl Orbit {
                 .collect();
         }
         self.data = value;
+        self.profile_images(cx);
         self.voice_pending();
         self.views_state.invalidate();
         if self

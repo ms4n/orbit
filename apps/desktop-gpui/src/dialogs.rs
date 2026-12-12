@@ -287,6 +287,7 @@ impl Orbit {
                 button(SharedString::from(email.clone()), p)
                     .justify_start()
                     .h(px(45.))
+                    .child(self.avatar(user, 28.))
                     .child(
                         col()
                             .flex_1()
@@ -403,7 +404,11 @@ impl Orbit {
         let height = f32::from(w.viewport_size().height);
         let profile = self.dialog.panel == Panel::Profile;
         let typing = self.dialog.panel == Panel::Type;
-        let appear = (self.dialog.opened.unwrap().elapsed().as_secs_f32() / 0.14).min(1.);
+        let appear = if cx.reduce_motion() {
+            1.
+        } else {
+            (self.dialog.opened.unwrap().elapsed().as_secs_f32() / 0.14).min(1.)
+        };
         if appear < 1. {
             w.request_animation_frame()
         }
@@ -441,7 +446,19 @@ impl Orbit {
                     d.items_start().justify_end().pl(px(18.)).pb(px(62.))
                 })
                 .when(typing, |d| d.justify_end().pb(px(76.)))
-                .on_mouse_down(MouseButton::Left, cx.listener(|a, _, w, cx| a.close(w, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                        a.close(w, cx);
+                        if profile
+                            && e.click_count == 2
+                            && e.position.x < px(204.)
+                            && e.position.y > w.viewport_size().height - px(60.)
+                        {
+                            a.switch_next(cx)
+                        }
+                    }),
+                )
                 .child(sheet),
         )
         .with_priority(5)

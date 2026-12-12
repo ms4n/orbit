@@ -20,7 +20,7 @@ impl Orbit {
         button(SharedString::from(format!("route-{route}")), p)
             .w_full()
             .flex_none()
-            .h(px(31.))
+            .h(px(30.))
             .justify_start()
             .gap(px(10.))
             .px(px(10.))
@@ -48,13 +48,13 @@ impl Orbit {
         row()
             .justify_between()
             .pl(px(10.))
-            .pr(px(4.))
+            .pr(px(11.))
             .h(px(30.))
             .flex_none()
             .child(
                 meta(title, p)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.tertiary),
+                    .text_color(p.secondary),
             )
             .child(
                 button(title, p)
@@ -89,7 +89,8 @@ impl Orbit {
                             .bg(p.surface)
                             .border_1()
                             .border_color(p.border)
-                            .shadow_sm()
+                            .px(px(6.))
+                            .gap(px(4.))
                             .child(icon("Plus", 14., p.secondary))
                             .child(meta("N", p).text_size(px(11.)))
                             .on_click(cx.listener(|a, _, w, cx| a.capture(None, w, cx))),
@@ -142,7 +143,7 @@ impl Orbit {
         }
         nav = nav.child(
             self.group_heading("Smart Views", Panel::Smart, p, cx)
-                .mt(px(14.)),
+                .mt(px(13.)),
         );
         for v in items(&self.data, "savedViews")
             .iter()
@@ -166,13 +167,23 @@ impl Orbit {
         }
         nav = nav.child(
             self.group_heading("Projects", Panel::Project(None), p, cx)
-                .mt(px(14.)),
+                .mt(px(13.)),
         );
+        let mut counts = std::collections::HashMap::new();
+        for task in items(&self.data, "tasks") {
+            if task["parentTaskId"].is_null()
+                && task["completedAt"].is_null()
+                && task["deletedAt"].is_null()
+                && let Some(id) = task["projectId"].as_str()
+            {
+                *counts.entry(id).or_insert(0usize) += 1;
+            }
+        }
         for project in items(&self.data, "projects") {
             let id = s(project, "id");
             let menu = id.clone();
             let route = format!("project:{id}");
-            let count = views::route_count(&self.data, &route);
+            let count = counts.get(id.as_str()).copied().unwrap_or_default();
             let dot = div()
                 .size(px(10.))
                 .rounded_full()
@@ -216,12 +227,6 @@ impl Orbit {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| user["email"].as_str().unwrap_or("Orbit"))
             .to_owned();
-        let initials = label
-            .split_whitespace()
-            .take(2)
-            .filter_map(|s| s.chars().next())
-            .collect::<String>()
-            .to_uppercase();
         let theme = match self.prefs["theme"].as_str() {
             Some("light") => "Sun",
             Some("dark") => "Moon",
@@ -263,17 +268,7 @@ impl Orbit {
                                     .h(px(36.))
                                     .justify_start()
                                     .gap_2()
-                                    .child(
-                                        row()
-                                            .size(px(24.))
-                                            .flex_none()
-                                            .rounded_full()
-                                            .bg(color("#8ABD44"))
-                                            .text_color(white())
-                                            .justify_center()
-                                            .text_size(px(11.))
-                                            .child(initials),
-                                    )
+                                    .child(self.avatar(user, 24.))
                                     .child(
                                         col()
                                             .min_w_0()

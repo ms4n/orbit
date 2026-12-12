@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
+mod avatar;
 mod capture;
 mod data;
 mod dialogs;
@@ -41,6 +42,7 @@ fn today() -> String {
 struct Orbit {
     api: data::Api,
     queue: Queue,
+    photos: avatar::Avatars,
     ready: bool,
     auth_pending: bool,
     logging_in: bool,
@@ -87,6 +89,7 @@ impl Orbit {
         let mut app = Self {
             api,
             queue: Queue::new(cx),
+            photos: Default::default(),
             ready: false,
             auth_pending: false,
             logging_in: false,
