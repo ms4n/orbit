@@ -78,7 +78,7 @@ impl Api {
         Self::connect(&origin, dir.data_local_dir().join("native"))
     }
 
-    fn connect(origin: &str, root: PathBuf) -> Result<Self> {
+    pub(crate) fn connect(origin: &str, root: PathBuf) -> Result<Self> {
         let url = Url::parse(origin).context("Invalid ORBIT_URL")?;
         ensure!(
             url.host().is_some()
@@ -276,6 +276,21 @@ impl Api {
         Ok(check(response)?.json()?)
     }
 
+    pub(crate) fn recording_store(&self, email: &str) -> Store {
+        self.shared.store.voice(email)
+    }
+
+    // The command may take a minute. Keep task writes independent of the
+    // assistant while preserving the recording's stable idempotency key.
+    pub(crate) fn assistant(&self, body: Value, key: &str) -> Result<Value> {
+        let response = self
+            .builder("POST", "/api/v1/assistant/command")?
+            .header("X-Idempotency-Key", key)
+            .json(&body)
+            .send()?;
+        Ok(check(response)?.json()?)
+    }
+
     pub fn voice(&self, wav: Vec<u8>, key: &str, timezone: &str) -> Result<Value> {
         ensure!(wav.len() <= 10 * 1024 * 1024, "That recording is too long.");
         let audio = multipart::Part::bytes(wav)
@@ -311,4 +326,4 @@ impl Api {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

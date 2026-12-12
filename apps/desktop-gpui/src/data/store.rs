@@ -20,7 +20,7 @@ pub(super) fn hash(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
 }
 
-pub(super) struct Store(PathBuf);
+pub(crate) struct Store(PathBuf);
 
 impl Store {
     pub fn new(root: PathBuf, origin: &str) -> Result<Self> {
@@ -43,6 +43,7 @@ impl Store {
     }
 
     pub fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        fs::create_dir_all(&self.0)?;
         let temp = self.0.join(format!(".{}.tmp", Uuid::new_v4()));
         let mut opts = OpenOptions::new();
         opts.create_new(true).write(true);
@@ -64,15 +65,37 @@ impl Store {
         result
     }
 
+    pub fn voice(&self, email: &str) -> Self {
+        Self(
+            self.0
+                .join(format!("voice-{}", hash(&email.trim().to_lowercase()))),
+        )
+    }
+
+    pub fn list(&self) -> Result<Vec<String>> {
+        let files = match fs::read_dir(&self.0) {
+            Ok(files) => files,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        files
+            .map(|f| Ok(f?.file_name().to_string_lossy().into_owned()))
+            .collect()
+    }
+
+    pub fn remove(&self, name: &str) -> Result<()> {
+        match fs::remove_file(self.0.join(name)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn snapshot(email: &str) -> String {
         format!("bootstrap-{}", hash(email))
     }
 
     pub fn clear_snapshot(&self, email: &str) -> Result<()> {
-        match fs::remove_file(self.0.join(Self::snapshot(email))) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        self.remove(&Self::snapshot(email))
     }
 
     pub fn clear_snapshots(&self) -> Result<()> {

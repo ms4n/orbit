@@ -18,7 +18,9 @@ fn bootstrap(title: &str) -> Value {
 }
 
 // A real TCP server checks what reqwest put on the wire, including replay IDs.
-fn server(steps: Vec<(u16, &'static str, Value)>) -> (String, thread::JoinHandle<Vec<String>>) {
+pub(crate) fn server(
+    steps: Vec<(u16, &'static str, Value)>,
+) -> (String, thread::JoinHandle<Vec<String>>) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", socket.local_addr().unwrap());
     (
