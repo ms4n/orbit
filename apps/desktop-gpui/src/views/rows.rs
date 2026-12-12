@@ -91,6 +91,12 @@ pub(super) fn checkbox(
     let label = if checked { "Reopen" } else { "Complete" };
     line()
         .id(format!("check-{id}"))
+        .role(Role::CheckBox)
+        .aria_toggled(if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
         .aria_label(format!("{label} {}", field(task, "title")))
         .size(px(18.))
         .rounded(px(5.))
@@ -216,7 +222,26 @@ impl Orbit {
             .on_drag(DraggedTask::new(task, p), |drag, _, _, cx| {
                 cx.new(|_| drag.clone())
             });
-        let compact = self.views_state.size != SheetSize::Regular;
+        // A standard 532px inspector-open sheet still fits the web layout.
+        // Stack the chips only if the row would crowd out its title.
+        let compact = match self.views_state.size {
+            SheetSize::Narrow => true,
+            size => {
+                let metadata = [
+                    project.is_some(),
+                    !task["estimatedMinutes"].is_null(),
+                    !task["deadline"].is_null(),
+                    task["scheduledDate"]
+                        .as_str()
+                        .is_some_and(|d| d.parse::<NaiveDate>().ok() != implied),
+                    task["status"] == "waiting",
+                    !field(task, "externalUrl").is_empty(),
+                    !children.is_empty(),
+                ];
+                metadata.into_iter().filter(|present| *present).count()
+                    >= if size == SheetSize::Regular { 6 } else { 4 }
+            }
+        };
         let label = title()
             .min_w_0()
             .line_clamp(2)
@@ -307,6 +332,9 @@ impl Orbit {
         let destination = id.clone();
         let row = line()
             .id(format!("task-{id}"))
+            .role(Role::ListItem)
+            .aria_label(s(task, "title"))
+            .aria_selected(active)
             .group("task")
             .min_h(px(44.))
             .gap(px(10.))

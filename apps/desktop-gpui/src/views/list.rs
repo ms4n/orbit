@@ -176,7 +176,7 @@ impl Orbit {
         let mut row = line()
             .id(format!("add-{key}"))
             .gap(px(8.))
-            .h(px(34.))
+            .h(px(32.))
             .px(px(10.))
             .rounded(px(8.));
         if task && !key.is_empty() {
@@ -204,6 +204,7 @@ impl Orbit {
             row = row.child(
                 line()
                     .id("add-inline")
+                    .role(Role::Button)
                     .cursor_pointer()
                     .gap(px(8.))
                     .h_full()
@@ -490,8 +491,10 @@ impl Orbit {
                 .child(
                     meta(p)
                         .id("show-completed")
+                        .role(Role::Button)
+                        .aria_expanded(state.show_completed)
                         .cursor_pointer()
-                        .h(px(24.))
+                        .h(px(20.))
                         .gap(px(6.))
                         .hover(move |d| d.text_color(p.secondary))
                         .child(icon(

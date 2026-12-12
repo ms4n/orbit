@@ -43,6 +43,7 @@ impl SheetSize {
 pub(crate) struct ViewsState {
     size: SheetSize,
     mode: Mode,
+    mode_start: Option<(Mode, std::time::Instant)>,
     month: Option<NaiveDate>,
     full_day: Option<NaiveDate>,
     route: String,
@@ -110,20 +111,24 @@ fn line() -> Div {
 }
 fn meta(p: Palette) -> Div {
     line()
-        .text_size(px(12.))
+        .text_size(px(if cfg!(target_os = "linux") { 12.5 } else { 12. }))
         .line_height(px(16.))
         .text_color(p.tertiary)
 }
 fn title() -> Div {
     div()
-        .text_size(px(14.))
+        .text_size(px(if cfg!(target_os = "linux") { 14.5 } else { 14. }))
         .line_height(px(20.))
         .font_weight(FontWeight(450.))
 }
 fn caption(p: Palette) -> Div {
     meta(p)
         .text_color(p.secondary)
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(if cfg!(target_os = "linux") {
+            FontWeight::BOLD
+        } else {
+            FontWeight::SEMIBOLD
+        })
 }
 fn dot(p: Palette, hex: &str, sz: f32) -> Div {
     div()
@@ -135,6 +140,7 @@ fn dot(p: Palette, hex: &str, sz: f32) -> Div {
 fn button(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
     line()
         .id(id)
+        .role(Role::Button)
         .flex_none()
         .justify_center()
         .gap(px(4.))
@@ -217,7 +223,7 @@ impl Orbit {
         .detach();
     }
 
-    pub(crate) fn views(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn views(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette(cx);
         let state = &mut self.views_state;
         if state.account != field(&self.data["user"], "email") {
@@ -235,6 +241,13 @@ impl Orbit {
         self.load_history(cx);
         let now = local_date();
         let groups = sections(&self.data, &self.route, now);
+        if let Some((_, start)) = self.views_state.mode_start {
+            if start.elapsed().as_secs_f32() > 0.25 || cx.reduce_motion() {
+                self.views_state.mode_start = None
+            } else {
+                window.request_animation_frame()
+            }
+        }
         let state = &self.views_state;
         let trash = self.route == "trash";
         let mode = if trash { Mode::List } else { state.mode };
@@ -376,15 +389,21 @@ impl Orbit {
         heading = heading.child(
             div()
                 .truncate()
-                .text_size(px(26.))
+                .text_size(px(if cfg!(target_os = "linux") { 27. } else { 26. }))
                 .line_height(px(32.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(if cfg!(target_os = "linux") {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::SEMIBOLD
+                })
                 .child(self.title()),
         );
         if is_today && self.views_state.size != SheetSize::Narrow {
             heading = heading.child(
                 meta(p)
                     .truncate()
+                    .self_center()
+                    .mt(px(8.))
                     .child(now.format("%a, %b %-d").to_string()),
             );
         } else if !is_today && (count > 0 || self.route == "trash") {
@@ -401,8 +420,31 @@ impl Orbit {
         if is_today && count + done > 0 {
             buttons = buttons.child(progress(done, count + done, p));
         }
+        // Orbit's view switch uses a critically damped, 560/40/0.7 spring.
+        let (previous, progress) =
+            self.views_state
+                .mode_start
+                .map_or((mode, 1.), |(previous, start)| {
+                    let t = 28.3 * start.elapsed().as_secs_f32();
+                    (previous, 1. - (1. + t) * (-t).exp())
+                });
+        let lerp = |from: f32, to: f32| from + (to - from) * progress;
+        let max_width = |mode| if mode == Mode::List { 760. } else { 912. };
         if self.route != "trash" {
+            let left = 3. + 32. * lerp(previous as u8 as f32, mode as u8 as f32);
             let mut picker = line()
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(3.))
+                        .w(px(32.))
+                        .h(px(24.))
+                        .rounded(px(6.))
+                        .bg(p.surface)
+                        .shadow_sm(),
+                )
                 .rounded(px(9.))
                 .p(px(3.))
                 .bg(p.hover)
@@ -417,17 +459,20 @@ impl Orbit {
                 picker = picker.child(
                     line()
                         .id(name)
+                        .role(Role::Button)
                         .aria_label(label)
                         .w(px(32.))
                         .h(px(24.))
                         .rounded(px(6.))
                         .justify_center()
                         .cursor_pointer()
-                        .when(selected, |d| d.bg(p.surface).shadow_sm())
+                        .aria_selected(selected)
                         .when(!selected, |d| d.hover(move |d| d.bg(p.hover)))
                         .child(icon(name, 16., if selected { p.text } else { p.tertiary }))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if app.views_state.mode != kind {
+                                app.views_state.mode_start =
+                                    Some((app.views_state.mode, std::time::Instant::now()));
                                 app.views_state.mode = kind;
                                 app.views_state.edit = None;
                                 app.views_state.reset_scroll();
@@ -444,12 +489,12 @@ impl Orbit {
             .flex_none()
             .pl(px(if self.sidebar_collapsed { 56. } else { 24. }))
             .pr(px(24.))
-            .pt(px(28.))
+            .pt(px(27.))
             .pb(px(16.))
             .child(
                 line()
                     .w_full()
-                    .max_w(px(if mode == Mode::List { 760. } else { 912. }))
+                    .max_w(px(lerp(max_width(previous), max_width(mode))))
                     .gap(px(12.))
                     .justify_between()
                     .child(heading)

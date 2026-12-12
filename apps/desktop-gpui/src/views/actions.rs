@@ -1,6 +1,6 @@
 use super::*;
 use gpui_component::{
-    Icon, Sizable,
+    Icon, Side, Sizable,
     button::{Button, ButtonVariants},
     menu::{DropdownMenu, PopupMenu, PopupMenuItem as Item},
 };
@@ -31,6 +31,7 @@ impl TargetTask {
             return menu;
         };
         let app = app.read(cx);
+        menu = menu.check_side(Side::Right);
         let task = self.id.as_ref().and_then(|id| app.task(id));
         if projects {
             menu = menu.min_w(px(180.)).max_h(px(300.)).scrollable(true).item(
@@ -95,6 +96,7 @@ pub(super) fn task_menu(
             })
         };
         menu = menu
+            .check_side(Side::Right)
             .min_w(px(200.))
             .item(action("Open", |app, id, cx| {
                 app.select(Some(id.into()), cx)
