@@ -1,6 +1,21 @@
-# Orbit — Personal Task OS (Full P0 & P1 Implementation, v2.0)
+# Orbit
 
-Airy, pre-Liquid Glass macOS-inspired Personal Task OS built on React 19 + Vite (PWA), Tailwind CSS v4, Radix UI, Hono on Cloudflare Workers, Cloudflare D1 (Drizzle ORM), and a Tauri v2 macOS desktop wrapper.
+Orbit is a personal task manager with a native Rust desktop client built on Zed's GPUI. The React PWA and the Tauri wrapper remain available. All three clients use the same Cloudflare Worker API.
+
+## Native desktop
+
+Use Node 24, pnpm 9 and current stable Rust. From the repository root run
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev:native
+```
+
+The launcher migrates a local D1 database, starts the Worker on loopback port 8787 and opens Orbit with two test accounts. Quitting the window stops the Worker. Tasks and attachments persist locally between launches. Use **N** for quick capture, **Cmd/Ctrl K** for search and **?** for shortcuts. Click a task to edit its notes. The editor saves Markdown including checklists, headings and tables.
+
+- On macOS install the Xcode command line tools. See [building Orbit.app](apps/desktop-gpui/MACOS.md) for packaging and signing.
+- On Linux use a Vulkan-capable desktop and install the [native dependencies](apps/desktop-gpui/README.md).
+- For an existing workspace, see [hosted login, attachments and assistant configuration](apps/desktop-gpui/AUTH.md). Hosted sign-in requires the updated Worker and migration 0004.
 
 ## Repository Layout
 
@@ -9,23 +24,26 @@ orbit/
 ├── apps/
 │   ├── web/         # React 19 + Vite PWA + Orbit Design System (components/ui)
 │   ├── worker/      # Hono API + Drizzle D1 + OAuth + /mcp Streamable HTTP + Cron
-│   └── desktop/     # Tauri v2 macOS wrapper (native vibrancy + Option+Space)
+│   ├── desktop-gpui/ # Native GPUI desktop client
+│   └── desktop/     # Tauri v2 macOS wrapper
 ├── packages/
 │   └── shared/      # Zod schemas, Quick Capture parser, Recurrence, Filter AST, Linear URL parser
 ├── migrations/
 │   ├── 0001_init.sql
-│   └── 0002_p0_p1_features.sql
+│   ├── 0002_p0_p1_features.sql
+│   ├── 0003_multi_account.sql
+│   └── 0004_desktop_login.sql
 └── wrangler.jsonc
 ```
 
-## Quick Start (Local Development)
+## Web development
 
 1. Install dependencies:
    ```bash
    pnpm install
    ```
 2. Copy `.dev.vars.example` to `.dev.vars` and fill in your Google OAuth credentials and `OWNER_EMAIL` (or set `DEV_BYPASS_AUTH=true` for offline local UI testing).
-3. Apply both D1 migrations locally:
+3. Apply all D1 migrations locally:
    ```bash
    pnpm db:migrate:local
    ```
