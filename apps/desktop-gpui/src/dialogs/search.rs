@@ -124,6 +124,15 @@ impl Orbit {
         let Some(Choice(_, _, _, action)) = self.commands(cx).into_iter().nth(i) else {
             return;
         };
+        if let Action::Task(t) = &action
+            && t["status"] == "completed"
+        {
+            self.dialog.panel = Panel::Completed;
+            self.dialog.content = t.clone();
+            self.focus.focus(w, cx);
+            cx.notify();
+            return;
+        }
         self.close(w, cx);
         match action {
             Action::Go(route) => self.navigate(route, cx),
@@ -132,15 +141,6 @@ impl Orbit {
             Action::Theme => self.cycle_theme(w, cx),
             Action::Task(t) => {
                 let id = s(&t, "id");
-                if t["status"] == "completed" {
-                    self.mutate(
-                        "POST",
-                        &format!("/api/v1/tasks/{id}/reopen"),
-                        Value::Null,
-                        cx,
-                    );
-                    self.toast("Task reopened", cx);
-                }
                 if self.task(&id).is_none()
                     && let Some(tasks) = self.data["tasks"].as_array_mut()
                 {
@@ -150,6 +150,64 @@ impl Orbit {
             }
         }
     }
+    pub(super) fn back_to_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.dialog.panel = Panel::Search;
+        if let Some(input) = &self.dialog.input {
+            input.update(cx, |i, cx| i.focus(w, cx));
+        }
+        cx.notify()
+    }
+
+    pub(super) fn completed_preview(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let t = &self.dialog.content;
+        let id = s(t, "id");
+        let description = s(t, "description");
+        col()
+            .gap_3()
+            .p_4()
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        button("back-to-search", p)
+                            .child("‹  Search")
+                            .on_click(cx.listener(|a, _, w, cx| a.back_to_search(w, cx))),
+                    )
+                    .child(
+                        row()
+                            .gap_1()
+                            .child(icon("CheckCircle2", 15., p.green))
+                            .child(meta("Completed", p)),
+                    )
+                    .child(
+                        button("reopen-result", p)
+                            .child("Reopen")
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                a.close(w, cx);
+                                a.mutate(
+                                    "POST",
+                                    &format!("/api/v1/tasks/{id}/reopen"),
+                                    Value::Null,
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(19.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(s(t, "title")),
+            )
+            .when(!description.is_empty(), |d| {
+                d.child(gpui_component::text::TextView::markdown(
+                    "completed-description",
+                    description,
+                ))
+            })
+    }
+
     pub(super) fn search_panel(&self, p: Palette, cx: &Context<Self>) -> Div {
         let mut body = col()
             .id("results")
@@ -187,7 +245,7 @@ impl Orbit {
                             .when(i == self.dialog.choice, |d| d.bg(p.active))
                             .child(icon(glyph, 15., p.secondary))
                             .child(div().flex_1().truncate().child(label))
-                            .when(section == "Completed", |d| d.child(meta("Reopen", p)))
+                            .when(section == "Completed", |d| d.child(meta("Preview", p)))
                             .on_click(cx.listener(move |a, _, w, cx| a.run_choice(i, w, cx))),
                     ),
             );

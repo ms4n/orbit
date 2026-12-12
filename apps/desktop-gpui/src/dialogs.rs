@@ -7,6 +7,7 @@ pub enum Panel {
     #[default]
     None,
     Search,
+    Completed,
     Capture,
     Type,
     Settings,
@@ -152,6 +153,7 @@ impl Orbit {
     pub fn dialog_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         match key {
+            "escape" if self.dialog.panel == Panel::Completed => self.back_to_search(w, cx),
             "escape" => self.close(w, cx),
             "enter" => self.submit(
                 e.keystroke.modifiers.platform || e.keystroke.modifiers.control,
@@ -345,6 +347,7 @@ impl Orbit {
             Panel::Profile => (260., self.profile(p, cx)),
             Panel::Smart => (610., self.smart(p, cx)),
             Panel::Search => (560., self.search_panel(p, cx)),
+            Panel::Completed => (560., self.completed_preview(p, cx)),
             Panel::Capture => (560., self.quick_panel(p, cx)),
             Panel::Project(id) => (195., self.project_panel(id, p, cx)),
             Panel::RemoveView(id) => (
