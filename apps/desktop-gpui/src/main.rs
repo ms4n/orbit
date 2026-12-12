@@ -13,6 +13,7 @@ mod theme;
 mod views;
 mod voice;
 use dialogs::{Dialog, Panel};
+use async_io::Timer;
 use gpui::{prelude::*, *};
 use gpui_component::{
     Root,

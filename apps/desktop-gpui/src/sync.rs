@@ -90,7 +90,7 @@ impl Queue {
     }
 }
 impl Orbit {
-    fn enqueue(&mut self, job: Job, cx: &mut Context<Self>) {
+    pub fn enqueue(&mut self, job: Job, cx: &mut Context<Self>) {
         let api = if matches!(job, Job::Refresh | Job::Login) {
             self.api.clone()
         } else {

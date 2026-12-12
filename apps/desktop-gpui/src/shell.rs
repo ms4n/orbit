@@ -268,7 +268,7 @@ impl Render for Orbit {
                     .px(px(12.))
                     .gap_2()
                     .text_size(px(13.))
-                    .child(div().min_w_0().flex_shrink().child(message))
+                    .child(div().min_w_0().flex_shrink_1().child(message))
                     .when(self.undo.is_some(), |d| {
                         d.child(
                             button("undo", p)

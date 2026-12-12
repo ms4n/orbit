@@ -24,11 +24,10 @@ cpal = "0.15.3"
 tungstenite = {version = "0.28", features=["rustls-tls-webpki-roots"]}
 iana-time-zone = "0.1"
 rust-embed = "8"
-futures = "0.3"
 async-channel = "2"
 global-hotkey = "0.7"
 gpui-kit-markdown-editor = { version="=0.6.0", default-features=false, features=["gpui-pre"] }
-jiff = "0.2"
+async-io = "2"
 base64 = "0.22"
 
 [profile.dev]
