@@ -112,7 +112,6 @@ impl Orbit {
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
-                    .hover(move |d| d.border_color(p.strong))
                     .child(icon("Search", 14., p.tertiary))
                     .child(div().flex_1().child("Search…"))
                     .child(
@@ -269,14 +268,27 @@ impl Orbit {
                                             .size(px(24.))
                                             .flex_none()
                                             .rounded_full()
-                                            .bg(p.active)
-                                            .text_color(p.secondary)
+                                            .bg(color("#8ABD44"))
+                                            .text_color(white())
                                             .justify_center()
                                             .text_size(px(11.))
                                             .child(initials),
                                     )
-                                    .child(div().flex_1().truncate().child(label))
-                                    .child(icon("ChevronDown", 12., p.tertiary))
+                                    .child(
+                                        col()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                div().truncate().line_height(px(15.)).child(label),
+                                            )
+                                            .child(
+                                                meta(s(user, "email"), p)
+                                                    .truncate()
+                                                    .text_size(px(11.))
+                                                    .line_height(px(14.))
+                                                    .text_color(p.tertiary),
+                                            ),
+                                    )
                                     .on_click(
                                         cx.listener(|a, _, w, cx| a.open(Panel::Profile, w, cx)),
                                     ),

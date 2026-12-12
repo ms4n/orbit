@@ -64,7 +64,6 @@ pub struct Palette {
     pub red: Hsla,
     pub orange: Hsla,
     pub purple: Hsla,
-    pub yellow: Hsla,
     pub scrim: Hsla,
     pub dark: bool,
 }
@@ -101,7 +100,6 @@ impl Orbit {
             red: tone(0xff3b30, 0xff453a),
             orange: tone(0xff9500, 0xff9f0a),
             purple: tone(0xaf52de, 0xbf5af2),
-            yellow: tone(0xffcc00, 0xffd60a),
             scrim: black().opacity(if dark { 0.4 } else { 0.14 }),
         }
     }
@@ -144,11 +142,16 @@ pub fn button(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
         .active(move |d| d.bg(p.active))
 }
 pub fn primary(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
-    button(id, p)
-        .bg(p.text)
-        .text_color(p.surface)
-        .hover(move |d| d.bg(p.text.opacity(0.88)))
-        .active(move |d| d.bg(p.text.opacity(0.75)))
+    button(
+        id,
+        Palette {
+            hover: p.text.opacity(0.88),
+            active: p.text.opacity(0.75),
+            ..p
+        },
+    )
+    .bg(p.text)
+    .text_color(p.surface)
 }
 pub fn meta(label: impl Into<SharedString>, p: Palette) -> Div {
     div()

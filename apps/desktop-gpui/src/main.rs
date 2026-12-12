@@ -12,8 +12,8 @@ mod sync;
 mod theme;
 mod views;
 mod voice;
-use dialogs::{Dialog, Panel};
 use async_io::Timer;
+use dialogs::{Dialog, Panel};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Root,
@@ -237,7 +237,15 @@ fn main() -> anyhow::Result<()> {
             gpui_component::init(cx);
             markdown_editor::init(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
+            cx.bind_keys([KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-q"
+                } else {
+                    "ctrl-q"
+                },
+                Quit,
+                None,
+            )]);
             cx.set_menus([Menu::new("Orbit").items([MenuItem::action("Quit Orbit", Quit)])]);
             let bounds = Bounds::centered(None, size(px(1160.), px(760.)), cx);
             cx.open_window(
