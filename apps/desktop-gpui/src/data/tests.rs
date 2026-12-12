@@ -1,0 +1,171 @@
+use super::*;
+use serde_json::json;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    thread,
+};
+
+const USER: &str = "owner@orbit.test";
+const SESSION: &str = "Set-Cookie: orbit_session=test; HttpOnly; Path=/\r\n";
+
+fn bootstrap(title: &str) -> Value {
+    json!({
+        "user":{"email":USER}, "accounts":[{"email":USER}], "labels":[],
+        "tasks":[{"id":"t", "title":title, "version":1,"status":"open"}]
+    })
+}
+
+// A real TCP server checks what reqwest put on the wire, including replay IDs.
+fn server(steps: Vec<(u16, &'static str, Value)>) -> (String, thread::JoinHandle<Vec<String>>) {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", socket.local_addr().unwrap());
+    (
+        origin,
+        thread::spawn(move || {
+            let mut received = vec![];
+            for (status, headers, body) in steps {
+                let (mut stream, _) = socket.accept().unwrap();
+                let mut request = BufReader::new(&stream);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(request.read_line(&mut head).unwrap(), 0);
+                }
+                let len = head
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: "))
+                    .unwrap_or("0");
+                let mut bytes = vec![0; len.parse().unwrap()];
+                request.read_exact(&mut bytes).unwrap();
+                received.push(head + &String::from_utf8_lossy(&bytes));
+                let payload = body.to_string();
+                write!(stream,"HTTP/1.1 {status} Test\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",payload.len()).unwrap();
+            }
+            received
+        }),
+    )
+}
+
+fn root() -> PathBuf {
+    std::env::temp_dir().join(format!("orbit-test-{}", Uuid::new_v4()))
+}
+
+#[test]
+fn offline_edit_survives_restart_and_replays_once() -> Result<()> {
+    let path = root();
+    let (url, server) = server(vec![
+        (200, SESSION, bootstrap("Original")),
+        (503, "", Value::Null),
+        (503, "", Value::Null),
+        (200, "", bootstrap("Original")),
+        (200, "", json!({"task":bootstrap("Edited")["tasks"][0]})),
+        (200, "", bootstrap("Edited")),
+    ]);
+    let api = Api::connect(&url, path.clone())?;
+    api.bootstrap()?;
+    let response = api.request(
+        "PATCH",
+        "/api/v1/tasks/t",
+        json!({"version":1,"title":"Edited"}),
+    )?;
+    assert_eq!(response["queued"], true);
+    drop(api);
+    let api = Api::connect(&url, path.clone())?;
+    let offline = api.bootstrap()?;
+    assert_eq!(offline["_offline"], true);
+    assert_eq!(offline["_queued"], 1);
+    assert_eq!(offline["tasks"][0]["title"], "Edited");
+    let synced = api.bootstrap()?;
+    assert_eq!(synced["_offline"], false);
+    assert_eq!(synced["_queued"], 0);
+    let requests = server.join().unwrap();
+    let key = |i: usize| {
+        requests[i]
+            .lines()
+            .find(|s| s.starts_with("x-idempotency-key: "))
+            .unwrap()
+    };
+    assert_eq!(key(1), key(4));
+    assert!(requests[4].contains("x-orbit-account: owner@orbit.test"));
+    assert!(requests[4].contains("cookie: orbit_session=test"));
+    fs::remove_dir_all(path)?;
+    Ok(())
+}
+
+#[test]
+fn conflict_requires_an_explicit_decision() -> Result<()> {
+    for overwrite in [true, false] {
+        let path = root();
+        let mut steps = vec![
+            (200, SESSION, bootstrap("Old")),
+            (409, "", json!({"error":"Changed elsewhere"})),
+            (200, "", bootstrap("Remote")),
+            (200, "", bootstrap("Remote")),
+        ];
+        if overwrite {
+            steps.push((200, "", json!({"task":bootstrap("Local")["tasks"][0]})));
+            steps.push((200, "", bootstrap("Local")));
+        }
+        let (origin, server) = server(steps);
+        let api = Api::connect(&origin, path.clone())?;
+        api.bootstrap()?;
+        let res = api.request(
+            "PATCH",
+            "/api/v1/tasks/t",
+            json!({"title":"Local","version":1}),
+        )?;
+        assert_eq!(res["conflict"], true);
+        let blocked = api.bootstrap()?;
+        assert_eq!(blocked["_conflict"]["canOverwrite"], true);
+        assert_eq!(blocked["tasks"][0]["title"], "Local");
+        let resolved = api.resolve(overwrite)?;
+        assert_eq!(
+            resolved["tasks"][0]["title"],
+            if overwrite { "Local" } else { "Remote" }
+        );
+        assert!(resolved["_conflict"].is_null());
+        assert_eq!(
+            server
+                .join()
+                .unwrap()
+                .iter()
+                .any(|r| r.contains("\"force\":true")),
+            overwrite
+        );
+        fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_account_requests_cannot_write_or_read_drafts() -> Result<()> {
+    let path = root();
+    let (origin, server) = server(vec![
+        (200, SESSION, bootstrap("First")),
+        (200, SESSION, json!({"user":{"email":"second@orbit.test"}})),
+        (401, "", json!({"error":"Expired"})),
+    ]);
+    let api = Api::connect(&origin, path.clone())?;
+    api.bootstrap()?;
+    let old = api.for_account(USER);
+    old.save_draft("task1", &json!("first draft"))?;
+    assert_eq!(old.draft("task1")?, "first draft");
+    api.request("POST", "/auth/switch", json!({"email":"second@orbit.test"}))?;
+    assert!(old.draft("task1").is_err());
+    assert!(api.draft("task1")?.is_null());
+    assert!(
+        old.request("POST", "/api/v1/tasks", json!({"title":"Wrong account"}))
+            .is_err()
+    );
+    assert!(api.bootstrap()?.is_null());
+    assert!(api.cookie().is_empty());
+    assert!(api.bootstrap().is_err());
+    assert!(
+        api.download("https://unrelated.test/api/v1/attachments/test")
+            .is_err()
+    );
+    server.join().unwrap();
+    fs::remove_dir_all(path)?;
+    Ok(())
+}
