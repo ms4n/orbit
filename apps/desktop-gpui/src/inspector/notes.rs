@@ -20,6 +20,7 @@ pub(super) fn install_typography(p: Palette, cx: &mut App) {
         .with_muted_foreground(p.secondary)
         .with_border(p.border)
         .with_link(p.orange)
+        .with_list_style(StyleRefinement::default().text_color(p.strong))
         .with_paragraph_gap(rems(0.25))
         .with_heading(|level| {
             let (size, height, weight) = match level {
@@ -47,6 +48,8 @@ pub(super) fn install_typography(p: Palette, cx: &mut App) {
         );
     TextViewDefaults::global(cx).with_style(style).install(cx);
 }
+
+const GRIP_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round"><path d="M12.5 7.5 7.5 12.5M12.5 10.5l-2 2"/></svg>"#;
 
 struct Grip;
 impl Render for Grip {
@@ -561,8 +564,14 @@ impl Orbit {
                     .right(px(2.))
                     .size(px(16.))
                     .cursor(CursorStyle::ResizeUpDown)
-                    .text_color(p.tertiary)
-                    .child("◢")
+                    .group("notes-grip")
+                    .child(
+                        svg()
+                            .size(px(16.))
+                            .text_color(p.tertiary.opacity(0.55))
+                            .group_hover("notes-grip", move |v| v.text_color(p.tertiary))
+                            .data(GRIP_ICON),
+                    )
                     .tooltip(|w, cx| {
                         Tooltip::new("Resize notes · Double-click to reset").build(w, cx)
                     })

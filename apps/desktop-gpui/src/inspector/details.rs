@@ -247,6 +247,7 @@ impl Orbit {
         }
         let active = self.inspector_state.menu;
         let add = pill("label", p)
+            .border_dashed()
             .text_color(p.tertiary)
             .border_color(p.strong)
             .child(icon("Plus", 12., p.tertiary))

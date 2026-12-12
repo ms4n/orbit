@@ -372,30 +372,30 @@ impl Orbit {
 
     pub(crate) fn flush_inspector(&mut self, cx: &mut Context<Self>) {
         self.save_notes(cx);
-        if let Some(f) = self.inspector_state.fields.as_ref() {
-            if let Some(t) = self.task(&f.id) {
-                let mut patch = json!({});
-                let title = f.title.read(cx).value().trim().to_string();
-                if f.edited.contains("title") && !title.is_empty() && title != s(t, "title") {
-                    patch["title"] = json!(title)
-                }
-                let url = f.url.read(cx).value().trim().to_string();
-                if f.edited.contains("externalUrl") && url != s(t, "externalUrl") {
-                    patch["externalUrl"] = json!((!url.is_empty()).then_some(url))
-                }
-                if f.edited.contains("estimatedMinutes") {
-                    let text = f.estimate.read(cx).value();
-                    if let Ok(n @ 1..=1440) = text.trim().parse::<u32>() {
-                        if t["estimatedMinutes"] != n {
-                            patch["estimatedMinutes"] = json!(n)
-                        }
-                    } else if text.trim().is_empty() && !t["estimatedMinutes"].is_null() {
-                        patch["estimatedMinutes"] = Value::Null
+        if let Some(f) = self.inspector_state.fields.as_ref()
+            && let Some(t) = self.task(&f.id)
+        {
+            let mut patch = json!({});
+            let title = f.title.read(cx).value().trim().to_string();
+            if f.edited.contains("title") && !title.is_empty() && title != s(t, "title") {
+                patch["title"] = json!(title)
+            }
+            let url = f.url.read(cx).value().trim().to_string();
+            if f.edited.contains("externalUrl") && url != s(t, "externalUrl") {
+                patch["externalUrl"] = json!((!url.is_empty()).then_some(url))
+            }
+            if f.edited.contains("estimatedMinutes") {
+                let text = f.estimate.read(cx).value();
+                if let Ok(n @ 1..=1440) = text.trim().parse::<u32>() {
+                    if t["estimatedMinutes"] != n {
+                        patch["estimatedMinutes"] = json!(n)
                     }
+                } else if text.trim().is_empty() && !t["estimatedMinutes"].is_null() {
+                    patch["estimatedMinutes"] = Value::Null
                 }
-                if patch != json!({}) && f.account == s(&self.data["user"], "email") {
-                    self.patch(&f.id.clone(), patch, cx);
-                }
+            }
+            if patch != json!({}) && f.account == s(&self.data["user"], "email") {
+                self.patch(&f.id.clone(), patch, cx);
             }
         }
         self.inspector_state = InspectorState::default();
@@ -492,7 +492,11 @@ impl Orbit {
             .child(crumb)
             .child(
                 tool("inspector-trash", "Delete task", p)
-                    .child(icon("Trash2", 16., p.red))
+                    .group("inspector-delete")
+                    .child(
+                        icon("Trash2", 16., p.tertiary)
+                            .group_hover("inspector-delete", move |v| v.text_color(p.red)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select(None, cx);
                         this.delete_task(&id, cx)
@@ -514,9 +518,10 @@ impl Orbit {
             row()
                 .gap(px(6.))
                 .text_size(px(12.))
-                .text_color(p.tertiary)
+                .line_height(px(16.))
+                .text_color(p.secondary)
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(icon("GitBranch", 12., p.tertiary))
+                .child(icon("GitBranch", 12., p.secondary))
                 .child("Subtasks")
                 .when(!tasks.is_empty(), |el| el.child(tasks.len().to_string())),
         );
@@ -568,7 +573,7 @@ impl Orbit {
             row()
                 .h(px(32.))
                 .gap(px(10.))
-                .child(icon("Plus", 16., p.tertiary))
+                .child(icon("Plus", 14., p.tertiary).w(px(18.)))
                 .child(
                     div()
                         .flex_1()

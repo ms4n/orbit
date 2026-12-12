@@ -289,13 +289,13 @@ pub(super) fn pasted_files(item: &ClipboardItem) -> Vec<Upload> {
             files.extend(paths.0.iter().cloned().map(Upload::File));
         }
     }
-    if files.is_empty() {
-        if let Some(image) = item.entries.iter().find_map(|entry| match entry {
+    if files.is_empty()
+        && let Some(image) = item.entries.iter().find_map(|entry| match entry {
             ClipboardEntry::Image(image) => Some(image),
             _ => None,
-        }) {
-            files.push(Upload::Clipboard(image.clone()));
-        }
+        })
+    {
+        files.push(Upload::Clipboard(image.clone()));
     }
     files
 }
