@@ -5261,6 +5261,7 @@ dependencies = [
  "cpal",
  "directories",
  "global-hotkey",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-kit-markdown-editor",

@@ -8,6 +8,7 @@ publish = false
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui-component = "=0.13.0"
+gpui-base = "=0.13.0"
 gpui-kit-assets = "=0.13.0"
 anyhow = "1"
 directories = "6"
