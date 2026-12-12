@@ -14,6 +14,7 @@ import {
   writeSession,
   type Session,
 } from "../middleware/auth";
+import { desktopCallback, desktopFlow, desktopFromState, isProof, redeemDesktopCode } from "./desktop-login";
 import { requireSameOrigin } from "../middleware/origin";
 
 export const authRoutes = new Hono<AppBindings>();
@@ -53,8 +54,14 @@ function sessionBody(session: Session) {
  * instead of replacing the session; the flag rides in the OAuth state cookie.
  */
 authRoutes.get("/google", (c) => {
-  const state = crypto.randomUUID();
-  setOAuthStateCookie(c, state, c.req.query("add") === "1");
+  let state: string = crypto.randomUUID();
+  const port = c.req.query("desktop_port");
+  if (port !== undefined) {
+    const flow = desktopFlow(port, c.req.query("nonce") ?? "", c.req.query("challenge") ?? "");
+    if (!flow) return c.json({ error: "Invalid desktop sign-in." }, 400);
+    state += `.native.${flow.port}.${flow.nonce}.${flow.challenge}`;
+  }
+  setOAuthStateCookie(c, state, port === undefined && c.req.query("add") === "1");
 
   const redirectUri = `${c.env.APP_URL}/auth/callback`;
   const params = new URLSearchParams({
@@ -132,6 +139,14 @@ authRoutes.get("/callback", async (c) => {
     picture: profile.picture,
   };
 
+  const flow = desktopFromState(state);
+  if (flow) {
+    // Preserve the browser's independent Orbit session.
+    c.header("Cache-Control", "no-store");
+    c.header("Referrer-Policy", "no-referrer");
+    return c.redirect(await desktopCallback(c.env.DB, flow, user));
+  }
+
   // Adding: keep the accounts already signed in here and make the new one active.
   const current = adding ? await readSession(c) : null;
   const kept = current ? allowedOnly(c, current) : null;
@@ -149,6 +164,21 @@ authRoutes.get("/callback", async (c) => {
   await writeSession(c, { accounts: [...others, user], active: user.email });
 
   return c.redirect("/");
+});
+
+/** The native client receives its own session over HTTPS, never in a URL. */
+authRoutes.post("/desktop", requireSameOrigin, async (c) => {
+  c.header("Cache-Control", "no-store");
+  const body = await c.req.json<{ code?: unknown; verifier?: unknown }>().catch(() => null);
+  if (!isProof(body?.code) || !isProof(body?.verifier)) return c.json({ error: "Invalid desktop sign-in." }, 400);
+  const user = await redeemDesktopCode(c.env.DB, body.code, body.verifier);
+  if (!user || !isAllowedEmail(c.env, user.email)) return c.json({ error: "Sign-in expired. Try again." }, 401);
+  const session = await readSession(c);
+  const others = (session ? allowedOnly(c, session)?.accounts ?? [] : []).filter((a) => a.email !== user.email);
+  if (others.length >= MAX_ACCOUNTS) return c.json({ error: "Sign out of one account before adding another." }, 400);
+  const next = { accounts: [...others, user], active: user.email };
+  await writeSession(c, next);
+  return c.json({ ok: true, ...sessionBody(next) });
 });
 
 /** Makes another account that is already signed in on this browser the active one. */
