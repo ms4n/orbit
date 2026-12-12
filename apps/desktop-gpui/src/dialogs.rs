@@ -8,6 +8,7 @@ pub enum Panel {
     None,
     Search,
     Completed,
+    Conflict,
     Capture,
     Type,
     Settings,
@@ -389,6 +390,68 @@ impl Orbit {
         }
         panel
     }
+    fn compare_notes(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let issue = &self.data["_conflict"];
+        let mut body = col().p_4().gap_3()
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(16.)).child(s(&issue["remote"], "title")))
+            .child(meta("The note changed on another device. Copy either version before choosing which to keep.", p));
+        for (key, label) in [("remote", "Server copy"), ("body", "My edit")] {
+            let text = s(&issue[key], "description");
+            body = body
+                .child(row().justify_between().child(label).child(
+                    button(key, p).child("Copy Markdown").on_click(cx.listener(
+                        move |a, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            a.toast("Copied note", cx);
+                        },
+                    )),
+                ))
+                .child(
+                    div()
+                        .id(("compare", if key == "remote" { 0usize } else { 1usize }))
+                        .flex_none()
+                        .overflow_y_scroll()
+                        .max_h(px(140.))
+                        .p_3()
+                        .rounded(px(8.))
+                        .bg(p.hover)
+                        .child(
+                            issue[key]["description"]
+                                .as_str()
+                                .unwrap_or("Empty note")
+                                .to_owned(),
+                        ),
+                );
+        }
+        body.child(
+            row()
+                .justify_end()
+                .gap_2()
+                .child(
+                    button("later", p)
+                        .child("Decide later")
+                        .on_click(cx.listener(|a, _, w, cx| a.close(w, cx))),
+                )
+                .child(
+                    button("choose-server", p)
+                        .bg(p.hover)
+                        .child("Use server copy")
+                        .on_click(cx.listener(|a, _, w, cx| {
+                            a.close(w, cx);
+                            a.enqueue(Job::Resolve(false), cx)
+                        })),
+                )
+                .child(
+                    primary("choose-mine", p)
+                        .child("Keep my edit")
+                        .on_click(cx.listener(|a, _, w, cx| {
+                            a.close(w, cx);
+                            a.enqueue(Job::Resolve(true), cx)
+                        })),
+                ),
+        )
+    }
+
     pub fn overlay(&self, w: &mut Window, cx: &Context<Self>) -> AnyElement {
         let p = self.palette(cx);
         let (width, inner) = match self.dialog.panel.clone() {
@@ -399,6 +462,7 @@ impl Orbit {
             Panel::Smart => (610., self.smart(p, cx)),
             Panel::Search => (560., self.search_panel(p, cx)),
             Panel::Completed => (560., self.completed_preview(p, cx)),
+            Panel::Conflict => (620., self.compare_notes(p, cx)),
             Panel::Capture => (560., self.quick_panel(p, cx)),
             Panel::Project(id) => (228., self.project_panel(id, p, cx)),
             Panel::RemoveView(id) => (

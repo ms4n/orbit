@@ -149,6 +149,17 @@ impl Queue {
     fn render(&self, mut data: Value, offline: bool) -> Value {
         // A completion or deletion hides its row. An offline Undo still
         // needs the row, including changes queued before it was hidden.
+        // Capture the server copy before applying the optimistic changes.
+        // Include only the relevant task and only in the in-memory snapshot.
+        if let (Some(message), Some(m)) = (&self.blocked, self.pending.front()) {
+            let remote = data["tasks"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|t| t["id"] == m.task_id()));
+            data["_conflict"] = json!({
+                "path":m.path, "body":m.body, "message":message,
+                "canOverwrite":self.can_overwrite, "remote":remote
+            });
+        }
         let mut hidden = HashMap::new();
         for mutation in &self.pending {
             let id = mutation.task_id();
@@ -183,11 +194,6 @@ impl Queue {
         }
         data["_queued"] = json!(self.pending.len());
         data["_offline"] = json!(offline);
-        if let (Some(message), Some(m)) = (&self.blocked, self.pending.front()) {
-            data["_conflict"] = json!({
-                "path":m.path, "body":m.body, "message":message, "canOverwrite":self.can_overwrite
-            });
-        }
         data
     }
 }

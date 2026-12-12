@@ -121,6 +121,7 @@ fn conflict_requires_an_explicit_decision() -> Result<()> {
         let blocked = api.bootstrap()?;
         assert_eq!(blocked["_conflict"]["canOverwrite"], true);
         assert_eq!(blocked["tasks"][0]["title"], "Local");
+        assert_eq!(blocked["_conflict"]["remote"]["title"], "Remote");
         let resolved = api.resolve(overwrite)?;
         assert_eq!(
             resolved["tasks"][0]["title"],

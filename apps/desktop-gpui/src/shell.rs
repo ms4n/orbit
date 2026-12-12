@@ -28,8 +28,19 @@ impl Orbit {
             .text_size(px(12.))
             .text_color(p.secondary);
         if conflict.is_object() {
+            b = b.child(icon("AlertTriangle", 15., p.orange));
+            if conflict["canOverwrite"] == true
+                && conflict["remote"].is_object()
+                && conflict["body"].get("description").is_some()
+            {
+                return b.child("This note also changed on another device.").child(
+                    button("compare-notes", p)
+                        .text_color(p.text)
+                        .child("Compare versions")
+                        .on_click(cx.listener(|a, _, w, cx| a.open(Panel::Conflict, w, cx))),
+                );
+            }
             b = b
-                .child(icon("AlertTriangle", 15., p.orange))
                 .child(s(conflict, "message"))
                 .child(
                     button("reload", p)
