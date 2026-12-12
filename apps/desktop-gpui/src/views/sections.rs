@@ -345,7 +345,7 @@ mod tests {
     fn saturday() -> NaiveDate {
         "2026-12-12".parse().unwrap()
     }
-    #[test]
+    #[::core::prelude::v1::test]
     fn deadlines_and_overdue_take_precedence_and_child_rows_never_count() {
         let data = json!({"tasks":[
             {"id":"due","scheduledDate":"2026-12-12","deadline":"2026-12-13"},
@@ -366,7 +366,7 @@ mod tests {
             ]
         );
     }
-    #[test]
+    #[::core::prelude::v1::test]
     fn week_ends_on_sunday() {
         let data = json!({"tasks":[{"scheduledDate":"2026-12-13"},{"scheduledDate":"2026-12-14"},{"scheduledDate":"2026-12-20"},{"scheduledDate":"2026-12-21"}]});
         let groups = sections(&data, "upcoming", saturday());
@@ -378,7 +378,7 @@ mod tests {
             vec![("tomorrow", 1), ("next_week", 2), ("later", 1)]
         );
     }
-    #[test]
+    #[::core::prelude::v1::test]
     fn saved_view_nested_filters() {
         let task = json!({"labels":[{"name":"Design"}],"priority":2,"deadline":"2026-12-13"});
         let filter = json!({"kind":"group","logic":"AND","children":[
@@ -389,7 +389,7 @@ mod tests {
         assert!(evaluate(&task, &filter, saturday()));
         assert!(!evaluate(&task, &filter, saturday() - Days::new(1)));
     }
-    #[test]
+    #[::core::prelude::v1::test]
     fn drag_between_named_and_default_sections() {
         let data = json!({"sections":[{"id":"s","name":"First","projectId":"p"}],"tasks":[
             {"id":"loose","projectId":"p","sectionId":"gone","sortOrder":"B"},

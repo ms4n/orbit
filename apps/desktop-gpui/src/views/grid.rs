@@ -225,7 +225,12 @@ impl Orbit {
     }
 
     pub(super) fn board(&self, groups: &[Section], p: Palette, cx: &Context<Self>) -> AnyElement {
-        let mut columns = div().flex().items_start().gap(px(16.));
+        let narrow = self.views_state.size == SheetSize::Narrow;
+        let mut columns = div()
+            .flex()
+            .items_start()
+            .gap(px(16.))
+            .when(narrow, |d| d.flex_col());
         for (status, name, next, label) in [
             ("open", "Open", "waiting", "Move to Waiting"),
             ("waiting", "Waiting", "open", "Move to Open"),
@@ -238,7 +243,8 @@ impl Orbit {
             let mut column = div()
                 .flex()
                 .flex_col()
-                .flex_1()
+                .when(narrow, |d| d.w_full())
+                .when(!narrow, |d| d.flex_1())
                 .min_w_0()
                 .min_h(px(144.))
                 .gap(px(8.))
@@ -332,7 +338,7 @@ impl Orbit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
+    #[::core::prelude::v1::test]
     fn month_grid_handles_leap_year_and_six_weeks() {
         for (date, len, pad) in [
             ("2024-02-01", 35, 4),

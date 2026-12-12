@@ -131,7 +131,7 @@ fn metadata(
     now: NaiveDate,
     p: Palette,
 ) -> Div {
-    let mut details = meta(p).gap(px(10.)).min_w_0().overflow_hidden();
+    let mut details = meta(p).gap(px(10.)).min_w_0().flex_wrap().gap_y(px(4.));
     if !field(task, "recurrenceRule").is_empty() {
         details = details.child(icon("Repeat", 12., p.tertiary))
     }
@@ -216,12 +216,23 @@ impl Orbit {
             .on_drag(DraggedTask::new(task, p), |drag, _, _, cx| {
                 cx.new(|_| drag.clone())
             });
+        let compact = self.views_state.size != SheetSize::Regular;
+        let label = title()
+            .min_w_0()
+            .line_clamp(2)
+            .text_ellipsis()
+            .child(s(task, "title"));
         let mut content = line()
-            .flex_1()
             .min_w_0()
             .overflow_hidden()
             .gap(px(8.))
-            .child(title().min_w_0().line_clamp(2).child(s(task, "title")));
+            .when(compact, |d| d.flex_wrap().gap_y(px(4.)));
+        let label = if compact {
+            Some(label)
+        } else {
+            content = content.flex_1().child(label);
+            None
+        };
         if task["status"] == "waiting" {
             content = content.child(badge(p, Some(p.purple)).child("Waiting"))
         }
@@ -273,6 +284,25 @@ impl Orbit {
                     })),
             );
         }
+        let details = metadata(task, project, implied, local_date(), p);
+        let body = if let Some(label) = label {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .py(px(6.))
+                .child(label)
+                .child(content.child(details))
+        } else {
+            line()
+                .flex_1()
+                .min_w_0()
+                .gap(px(10.))
+                .child(content)
+                .child(details)
+        };
         let focus = id.clone();
         let destination = id.clone();
         let row = line()
@@ -288,9 +318,9 @@ impl Orbit {
             .when(!active, |d| d.hover(move |d| d.bg(p.hover)))
             .child(drag)
             .child(checkbox(task, false, p, cx))
-            .child(content)
-            .child(metadata(task, project, implied, local_date(), p))
-            .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
+            .child(body)
+            .on_click(cx.listener(move |app, e: &ClickEvent, w, cx| {
+                app.focus.focus(w, cx);
                 app.focused = Some(focus.clone());
                 if e.modifiers().shift {
                     toggle(&mut app.multi, focus.clone());
@@ -348,7 +378,7 @@ impl Orbit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
+    #[::core::prelude::v1::test]
     fn linked_issues_and_durations() {
         assert_eq!(
             linear_key("https://linear.app/space/issue/eng-120/title").as_deref(),

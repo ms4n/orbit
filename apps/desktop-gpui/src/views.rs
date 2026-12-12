@@ -21,8 +21,27 @@ enum Mode {
     Board,
     Calendar,
 }
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum SheetSize {
+    Narrow,
+    Compact,
+    #[default]
+    Regular,
+}
+impl SheetSize {
+    fn measure(width: Pixels) -> Self {
+        if width < px(488.) {
+            Self::Narrow
+        } else if width < px(656.) {
+            Self::Compact
+        } else {
+            Self::Regular
+        }
+    }
+}
 #[derive(Default)]
 pub(crate) struct ViewsState {
+    size: SheetSize,
     mode: Mode,
     month: Option<NaiveDate>,
     full_day: Option<NaiveDate>,
@@ -234,11 +253,25 @@ impl Orbit {
         if state.last_focus != self.focused
             && let Some(index) = reveal
         {
-            state.scroll.scroll_to_item(index)
+            // Leave space under the focused row for the orb or selection bar.
+            let scroll = &state.scroll;
+            if let Some(bounds) = scroll.bounds_for_item(index) {
+                let offset = scroll.offset();
+                let overlap = bounds.bottom() + offset.y + px(100.) - scroll.bounds().bottom();
+                if overlap > px(0.) {
+                    scroll.set_offset(point(
+                        offset.x,
+                        (offset.y - overlap).max(-scroll.max_offset().y),
+                    ));
+                }
+            }
+            scroll.scroll_to_item(index)
         }
         self.views_state.last_focus = self.focused.clone();
         let scroll = self.views_state.scroll.clone();
         let wide = mode != Mode::List;
+        let sheet_size = self.views_state.size;
+        let weak = cx.weak_entity();
         let body = div()
             .id("task-body")
             .flex()
@@ -278,6 +311,22 @@ impl Orbit {
                     .child(child)
             }));
         div()
+            .on_children_prepainted(move |children, window, _| {
+                // Use the actual pane width, which changes independently of the window
+                // when either the sidebar or the inspector is resized.
+                if let Some(header) = children.first() {
+                    let size = SheetSize::measure(header.size.width);
+                    if size != sheet_size {
+                        let weak = weak.clone();
+                        window.on_next_frame(move |_, cx| {
+                            let _ = weak.update(cx, |app, cx| {
+                                app.views_state.size = size;
+                                cx.notify()
+                            });
+                        });
+                    }
+                }
+            })
             .relative()
             .size_full()
             .flex()
@@ -332,13 +381,13 @@ impl Orbit {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(self.title()),
         );
-        if is_today {
+        if is_today && self.views_state.size != SheetSize::Narrow {
             heading = heading.child(
                 meta(p)
                     .truncate()
                     .child(now.format("%a, %b %-d").to_string()),
             );
-        } else if count > 0 || self.route == "trash" {
+        } else if !is_today && (count > 0 || self.route == "trash") {
             heading = heading.child(
                 div()
                     .text_size(px(15.))

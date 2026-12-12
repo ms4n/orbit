@@ -45,6 +45,7 @@ impl Orbit {
             return;
         }
         if self.voice_key(e, w, cx) {
+            w.prevent_default();
             cx.stop_propagation();
             return;
         }
@@ -52,6 +53,11 @@ impl Orbit {
         let key = e.keystroke.key.to_ascii_lowercase();
         let key = key.as_str();
         if m.alt || e.prefer_character_input && (m.control || m.platform) {
+            return;
+        }
+        if key == "escape" && self.dismiss_inspector_menu(w, cx) {
+            w.prevent_default();
+            cx.stop_propagation();
             return;
         }
         let inline = self.views_editing(w, cx);
@@ -63,12 +69,14 @@ impl Orbit {
                 return;
             }
             match key {
+                "k" if self.note_focused(w, cx) => return,
                 "k" | "f" => self.open(Panel::Search, w, cx),
                 "\\" => self.toggle_sidebar(cx),
                 "b" if !editing => self.toggle_sidebar(cx),
                 "z" if !editing && !m.shift => self.undo(cx),
                 _ => return,
             }
+            w.prevent_default();
             cx.stop_propagation();
             return;
         }
@@ -76,6 +84,7 @@ impl Orbit {
             self.prefix = None;
             if key == "escape" && inspector {
                 self.focus.focus(w, cx);
+                w.prevent_default();
                 cx.stop_propagation();
             }
             return;
@@ -93,6 +102,7 @@ impl Orbit {
                 self.inspector_width = width;
                 self.prefs["width"] = json!(width);
                 self.save_prefs();
+                w.prevent_default();
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -111,6 +121,7 @@ impl Orbit {
             && let Some(dest) = destination(key)
         {
             self.navigate(dest.into(), cx);
+            w.prevent_default();
             cx.stop_propagation();
             return;
         }
@@ -176,13 +187,14 @@ impl Orbit {
             }
             _ => return,
         }
+        w.prevent_default();
         cx.stop_propagation();
         cx.notify();
     }
     pub(crate) fn key_up(&mut self, e: &KeyUpEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.voice_up(e, w, cx)
     }
-    pub(crate) fn help(&self, p: Palette, _cx: &Context<Self>) -> Div {
+    pub(crate) fn help(&self, p: Palette, cx: &Context<Self>) -> Div {
         let command = if cfg!(target_os = "macos") {
             "⌘"
         } else {
@@ -232,7 +244,7 @@ impl Orbit {
             }
             block
         };
-        row()
+        let grid = row()
             .items_start()
             .gap(px(20.))
             .w_full()
@@ -290,14 +302,35 @@ impl Orbit {
                             ("Close details", "Esc"),
                         ],
                     )),
+            );
+        col()
+            .p(px(20.))
+            .gap(px(16.))
+            .flex_none()
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Keyboard Shortcuts"),
+                    )
+                    .child(
+                        key("Esc")
+                            .id("help-dismiss")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|app, _, w, cx| app.close(w, cx))),
+                    ),
             )
+            .child(grid)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
+    #[::core::prelude::v1::test]
     fn focus_selects_first_then_clamps_to_edges() {
         assert_eq!(focus_index(0, None, true), None);
         assert_eq!(focus_index(5, None, false), Some(0));
@@ -305,7 +338,7 @@ mod tests {
         assert_eq!(focus_index(5, Some(3), false), Some(2));
         assert_eq!(focus_index(5, Some(0), false), Some(0));
     }
-    #[test]
+    #[::core::prelude::v1::test]
     fn divider_honors_both_limits_and_resets() {
         assert_eq!(grip_width(356., 720., "left", true), Some(404.));
         assert_eq!(grip_width(336., 720., "right", true), Some(320.));
