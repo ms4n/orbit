@@ -180,7 +180,7 @@ export class TaskService {
 
     if (params.projectId) {
       conditions.push(eq(tasks.projectId, params.projectId));
-      if (params.view !== "completed") conditions.push(ne(tasks.status, "completed"));
+      conditions.push(params.view === "completed" ? eq(tasks.status, "completed") : ne(tasks.status, "completed"));
     } else if (params.view === "completed") {
       conditions.push(eq(tasks.status, "completed"));
     } else {
