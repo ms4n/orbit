@@ -1,6 +1,7 @@
 // Keep the native asset names and geometry identical to the web client.
 import {createRequire} from 'node:module';
 import {readFileSync, writeFileSync} from 'node:fs';
+process.chdir(import.meta.dirname);
 const web = createRequire(new URL('../web/package.json',import.meta.url));
 const icons = web('@hugeicons/core-free-icons');
 const ui = '../web/src/components/ui/';
