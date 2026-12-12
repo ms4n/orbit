@@ -11,9 +11,7 @@ impl AssetSource for Assets {
             "orbit/logo.png" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../../web/public/icons/orbit-logo-128.png"
             )))),
-            "orbit/orb.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../web/src/features/assistant/orbit-orb.svg"
-            )))),
+            _ if path.starts_with("orbit/orb-") => Ok(Some(Cow::Owned(voice::orb(path)))),
             _ if path.starts_with("orbit/") => Ok(Self::get(path).map(|file| file.data)),
             _ => gpui_kit_assets::Assets.load(path),
         }

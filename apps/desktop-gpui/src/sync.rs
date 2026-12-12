@@ -126,6 +126,7 @@ impl Orbit {
             self.notice = None;
         }
         self.data = value;
+        self.voice_pending();
         self.views_state.invalidate();
         if self
             .selected
