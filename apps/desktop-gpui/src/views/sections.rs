@@ -12,7 +12,7 @@ pub(super) fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
-pub(super) fn friendly(date: NaiveDate, now: NaiveDate) -> String {
+pub(crate) fn friendly(date: NaiveDate, now: NaiveDate) -> String {
     match (date - now).num_days() {
         -1 => "Yesterday".into(),
         0 => "Today".into(),
