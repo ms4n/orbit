@@ -71,16 +71,19 @@ impl Orbit {
                     )
                 })
         } else if self.data["_offline"] == true || count > 0 {
+            let state = if self.data["_offline"] == true {
+                "Offline"
+            } else {
+                "Sync pending"
+            };
+            let message = match count {
+                0 => format!("{state} · Changes will sync when connected"),
+                1 => format!("{state} · 1 pending change"),
+                _ => format!("{state} · {count} pending changes"),
+            };
             b = b
                 .child(icon("WifiOff", 14., p.orange))
-                .child(format!(
-                    "{} · {count} pending changes",
-                    if self.data["_offline"] == true {
-                        "Offline"
-                    } else {
-                        "Sync pending"
-                    }
-                ))
+                .child(message)
                 .child(
                     button("sync", p)
                         .child("Retry")
