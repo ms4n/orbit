@@ -6,6 +6,8 @@ mod data;
 mod dialogs;
 mod inspector;
 mod keyboard;
+mod menus;
+use menus::Quit;
 mod settings;
 mod shell;
 mod sidebar;
@@ -225,7 +227,6 @@ impl Orbit {
         Some(manager)
     }
 }
-actions!(orbit, [Quit]);
 fn main() -> anyhow::Result<()> {
     let api = data::Api::new()?;
     gpui_platform::application()
@@ -235,16 +236,7 @@ fn main() -> anyhow::Result<()> {
             gpui_component::init(cx);
             markdown_editor::init(cx);
 
-            cx.bind_keys([KeyBinding::new(
-                if cfg!(target_os = "macos") {
-                    "cmd-q"
-                } else {
-                    "ctrl-q"
-                },
-                Quit,
-                None,
-            )]);
-            cx.set_menus([Menu::new("Orbit").items([MenuItem::action("Quit Orbit", Quit)])]);
+            menus::install(cx);
             let bounds = Bounds::centered(None, size(px(1160.), px(760.)), cx);
             cx.open_window(
                 WindowOptions {

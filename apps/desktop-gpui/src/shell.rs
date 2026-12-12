@@ -244,6 +244,7 @@ impl Render for Orbit {
                     cx.notify()
                 }
             }));
+        root = self.menu_handlers(root, cx);
         if cfg!(target_os = "macos") {
             root = root.child(div().h(px(30.)).w_full().flex_none().on_mouse_down(
                 MouseButton::Left,
