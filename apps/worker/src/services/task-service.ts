@@ -316,7 +316,9 @@ export class TaskService {
           ? null
           : existing.completedAt;
 
-    await this.db.update(
+    // The version can change during reference checks. Check it again in the
+    // same SQL statement that writes the note, before replacing any labels.
+    const write = await this.db.update(
       tasks,
       {
         title: input.title ?? existing.title,
@@ -343,8 +345,13 @@ export class TaskService {
         updatedAt: now,
         completedAt,
       },
-      eq(tasks.id, id)
+      eq(tasks.id, id),
+      isNull(tasks.deletedAt),
+      !input.force && input.version !== undefined ? eq(tasks.version, input.version) : undefined
     );
+    if (write.meta.changes === 0) {
+      throw new HttpError(409, "Version conflict: task was modified on another device");
+    }
 
     if (input.labelIds !== undefined) {
       await this.db.delete(taskLabels, eq(taskLabels.taskId, id));
