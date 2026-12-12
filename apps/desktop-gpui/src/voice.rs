@@ -9,7 +9,6 @@ pub struct Voice {
     start: Option<Instant>,
     down: Option<Instant>,
     key: Option<Instant>,
-    tap: Option<Instant>,
     generation: u64,
     caption: String,
     bubble: Option<String>,
@@ -83,7 +82,7 @@ impl Orbit {
         })
         .detach()
     }
-    fn listen(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn listen(&mut self, cx: &mut Context<Self>) {
         if self.voice.busy || self.voice.session.is_some() {
             return;
         }
@@ -186,15 +185,6 @@ impl Orbit {
             self.finish_voice(cx);
             return;
         }
-        if self
-            .voice
-            .tap
-            .take()
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(300))
-        {
-            self.listen(cx);
-            return;
-        }
         let now = Instant::now();
         self.voice.down = Some(now);
         cx.spawn(async move |this, cx| {
@@ -215,17 +205,9 @@ impl Orbit {
             self.finish_voice(cx);
             return;
         }
-        let when = Instant::now();
-        self.voice.tap = Some(when);
-        cx.spawn_in(w, async move |this, cx| {
-            Timer::after(Duration::from_millis(300)).await;
-            let _ = this.update_in(cx, |a, w, cx| {
-                if a.voice.tap == Some(when) && a.dialog.panel == Panel::None {
-                    a.open(Panel::Type, w, cx)
-                }
-            });
-        })
-        .detach()
+        // Focus now so the first keystrokes never reach task shortcuts.
+        // The overlay handles a second click over the same orb.
+        self.open(Panel::Type, w, cx)
     }
     pub fn voice_dock(&self, w: &mut Window, cx: &Context<Self>) -> Div {
         let p = self.palette(cx);

@@ -450,6 +450,17 @@ impl Orbit {
                     MouseButton::Left,
                     cx.listener(move |a, e: &MouseDownEvent, w, cx| {
                         a.close(w, cx);
+                        let orb = point(
+                            w.viewport_size().width / 2.,
+                            w.viewport_size().height - px(40.),
+                        );
+                        if typing
+                            && e.click_count == 2
+                            && (e.position.x - orb.x).abs() <= px(20.)
+                            && (e.position.y - orb.y).abs() <= px(20.)
+                        {
+                            a.listen(cx)
+                        }
                         if profile
                             && e.click_count == 2
                             && e.position.x < px(204.)
