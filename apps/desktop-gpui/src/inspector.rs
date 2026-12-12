@@ -444,9 +444,16 @@ impl Orbit {
             }
         }
         let md = s(t, "description");
+        if f.dirty && t["description"] != f.previous["description"] {
+            // A refresh must not make an in-progress edit look as though it
+            // started from the new remote text. Preserve the original base.
+            let mut next = t.clone();
+            next["description"] = f.previous["description"].take();
+            next["version"] = f.previous["version"].take();
+            f.previous = next;
+            return;
+        }
         if t["description"] != f.previous["description"]
-            && !f.dirty
-            && !f.editor.focus_handle(cx).is_focused(window)
             && f.editor.read(cx).source().trim() != md.trim()
         {
             f.editor.update(cx, |v, cx| {

@@ -329,6 +329,8 @@ impl Orbit {
         let md = f.editor.read(cx).source().trim().to_owned();
         let id = f.id.clone();
         let changed = s(&f.previous, "description").trim() != md;
+        let base = f.previous["description"].clone();
+        let version = f.previous["version"].clone();
         if changed {
             self.persist_draft(cx)
         }
@@ -345,14 +347,14 @@ impl Orbit {
                     .save_draft(&id, &Value::Null);
             }
         }
-        // Match Orbit's last-write-wins semantics for note text only.
         if changed {
-            self.mutate(
-                "PATCH",
-                &format!("/api/v1/tasks/{id}"),
-                json!({"description":(!md.is_empty()).then_some(md)}),
-                cx,
-            )
+            let mut patch = json!({"description":(!md.is_empty()).then_some(md)});
+            // A local change to a different field may have advanced the
+            // task version. Only reuse it when the note itself is unchanged.
+            if self.task(&id).is_some_and(|t| t["description"] != base) {
+                patch["version"] = version;
+            }
+            self.patch(&id, patch, cx)
         }
     }
 
