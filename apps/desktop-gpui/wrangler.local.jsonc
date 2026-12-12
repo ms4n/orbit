@@ -1,0 +1,16 @@
+{
+  // Only used with wrangler dev --local. No production bindings or credentials.
+  "name": "orbit-native-local",
+  "main": "../worker/src/index.ts",
+  "compatibility_date": "2025-01-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "orbit-native", "database_id": "local-only", "migrations_dir": "../../migrations" }
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "orbit-native-files" }],
+  "vars": {
+    "APP_URL": "http://localhost:8787",
+    "DEV_BYPASS_AUTH": "true",
+    "OWNER_EMAIL": "dev@orbit.test"
+  }
+}
