@@ -9,6 +9,7 @@ import { mcpRoutes } from "./routes/mcp";
 import { assistantRoutes } from "./routes/assistant";
 import { attachmentRoutes } from "./routes/attachments";
 import { reportRoutes } from "./routes/reports";
+import { reportWritingRoutes } from "./routes/report-writing";
 import { publicRoutes } from "./routes/public";
 import { passkeyRoutes } from "./routes/passkeys";
 import { ogRoutes } from "./routes/og";
@@ -77,6 +78,8 @@ export function createApp(options: { staticDir?: string } = {}) {
   app.route("/api/v1/attachments", attachmentRoutes);
   // Public API docs, the OpenAPI spec and /llms.txt; before reportRoutes, whose auth covers /api/v1/reports/*.
   app.route("/", docsRoutes);
+  // Smart report writing: signed-in session only, so before reportRoutes, which also takes API tokens.
+  app.route("/api/v1/reports", reportWritingRoutes);
   // Also takes API tokens, not just the session, so it can't sit behind /api/v1's requireAuth.
   app.route("/api/v1/reports", reportRoutes);
   // Session only, outside /api/v1's idempotency cache (options must never be replayed).

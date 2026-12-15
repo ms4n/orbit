@@ -296,3 +296,40 @@ export type UpdateReportSettingsInput = z.infer<typeof updateReportSettingsSchem
 
 /** Token scopes for the reports API (REST and MCP). */
 export const REPORT_SCOPES = { read: "reports:read", write: "reports:write" } as const;
+
+/**
+ * Smart report writing (POST /api/v1/reports/compose, signed-in app only):
+ * tidies raw typed or spoken text into a concise Markdown report or tab.
+ * Saves nothing; the app creates or updates the report with the result.
+ */
+export const composeReportSchema = z
+  .object({
+    /** "report" for a new bug report or feature request, "page" for a tab on one. */
+    kind: z.enum(["report", "page"]),
+    /** Required when kind is "report". */
+    type: z.enum(REPORT_TYPES).optional(),
+    title: z.string().trim().max(300).optional(),
+    text: z.string().min(1).max(20_000),
+  })
+  .superRefine((input, ctx) => {
+    if (input.kind === "report" && !input.type) {
+      ctx.addIssue({ code: "custom", path: ["type"], message: 'is required when kind is "report" (bug or feature)' });
+    }
+    if (!input.text.trim()) ctx.addIssue({ code: "custom", path: ["text"], message: "can't be empty" });
+  });
+
+export type ComposeReportInput = z.infer<typeof composeReportSchema>;
+
+export interface ComposeReportResult {
+  /** Report title (at most 120 characters) or tab title (at most 60). */
+  title: string;
+  /** Markdown. */
+  body: string;
+  /** False when the text came back as sent (nothing to tidy, or the tidy-up was refused). */
+  changed: boolean;
+}
+
+/** POST /api/v1/reports/transcribe (signed-in app only): speech to text, nothing else. */
+export interface TranscribeReportResult {
+  text: string;
+}
