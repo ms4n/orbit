@@ -1,4 +1,4 @@
-import { createTaskSchema, updateTaskSchema, type Category, type Project, type Task } from "@orbit/shared";
+import { createTaskPageSchema, createTaskSchema, updateTaskSchema, type Category, type Project, type Task } from "@orbit/shared";
 import type { AccountDb } from "../db/account-db";
 import { CategoryService } from "../services/category-service";
 import { ProjectService } from "../services/project-service";
@@ -55,6 +55,32 @@ export const ASSISTANT_TOOLS: ToolSpec[] = [
           type: ["string", "null"],
           description: "Move to this category (an existing one, or a new name the user gives), or null for none",
         },
+      },
+    },
+  },
+  {
+    name: "get_task",
+    description:
+      "Read one task in full: its notes and its tabs (extra markdown pages after the notes, listed as `tabs` in the task list). Use it before answering about what a task's notes or tabs say.",
+    parameters: {
+      type: "object",
+      required: ["taskId"],
+      additionalProperties: false,
+      properties: { taskId: { type: "string" } },
+    },
+  },
+  {
+    name: "add_task_tab",
+    description:
+      "Add a tab (an extra markdown page after the notes) to a task, only when the user asks for a new tab or page on a task. Short title; body in clean markdown.",
+    parameters: {
+      type: "object",
+      required: ["taskId", "title", "body"],
+      additionalProperties: false,
+      properties: {
+        taskId: { type: "string" },
+        title: { type: "string", description: "Up to 60 characters, not already a tab of the task" },
+        body: { type: "string", description: "Markdown" },
       },
     },
   },
@@ -120,8 +146,15 @@ export function compactTask(t: Task) {
     deadline: t.deadline,
     priority: t.priority,
     categoryId: t.categoryId,
+    // Titles only (cheap); get_task reads them.
+    ...(t.pages?.length ? { tabs: t.pages.map((p) => p.title) } : {}),
   };
 }
+
+/** Longest tab or notes text sent to the model per field. */
+const MAX_READ_CHARS = 8_000;
+const clip = (text: string | null) =>
+  text && text.length > MAX_READ_CHARS ? `${text.slice(0, MAX_READ_CHARS)}\n[cut off]` : text;
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
@@ -203,6 +236,30 @@ export function createToolExecutor(db: AccountDb, projects: Project[], today: st
           const task = await taskSvc.updateTask(taskId, parsed.data, "assistant");
           actions.push({ type: "updated", taskId: task.id, title: task.title, scheduledDate: task.scheduledDate });
           return { ok: true, output: compactTask(task) };
+        }
+        case "get_task": {
+          const taskId = str(args.taskId);
+          if (!taskId) return fail("taskId is required");
+          const task = await taskSvc.getTaskById(taskId);
+          if (!task) return fail("Task not found");
+          return {
+            ok: true,
+            output: {
+              ...compactTask(task),
+              notes: clip(task.description),
+              tabs: task.pages.map((p) => ({ title: p.title, body: clip(p.body) })),
+            },
+          };
+        }
+        case "add_task_tab": {
+          const taskId = str(args.taskId);
+          if (!taskId) return fail("taskId is required");
+          const parsed = createTaskPageSchema.safeParse({ title: args.title, body: typeof args.body === "string" ? args.body : "" });
+          if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+          const page = await taskSvc.addPage(taskId, parsed.data, "assistant");
+          const task = await taskSvc.getTaskById(taskId);
+          actions.push({ type: "updated", taskId, title: task?.title ?? page.title, scheduledDate: task?.scheduledDate });
+          return { ok: true, output: { taskId, tab: page.title } };
         }
         case "complete_task": {
           const taskId = str(args.taskId);
