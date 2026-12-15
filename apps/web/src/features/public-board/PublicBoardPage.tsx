@@ -16,6 +16,7 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { fetchPublicReports } from "../../lib/reportsApi";
 import { cssColor } from "../../lib/colors";
 import { PANEL_TRANSITION } from "../../lib/motion";
+import { ReportTimeline } from "../../components/ReportTimeline";
 
 const PANEL_WIDTH = 520;
 const PRIORITY_TONE = { urgent: "urgent", high: "high", medium: "neutral", low: "neutral" } as const;
@@ -58,10 +59,8 @@ function ReportBody({ report, onClose, sheet }: { report: PublicReport; onClose:
               {report.project.name}
             </span>
           )}
-          <span>
-            {new Date(report.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}
-          </span>
         </div>
+        <ReportTimeline report={report} />
         <div className="pt-1 border-t border-[var(--border-hairline)]">
           {report.body.trim() ? (
             <MarkdownView markdown={report.body} />

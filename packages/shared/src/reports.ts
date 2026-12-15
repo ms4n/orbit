@@ -55,6 +55,13 @@ export interface ReportPage {
   updatedAt: string;
 }
 
+/** One stage change: when a report entered a stage. */
+export interface ReportStatusEvent {
+  status: ReportStatus;
+  /** ISO-8601, UTC. Shown in IST. */
+  at: string;
+}
+
 export interface Report {
   id: string;
   /** Short running number shown as #12; never reused. */
@@ -84,6 +91,8 @@ export interface Report {
   statusChangedAt: string;
   /** Extra tabs after the main body, in order. Never shown publicly. */
   pages: ReportPage[];
+  /** Every stage it entered, oldest first: reported, then each move (moves back included). */
+  timeline?: ReportStatusEvent[];
 }
 
 /** What the public notice board shows: no owners, reporter, source or emails. */
@@ -98,6 +107,25 @@ export interface PublicReport {
   project: { name: string; color: string } | null;
   createdAt: string;
   updatedAt: string;
+  /** Same as Report.timeline: stages and times only. */
+  timeline?: ReportStatusEvent[];
+}
+
+/**
+ * A report's timeline, oldest first. Servers from before the timeline existed
+ * don't send one: rebuild what is known (reported, and the current stage).
+ */
+export function reportTimeline(r: {
+  status: ReportStatus;
+  createdAt: string;
+  statusChangedAt?: string;
+  timeline?: ReportStatusEvent[];
+}): ReportStatusEvent[] {
+  if (r.timeline && r.timeline.length > 0) return r.timeline;
+  const events: ReportStatusEvent[] = [{ status: "new", at: r.createdAt }];
+  // Only when the time is known: better a missing step than a wrong time.
+  if (r.status !== "new" && r.statusChangedAt) events.push({ status: r.status, at: r.statusChangedAt });
+  return events;
 }
 
 /** An Orbit user that reports can be assigned to. */

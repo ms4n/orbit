@@ -18,6 +18,7 @@ import { OwnerStack, initials } from "../views/ReportBoardView";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
 import { reportsApi } from "../lib/reportsApi";
+import { ReportTimeline } from "./ReportTimeline";
 
 interface ReportPanelProps {
   /** "overlay" is the wide sheet over the board; "sheet" fills a phone BottomSheet. */
@@ -573,7 +574,6 @@ export function ReportPanel({
   const meta = [
     createdBy && `by ${createdBy}`,
     report.source && report.source !== "orbit" && `via ${report.source}`,
-    new Date(report.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -841,6 +841,8 @@ export function ReportPanel({
         )}
 
         {meta && <p className="orbit-meta text-[var(--text-tertiary)]">{meta}</p>}
+
+        <ReportTimeline report={report} />
 
         <div className="pt-2.5 border-t border-[var(--border-hairline)] space-y-2">
           <PageTabs
