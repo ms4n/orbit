@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Bell, Bug, Copy, Download, KeyRound, Trash2, Upload, Activity } from "./ui/Icon";
+import { Bell, Bug, Copy, Download, Fingerprint, KeyRound, Trash2, Upload, Activity } from "./ui/Icon";
+import { PasskeySettings } from "./PasskeySettings";
 import { ReportsSettings } from "./ReportsSettings";
 import type { ActivityLogEntry, ApiToken } from "@orbit/shared";
 import { api } from "../lib/api";
@@ -12,7 +13,7 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalProps) {
-  const [tab, setTab] = useState<"mcp" | "reports" | "data" | "activity" | "push">("mcp");
+  const [tab, setTab] = useState<"mcp" | "passkeys" | "reports" | "data" | "activity" | "push">("mcp");
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [newTokenName, setNewTokenName] = useState("");
   const [createdPlaintext, setCreatedPlaintext] = useState<string | null>(null);
@@ -85,6 +86,7 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
           {(
             [
               ["mcp", "MCP & Tokens", KeyRound],
+              ["passkeys", "Passkeys", Fingerprint],
               ["reports", "Reports", Bug],
               ["data", "Export / Import", Download],
               ["activity", "Activity Log", Activity],
@@ -173,6 +175,7 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
         </div>
       )}
 
+      {tab === "passkeys" && open && <PasskeySettings />}
       {tab === "reports" && open && <ReportsSettings />}
 
       {tab === "data" && (

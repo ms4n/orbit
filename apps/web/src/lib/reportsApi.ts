@@ -62,3 +62,8 @@ export async function fetchPublicReports(): Promise<{ reports: PublicReport[]; p
   if (!res.ok) throw new Error(`Couldn't load the board (${res.status})`);
   return res.json();
 }
+
+/** The shareable public page of one report. */
+export function publicReportUrl(number: number): string {
+  return `${window.location.origin}/r/${number}`;
+}

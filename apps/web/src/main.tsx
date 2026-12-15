@@ -20,6 +20,11 @@ const PublicBoardPage = lazy(() =>
   import("./features/public-board/PublicBoardPage").then((m) => ({ default: m.PublicBoardPage }))
 );
 const isPublicBoard = window.location.pathname === "/board";
+// One public report on its own page: /r/<number>.
+const PublicReportPage = lazy(() =>
+  import("./features/public-board/PublicReportPage").then((m) => ({ default: m.PublicReportPage }))
+);
+const publicReportNumber = Number(/^\/r\/(\d+)\/?$/.exec(window.location.pathname)?.[1]) || null;
 
 // The desktop app's floating quick-add window loads /quick.
 const isQuickAdd = window.location.pathname === "/quick";
@@ -31,6 +36,10 @@ createRoot(document.getElementById("root")!).render(
       {isPublicBoard ? (
         <Suspense fallback={null}>
           <PublicBoardPage />
+        </Suspense>
+      ) : publicReportNumber ? (
+        <Suspense fallback={null}>
+          <PublicReportPage number={publicReportNumber} />
         </Suspense>
       ) : (
         <AccountProvider>{isQuickAdd ? <QuickAddPage /> : <App />}</AccountProvider>

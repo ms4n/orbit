@@ -39,6 +39,7 @@ import { ReportSheet } from "./components/ReportSheet";
 import { NewReportDialog } from "./components/NewReportDialog";
 import { haptic } from "./lib/haptics";
 import { announceTasksChanged } from "./lib/sync";
+import { PasskeyOffer } from "./components/PasskeySettings";
 
 export function App() {
   const {
@@ -349,6 +350,12 @@ export function App() {
           onAddPage={async (reportId, title) => (await reportsData.addPage.mutateAsync({ reportId, title })).page.id}
           onUpdatePage={(reportId, pageId, data) => reportsData.updatePage.mutate({ reportId, pageId, data })}
           onDeletePage={(reportId, pageId) => reportsData.deletePage.mutate({ reportId, pageId })}
+          onPinPage={async (id, pageId) => {
+            await reportsData.updateReport.mutateAsync({ id, data: { pinnedPageId: pageId } });
+          }}
+          onSetPagePublic={async (reportId, pageId, isPublic) => {
+            await reportsData.updatePage.mutateAsync({ reportId, pageId, data: { isPublic } });
+          }}
           onCreateProject={async (name) => {
             const { project } = await reportsData.createProject.mutateAsync({
               name,
@@ -680,6 +687,8 @@ export function App() {
           {reportEl}
         </ReportSheet>
       )}
+
+      <PasskeyOffer email={bootstrapQuery.data?.user?.email} />
 
       <NewReportDialog
         type={newReportType}
