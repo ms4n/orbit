@@ -5,6 +5,7 @@
 use super::*;
 mod board;
 mod new;
+mod panel;
 mod roadmap;
 mod sheet;
 
@@ -48,6 +49,8 @@ pub(crate) struct ReportsState {
     pub public_tab: Option<String>,
     /// The read-only Markdown view in the sheet: key, text, view.
     reader: Option<(String, String, Entity<markdown_editor::BlockEditorState>)>,
+    /// The editors of the open team report.
+    editor: Option<panel::ReportEditor>,
 }
 
 fn parse_time(iso: &str) -> Option<chrono::DateTime<chrono::Utc>> {

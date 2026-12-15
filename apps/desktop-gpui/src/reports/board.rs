@@ -252,7 +252,7 @@ pub(crate) fn card_body(
 /// The board's three columns for one lane, each sorted by sortOrder.
 pub(crate) fn columns<'a>(reports: &[&'a Value]) -> [Vec<&'a Value>; 3] {
     let mut sorted: Vec<&Value> = reports.to_vec();
-    sorted.sort_by(|a, b| s(a, "sortOrder").cmp(&s(b, "sortOrder")));
+    sorted.sort_by_key(|r| s(r, "sortOrder"));
     let mut out: [Vec<&Value>; 3] = Default::default();
     for r in sorted {
         if let Some(i) = STATUSES.iter().position(|(st, _)| r["status"] == *st) {

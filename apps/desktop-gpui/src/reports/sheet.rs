@@ -118,6 +118,18 @@ pub(crate) fn sheet_button(id: impl Into<ElementId>, p: Palette) -> Stateful<Div
 }
 
 impl Orbit {
+    /// Closes the sheet, saving any edits first.
+    pub(crate) fn close_report_sheet(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.reports.editor.as_ref().map(|e| e.id.clone()) {
+            self.flush_report(cx);
+            self.save_report_title(&id, cx);
+        }
+        self.reports.editor = None;
+        self.reports.open = None;
+        self.reports.public_open = None;
+        cx.notify()
+    }
+
     /// A read-only Markdown view, kept while the same text shows.
     pub(crate) fn reader(
         &mut self,
@@ -180,9 +192,7 @@ impl Orbit {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|a, _, _, cx| {
-                            a.reports.open = None;
-                            a.reports.public_open = None;
-                            cx.notify()
+                            a.close_report_sheet(cx)
                         }),
                     )
                     .child(
@@ -209,23 +219,7 @@ impl Orbit {
         )
     }
 
-    /// The team's own report. Read-only for now, through the public layout.
-    fn report_panel(
-        &mut self,
-        report: &Value,
-        p: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut view = report.clone();
-        view["project"] = self
-            .report_project(&report["projectId"])
-            .map(|pr| json!({"name":pr["name"],"color":pr["color"]}))
-            .unwrap_or(Value::Null);
-        self.public_report(&view, p, window, cx)
-    }
-
-    fn sheet_header(&self, report: &Value, actions: Div, p: Palette, cx: &Context<Self>) -> Div {
+    pub(crate) fn sheet_header(&self, report: &Value, actions: Div, p: Palette, cx: &Context<Self>) -> Div {
         row()
             .flex_none()
             .justify_between()
@@ -249,9 +243,7 @@ impl Orbit {
                     sheet_button("close-report", p)
                         .child(icon("X", 16., p.secondary))
                         .on_click(cx.listener(|a, _, _, cx| {
-                            a.reports.open = None;
-                            a.reports.public_open = None;
-                            cx.notify()
+                            a.close_report_sheet(cx)
                         })),
                 ),
             )
