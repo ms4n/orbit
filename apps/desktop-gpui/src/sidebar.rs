@@ -166,6 +166,38 @@ impl Orbit {
             );
         }
         nav = nav.child(
+            row()
+                .pl(px(10.))
+                .h(px(30.))
+                .mt(px(13.))
+                .flex_none()
+                .child(
+                    meta("Feedback", p)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.secondary),
+                ),
+        );
+        for (route, label, name, tint, count) in [
+            ("reports:bug", "Bug Reports", "Bug", p.red, self.new_reports("bug")),
+            (
+                "reports:feature",
+                "Feature Requests",
+                "Lightbulb",
+                p.tint("#FFCC00"),
+                self.new_reports("feature"),
+            ),
+            ("roadmap", "Roadmap", "Globe", p.blue, 0),
+        ] {
+            nav = nav.child(self.nav_row(
+                route.into(),
+                label.into(),
+                icon(name, 16., tint).into_any_element(),
+                count,
+                p,
+                cx,
+            ));
+        }
+        nav = nav.child(
             self.group_heading("Projects", Panel::Project(None), p, cx)
                 .mt(px(13.)),
         );

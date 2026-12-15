@@ -174,6 +174,7 @@ impl Orbit {
         self.multi
             .retain(|id| items(&self.data, "tasks").iter().any(|t| t["id"] == *id));
         self.remind(cx);
+        self.load_reports(false, cx);
         cx.notify()
     }
     pub fn login(&mut self, cx: &mut Context<Self>) {
@@ -306,12 +307,22 @@ impl Orbit {
     }
     pub fn navigate(&mut self, route: String, cx: &mut Context<Self>) {
         self.select(None, cx);
+        self.reports.open = None;
+        if route.starts_with("reports:") {
+            self.load_reports(true, cx)
+        }
         self.route = route;
         self.focused = None;
         self.multi.clear();
         cx.notify()
     }
     pub fn title(&self) -> String {
+        if let Some(kind) = self.route.strip_prefix("reports:") {
+            return reports::type_label(kind).1.into();
+        }
+        if self.route == "roadmap" {
+            return "Roadmap".into();
+        }
         if let Some((kind, id)) = self.route.split_once(':') {
             items(
                 &self.data,

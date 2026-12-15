@@ -281,7 +281,7 @@ pub(super) fn sections<'a>(data: &'a Value, route: &str, now: NaiveDate) -> Vec<
 }
 
 // Same ASCII sort keys as the Worker and packages/shared/src/linear.ts.
-fn midpoint(previous: &str, next: &str) -> String {
+pub(crate) fn midpoint(previous: &str, next: &str) -> String {
     let mut key = String::new();
     for i in 0..=previous.len().max(next.len()) {
         let left = *previous.as_bytes().get(i).unwrap_or(&b'0');

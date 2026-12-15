@@ -10,6 +10,7 @@ mod grid;
 mod list;
 mod rows;
 mod sections;
+pub(crate) use sections::midpoint;
 pub(crate) use sections::friendly;
 use sections::{Section, Target, field, local_date, sections};
 pub use sections::{matches_filter, route_count};
@@ -224,6 +225,10 @@ impl Orbit {
     }
 
     pub(crate) fn views(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(kind) = self.route.strip_prefix("reports:") {
+            let kind = kind.to_string();
+            return self.report_board(&kind, cx);
+        }
         let p = self.palette(cx);
         let state = &mut self.views_state;
         if state.account != field(&self.data["user"], "email") {

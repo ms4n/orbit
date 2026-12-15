@@ -9,6 +9,7 @@ mod keyboard;
 mod menus;
 use menus::{OpenOrbit, QuickAddAnywhere, Quit};
 mod quick_add;
+mod reports;
 mod settings;
 mod shell;
 mod sidebar;
@@ -71,6 +72,7 @@ struct Orbit {
     undo: Option<String>,
     inspector_state: inspector::InspectorState,
     views_state: views::ViewsState,
+    reports: reports::ReportsState,
     dialog: Dialog,
     voice: voice::Voice,
     reminded: HashSet<String>,
@@ -119,6 +121,7 @@ impl Orbit {
             undo: None,
             inspector_state: Default::default(),
             views_state: Default::default(),
+            reports: Default::default(),
             dialog: Default::default(),
             voice: Default::default(),
             reminded: HashSet::new(),

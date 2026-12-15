@@ -18,6 +18,8 @@ pub enum Panel {
     Smart,
     Schedule(Vec<String>),
     RemoveView(String),
+    /// A new bug report or feature request, by type.
+    NewReport(String),
 }
 #[derive(Default)]
 pub struct Dialog {
@@ -39,6 +41,10 @@ pub struct Dialog {
     pub any: bool,
     pub opened: Option<Instant>,
     pub anchor: Option<Point<Pixels>>,
+    /// A new report's details.
+    pub details: Option<Entity<gpui_component::input::TextareaState>>,
+    pub saving: bool,
+    pub error: Option<String>,
 }
 impl Orbit {
     pub fn input_state(
@@ -101,12 +107,17 @@ impl Orbit {
                 "e.g. High-Priority Follow-ups"
             }
             Panel::Schedule(_) => "YYYY-MM-DD or next Mon",
+            Panel::NewReport(kind) if kind == "feature" => "What should Orbit do?",
+            Panel::NewReport(_) => "What went wrong?",
             _ => "",
         };
         if !hint.is_empty() {
             let input = self.input_state(hint, initial, w, cx);
             input.update(cx, |i, cx| i.focus(w, cx));
-            d.input = Some(input)
+            d.input = Some(input);
+            if matches!(d.panel, Panel::NewReport(_)) {
+                d.details = Some(self.report_details(w, cx))
+            }
         } else {
             self.focus.focus(w, cx)
         }
@@ -158,6 +169,17 @@ impl Orbit {
         match key {
             "escape" if self.dialog.panel == Panel::Completed => self.back_to_search(w, cx),
             "escape" => self.close(w, cx),
+            // Return in a new report's details is a new line; Cmd+Return saves.
+            "enter"
+                if !(e.keystroke.modifiers.platform || e.keystroke.modifiers.control)
+                    && self
+                        .dialog
+                        .details
+                        .as_ref()
+                        .is_some_and(|d| d.focus_handle(cx).is_focused(w)) =>
+            {
+                return;
+            }
             "enter" => self.submit(
                 e.keystroke.modifiers.platform || e.keystroke.modifiers.control,
                 w,
@@ -225,6 +247,7 @@ impl Orbit {
                 self.mutate("POST","/api/v1/views",json!({"name":value,"color":COLORS[self.dialog.shade],"pinned":true,"filterAst":ast}),cx);
                 self.close(w, cx)
             }
+            Panel::NewReport(kind) => self.create_report(&kind, w, cx),
             Panel::Type if !value.is_empty() => {
                 self.close(w, cx);
                 self.command(value, cx)
@@ -465,6 +488,7 @@ impl Orbit {
             Panel::Conflict => (620., self.compare_notes(p, cx)),
             Panel::Capture => (560., self.quick_panel(p, cx)),
             Panel::Project(id) => (228., self.project_panel(id, p, cx)),
+            Panel::NewReport(kind) => (560., self.new_report_panel(&kind, p, cx)),
             Panel::RemoveView(id) => (
                 260.,
                 col().gap_2().p_3().child("Delete this Smart View?").child(
