@@ -68,6 +68,8 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers) {
         }
         // Esc in a popover (label picker, format menu) closes only that popover.
         if (e.target instanceof Element && e.target.closest("[data-radix-popper-content-wrapper]")) return;
+        // Esc in the assistant's typing box closes only that.
+        if (e.target instanceof Element && e.target.closest("[data-voice-dock]")) return;
         handlers.onEscape();
         return;
       }

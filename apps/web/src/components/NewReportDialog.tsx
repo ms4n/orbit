@@ -2,12 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { REPORT_TYPE_LABELS, type ReportProject, type ReportType } from "@orbit/shared";
 import { Button, Kbd, Popover, PopoverContent, PopoverTrigger, ProjectDot, SpotlightDialog } from "./ui";
 import { Check, ChevronDown } from "./ui/Icon";
+import { PublicToggle } from "./ReportPanel";
 
 interface NewReportDialogProps {
   type: ReportType | null;
   projects: ReportProject[];
   /** Resolves with the new report's id; the board then opens it. */
-  onCreate: (input: { type: ReportType; title: string; body: string; project: string | null }) => Promise<string>;
+  onCreate: (input: {
+    type: ReportType;
+    title: string;
+    body: string;
+    project: string | null;
+    hiddenFromPublic: boolean;
+  }) => Promise<string>;
   onClose: () => void;
 }
 
@@ -16,6 +23,8 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [projectId, setProjectId] = useState<string | null>(null);
+  /** Only matters in a public project: shown on In the Works or not. Starts private. */
+  const [isPublic, setIsPublic] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,6 +36,7 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
     setBody("");
     setError(null);
     setSaving(false);
+    setIsPublic(false);
   }, [type]);
 
   const project = projects.find((p) => p.id === projectId) ?? null;
@@ -35,7 +45,13 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
     setSaving(true);
     setError(null);
     try {
-      await onCreate({ type, title: title.trim(), body: body.trim(), project: projectId });
+      await onCreate({
+        type,
+        title: title.trim(),
+        body: body.trim(),
+        project: projectId,
+        hiddenFromPublic: !(project?.isPublic && isPublic),
+      });
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't save it. Try again.");
@@ -87,13 +103,13 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
         className="flex items-center justify-between gap-3 px-4 py-2.5 orbit-meta text-[var(--text-secondary)]"
         style={{ borderTop: "1px solid var(--border-hairline)" }}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-3 max-md:gap-2 min-w-0">
           <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
             <PopoverTrigger asChild>
               <button
                 type="button"
                 title="Project"
-                className="inline-flex items-center gap-1.5 max-w-[160px] px-2 py-1 max-md:px-3 max-md:h-9 max-md:text-[13.5px] max-md:rounded-full -ml-1 rounded-[7px] text-[12px] font-medium text-[var(--text-primary)] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-w-0 max-w-[160px] px-2 py-1 max-md:px-3 max-md:h-9 max-md:text-[13.5px] max-md:rounded-full -ml-1 rounded-[7px] text-[12px] font-medium text-[var(--text-primary)] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] cursor-pointer"
               >
                 {project && <ProjectDot color={project.color} />}
                 <span className="truncate">{project?.name ?? "No project"}</span>
@@ -119,6 +135,20 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
               ))}
             </PopoverContent>
           </Popover>
+          {project?.isPublic && (
+            <span className="shrink-0 inline-flex">
+              <PublicToggle
+                on={isPublic}
+                onToggle={() => setIsPublic((on) => !on)}
+                label="Show on In the Works"
+                title={
+                  isPublic
+                    ? "Shown on In the Works, the public board. Click to keep it private."
+                    : "Only Orbit users see it. Click to show it on In the Works."
+                }
+              />
+            </span>
+          )}
           <span className="max-md:hidden">
             <Kbd>↵</Kbd> Save
           </span>

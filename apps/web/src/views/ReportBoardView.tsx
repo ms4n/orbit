@@ -33,7 +33,7 @@ import {
 } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
 import { Badge, Button, SectionHeader, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
-import { Globe, Layers, ListChecks, Paperclip, Plus } from "../components/ui/Icon";
+import { Globe, Layers, ListChecks, Lock, Paperclip, Plus } from "../components/ui/Icon";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
 import { perAccountKey } from "../lib/account";
@@ -170,6 +170,11 @@ function ReportCard({
           <span className="min-w-0 inline-flex items-center gap-1">
             <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: cssColor(project.color) }} />
             <span className="truncate">{project.name}</span>
+          </span>
+        )}
+        {project?.isPublic && report.hiddenFromPublic && (
+          <span className="shrink-0 inline-flex items-center" title="Private: not on In the Works" aria-label="Private">
+            <Lock className="w-3 h-3" strokeWidth={1.75} />
           </span>
         )}
         {list && (

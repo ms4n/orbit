@@ -1,8 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { REPORT_TYPE_LABELS, getLocalToday, type Report, type ReportType, type Task, type TaskPriority } from "@orbit/shared";
 import { useOrbitData } from "./hooks/useOrbitData";
-import { useReports } from "./hooks/useReports";
+import { REPORTS_KEY, useReports } from "./hooks/useReports";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useTheme } from "./hooks/useTheme";
 import { useAccounts } from "./hooks/useAccounts";
@@ -31,7 +32,7 @@ import { SignInScreen } from "./components/SignInScreen";
 const DesignSystemView = lazy(() => import("./views/DesignSystemView").then((m) => ({ default: m.DesignSystemView })));
 import { TaskListView, buildSections } from "./views/TaskListView";
 import { nextProjectColor } from "./lib/colors";
-import { VoiceDock } from "./features/assistant";
+import { VoiceDock, isReportAction, type AssistantResult, type VoiceDockHandle } from "./features/assistant";
 import { TrashView } from "./views/TrashView";
 import { ReportBoardView } from "./views/ReportBoardView";
 import { ReportPanel } from "./components/ReportPanel";
@@ -123,6 +124,20 @@ export function App() {
     () => reportsData.reports.find((r) => r.id === selectedReportId) ?? null,
     [reportsData.reports, selectedReportId]
   );
+
+  // ---- The assistant and reports --------------------------------------------
+  const queryClient = useQueryClient();
+  const dockRef = useRef<VoiceDockHandle>(null);
+  /** The desktop report sheet's layer the dock renders into, so it works over the sheet. */
+  const [dockHost, setDockHost] = useState<HTMLDivElement | null>(null);
+  /** Phones: "Ask AI" closes the sheet (it covers the dock) and keeps the report attached. */
+  const [askReportId, setAskReportId] = useState<string | null>(null);
+  /** A tab the assistant just added or edited, for the open report to switch to. */
+  const [focusPage, setFocusPage] = useState<{ reportId: string; pageId: string; seq: number } | null>(null);
+  // It only applies to the report it was for, while that one stays open.
+  useEffect(() => {
+    if (focusPage && focusPage.reportId !== selectedReportId) setFocusPage(null);
+  }, [focusPage, selectedReportId]);
   // A link from the webhook (/?report=<id>) opens that report on its board.
   const [linkedReport, setLinkedReport] = useState(() => new URLSearchParams(window.location.search).get("report"));
   useEffect(() => {
@@ -363,9 +378,42 @@ export function App() {
             });
             return project.id;
           }}
+          onAskAI={(r) => {
+            if (!isDesktop) {
+              setAskReportId(r.id);
+              setSelectedReportId(null);
+            }
+            requestAnimationFrame(() => dockRef.current?.openTyping());
+          }}
+          focusPage={focusPage}
           onClose={() => setSelectedReportId(null)}
         />
   ) : null;
+
+  // Desktop: the open report goes with each command. Phones: the one "Ask AI" picked.
+  const attachedReportId = (isDesktop && route.kind === "reports" && selectedReportId) || askReportId;
+  const attachedReport = attachedReportId ? reportsData.reports.find((r) => r.id === attachedReportId) : undefined;
+
+  const onAssistantApplied = (result: AssistantResult) => {
+    const reportActions = result.actions.filter(isReportAction);
+    if (reportActions.length < result.actions.length) {
+      void bootstrapQuery.refetch();
+      announceTasksChanged();
+    }
+    if (reportActions.length === 0) return;
+    void queryClient.invalidateQueries({ queryKey: REPORTS_KEY });
+    const target = attachedReportId ?? selectedReportId;
+    const mine = reportActions.filter((a) => a.reportId === target);
+    const pageAction = [...mine].reverse().find((a) => a.pageId);
+    if (pageAction?.pageId) {
+      setFocusPage((cur) => ({ reportId: pageAction.reportId, pageId: pageAction.pageId!, seq: (cur?.seq ?? 0) + 1 }));
+    }
+    // Phones: bring the report back up to show what changed.
+    if (!isDesktop && askReportId && mine.length > 0) {
+      setSelectedReportId(askReportId);
+      setAskReportId(null);
+    }
+  };
 
   const inspectorEl =
     route.kind === "reports" && !isDesktop ? (
@@ -665,10 +713,11 @@ export function App() {
       />
 
       <VoiceDock
-        onApplied={() => {
-          void bootstrapQuery.refetch();
-          announceTasksChanged();
-        }}
+        ref={dockRef}
+        onApplied={onAssistantApplied}
+        attachedReport={attachedReport ? { id: attachedReport.id, number: attachedReport.number, title: attachedReport.title } : null}
+        onDetach={() => setAskReportId(null)}
+        container={isDesktop && route.kind === "reports" && reportEl ? dockHost : null}
         hidden={multiSelectedIds.size > 0 || (!isDesktop && !!selectedTask)}
         shortcutsEnabled={
           !(quickCaptureOpen || commandPaletteOpen || rescheduleOpen || viewBuilderOpen || settingsOpen || helpOpen)
@@ -683,6 +732,7 @@ export function App() {
           label={selectedReport ? `#${selectedReport.number} ${selectedReport.title}` : "Report"}
           pinned={reportPinned}
           onClose={() => setSelectedReportId(null)}
+          dockHostRef={setDockHost}
         >
           {reportEl}
         </ReportSheet>

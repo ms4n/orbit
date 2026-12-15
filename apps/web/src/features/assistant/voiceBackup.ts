@@ -23,6 +23,8 @@ export interface SavedClip {
    * or sent under that account (the request carries it; see sendClip).
    */
   account?: string;
+  /** The report it was recorded about (attached in the dock), so a retry keeps it. */
+  reportId?: string;
 }
 
 const DB_NAME = "orbit-voice";

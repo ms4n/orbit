@@ -14,6 +14,7 @@ export function ReportSheet({
   pinned,
   onClose,
   children,
+  dockHostRef,
 }: {
   open: boolean;
   label: string;
@@ -21,7 +22,11 @@ export function ReportSheet({
   pinned: boolean;
   onClose: () => void;
   children: ReactNode;
+  /** A layer over the sheet that the voice dock renders into while the sheet is open. */
+  dockHostRef?: (el: HTMLDivElement | null) => void;
 }) {
+  // Escape or a click in the voice dock (rendered inside) belongs to the dock, not the sheet.
+  const inDock = (target: EventTarget | null) => target instanceof Element && !!target.closest("[data-voice-dock]");
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
       <AnimatePresence>
@@ -40,7 +45,7 @@ export function ReportSheet({
               asChild
               forceMount
               aria-describedby={undefined}
-              onEscapeKeyDown={(e) => pinned && e.preventDefault()}
+              onEscapeKeyDown={(e) => (pinned || inDock(e.target)) && e.preventDefault()}
               onInteractOutside={(e) => pinned && e.preventDefault()}
             >
               <motion.div
@@ -52,6 +57,7 @@ export function ReportSheet({
               >
                 <Dialog.Title className="sr-only">{label}</Dialog.Title>
                 {children}
+                {dockHostRef && <div ref={dockHostRef} className="absolute inset-0 z-30 pointer-events-none" />}
               </motion.div>
             </Dialog.Content>
           </Dialog.Portal>

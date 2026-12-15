@@ -64,6 +64,7 @@ import {
   Globe02Icon,
   PinIcon,
   PinOffIcon,
+  LockIcon,
 } from "@hugeicons/core-free-icons";
 
 /**
@@ -169,3 +170,4 @@ export const Lightbulb = makeIcon(Idea01Icon, "Lightbulb");
 export const Globe = makeIcon(Globe02Icon, "Globe");
 export const Pin = makeIcon(PinIcon, "Pin");
 export const PinOff = makeIcon(PinOffIcon, "PinOff");
+export const Lock = makeIcon(LockIcon, "Lock");

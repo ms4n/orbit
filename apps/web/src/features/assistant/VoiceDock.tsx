@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useMotionValueEvent, useSpring, useTransform } from "motion/react";
 import { haptic } from "../../lib/haptics";
 import { ArrowUp, Mic, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
@@ -22,6 +23,9 @@ const DOUBLE_TAP_MS = 300;
 /** Holding V longer than this sends on release; a quick press toggles instead. */
 const KEY_HOLD_MS = 350;
 const LISTEN_COLOR = "#97CD45";
+/** The typing box: one line at rest, grows to this many before it scrolls. */
+const TYPE_LINE_PX = 20;
+const TYPE_MAX_LINES = 8;
 
 /** A recording that didn't reach the assistant. It stays saved until sent or discarded. */
 type Unsent = { clip: SavedClip; reason: string; open: boolean };
@@ -38,8 +42,8 @@ function failureReason(err: unknown): string {
  */
 const sendClip = (clip: SavedClip) => (signal: AbortSignal) =>
   clip.transcript
-    ? sendCommand(clip.transcript, signal, `live:${clip.id}`, clip.account)
-    : sendVoice(clip.blob, signal, clip.id, clip.account);
+    ? sendCommand(clip.transcript, signal, `live:${clip.id}`, clip.account, clip.reportId)
+    : sendVoice(clip.blob, signal, clip.id, clip.account, clip.reportId);
 
 /** The last words of a live transcript, so the newest text is what shows. */
 function captionTail(text: string, max = 96): string {
@@ -51,9 +55,28 @@ function captionTail(text: string, max = 96): string {
 
 const clipLength = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
+/** A report the next command is about (the one open on screen). */
+export interface AttachedReport {
+  id: string;
+  number: number;
+  title: string;
+}
+
+export interface VoiceDockHandle {
+  /** Opens the typing box, with the attached report re-attached if it was taken off. */
+  openTyping: () => void;
+}
+
 interface VoiceDockProps {
+  ref?: Ref<VoiceDockHandle>;
   /** Called after the assistant changed something, so the app can refresh. */
   onApplied: (result: AssistantResult) => void;
+  /** Sent with the next command as its context; the user can take it off with the chip's x. */
+  attachedReport?: AttachedReport | null;
+  /** The chip's x was pressed. */
+  onDetach?: () => void;
+  /** Renders the dock inside this element (a modal sheet), so it stays usable over it. */
+  container?: HTMLElement | null;
   /** Hide while other bottom UI (bulk actions, mobile sheet) is showing. */
   hidden?: boolean;
   /** False while a modal is open, so V and / don't fire behind it. */
@@ -67,7 +90,15 @@ interface VoiceDockProps {
  * - Tap once (or press /) to type instead.
  * While listening or working, the screen's frame turns green.
  */
-export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceDockProps) {
+export function VoiceDock({
+  ref,
+  onApplied,
+  attachedReport,
+  onDetach,
+  container,
+  hidden,
+  shortcutsEnabled = true,
+}: VoiceDockProps) {
   const recorder = useRecorder();
   const { liveText, start: startLive, finish: finishLive, cancel: cancelLive } = useLiveTranscriber();
   const [phase, setPhase] = useState<Phase>("idle");
@@ -79,7 +110,13 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   /** Why the mic couldn't open, when the user can do something about it. */
   const [micProblem, setMicProblem] = useState<MicProblem | null>(null);
   const [unsent, setUnsent] = useState<Unsent | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [multiline, setMultiline] = useState(false);
+  /** The report taken off with the chip's x, for the next command only. */
+  const [detachedId, setDetachedId] = useState<string | null>(null);
+  const attached = attachedReport && attachedReport.id !== detachedId ? attachedReport : null;
+  const attachedRef = useRef(attached);
+  attachedRef.current = attached;
   const abortRef = useRef<AbortController | null>(null);
   const bubbleTimer = useRef<number | null>(null);
   const holdTimer = useRef<number | null>(null);
@@ -165,6 +202,8 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
         abortRef.current = null;
         cancelLive();
         setPhase("idle");
+        // Taking the report off lasts for one command.
+        setDetachedId(null);
       }
     },
     [cancelLive, offerNextUnsent, onApplied, showBubble]
@@ -223,7 +262,13 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
       }
       setPhase("thinking");
       // Keep a copy on this device first, so a bad connection can't lose it.
-      const clip: SavedClip = { id: crypto.randomUUID(), blob: audio, seconds: Math.max(1, seconds), createdAt: Date.now() };
+      const clip: SavedClip = {
+        id: crypto.randomUUID(),
+        blob: audio,
+        seconds: Math.max(1, seconds),
+        createdAt: Date.now(),
+        reportId: attachedRef.current?.id,
+      };
       await saveClip(clip).catch(() => {});
       setUnsent(null);
       const text = await transcript;
@@ -294,6 +339,32 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [showBubble]);
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      openTyping: () => {
+        setDetachedId(null);
+        openTyping();
+        // A closing sheet hands focus back to what opened it: take it again once it's gone.
+        window.setTimeout(() => {
+          if (inputRef.current && document.activeElement !== inputRef.current) inputRef.current.focus();
+        }, 600);
+      },
+    }),
+    [openTyping]
+  );
+
+  // Grow with the text: one line at rest, up to TYPE_MAX_LINES, then scroll.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const max = TYPE_LINE_PX * TYPE_MAX_LINES;
+    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+    setMultiline(el.scrollHeight > TYPE_LINE_PX * 1.5);
+  }, [text, typing]);
+
   /** From the "Allow microphone" button: a real tap, so the browser can prompt. */
   const allowMic = useCallback(async () => {
     const problem = await requestMic();
@@ -316,8 +387,9 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
     if (!value || phase !== "idle") return;
     setText("");
     setTyping(false);
-    void run((signal) => sendCommand(value, signal));
-  }, [phase, run, text]);
+    const reportId = attached?.id;
+    void run((signal) => sendCommand(value, signal, undefined, undefined, reportId));
+  }, [attached, phase, run, text]);
 
   // ---- Orb gestures ------------------------------------------------------
 
@@ -457,6 +529,9 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
   // Holding swells the orb a touch; hands-free keeps it at rest so it never outgrows the tab bar.
   const orbScale = pressed || held ? 1.08 : 1;
 
+  /** Inside a modal sheet the dock has to live in it, or the sheet's scrim and focus trap block it. */
+  const wrap = (node: React.ReactNode) => (container ? createPortal(node, container) : node);
+
   const status =
     phase === "listening"
       ? `${mins}:${secs} · ${mode === "hold" ? "release to send" : "tap to send"}`
@@ -481,11 +556,17 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
         <span />
       </motion.div>
 
+      {wrap(
       <AnimatePresence>
         {!hidden && (
           <motion.div
             key="dock"
-            className="fixed z-40 left-1/2 max-md:w-[calc(100%-28px)] bottom-[var(--tabbar-bottom)] md:bottom-5 flex flex-col items-center max-md:items-end gap-2.5 pointer-events-none"
+            data-voice-dock
+            className={
+              container
+                ? "absolute z-40 left-1/2 max-md:w-[calc(100%-28px)] bottom-4 flex flex-col items-center max-md:items-end gap-2.5 pointer-events-none"
+                : "fixed z-40 left-1/2 max-md:w-[calc(100%-28px)] bottom-[var(--tabbar-bottom)] md:bottom-5 flex flex-col items-center max-md:items-end gap-2.5 pointer-events-none"
+            }
             style={{ x: "-50%" }}
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -654,7 +735,39 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
               )}
             </AnimatePresence>
 
-            {/* Typing: a slim field above the orb (tap the orb once, or press /). */}
+            {/* The report on screen goes with the next command; the x leaves it out this once. */}
+            <AnimatePresence>
+              {attached && phase !== "thinking" && !micProblem && !unsent?.open && (
+                <motion.div
+                  key="report-chip"
+                  className="pointer-events-auto h-6 max-md:h-8 max-w-[min(280px,calc(100vw-32px))] pl-2 pr-0.5 max-md:pl-2.5 inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] max-md:text-[13px] font-medium leading-none text-[var(--text-secondary)]"
+                  title={`Orbit will work on #${attached.number} ${attached.title}`}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 4 }}
+                  transition={SPRING}
+                >
+                  <span className="tabular-nums shrink-0">#{attached.number}</span>
+                  <span className="truncate min-w-0">{attached.title}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetachedId(attached.id);
+                      onDetach?.();
+                      if (typing) inputRef.current?.focus();
+                    }}
+                    onPointerDown={(e) => e.preventDefault()}
+                    aria-label={`Leave #${attached.number} out of this command`}
+                    title="Leave it out of this command"
+                    className="w-5 h-5 max-md:w-7 max-md:h-7 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" strokeWidth={2} />
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Typing: a slim field above the orb (tap the orb once, or press /). Grows with longer text. */}
             <AnimatePresence>
               {typing && phase === "idle" && (
                 <motion.form
@@ -663,17 +776,24 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
                     e.preventDefault();
                     submitText();
                   }}
-                  className="pointer-events-auto surface-z3 rounded-full h-11 w-[min(380px,calc(100vw-32px))] flex items-center gap-2 pl-4 pr-1.5"
+                  className={`pointer-events-auto surface-z3 ${multiline ? "rounded-[18px]" : "rounded-full"} min-h-11 py-1.5 w-[min(380px,calc(100vw-32px))] flex items-end gap-2 pl-4 pr-1.5`}
                   initial={{ opacity: 0, y: 8, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 6, scale: 0.97 }}
                   transition={SPRING}
                 >
-                  <input
+                  <textarea
                     ref={inputRef}
+                    rows={1}
                     value={text}
                     onChange={(e) => setText(e.target.value)}
                     onKeyDown={(e) => {
+                      // Enter sends, Shift+Enter adds a line (not while an IME is composing).
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        submitText();
+                        return;
+                      }
                       if (e.key === "Escape") {
                         e.preventDefault();
                         setTyping(false);
@@ -685,7 +805,8 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
                     }}
                     placeholder="tell orbit what to do"
                     aria-label="Type a command"
-                    className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+                    enterKeyHint="send"
+                    className="flex-1 min-w-0 py-1.5 resize-none bg-transparent text-[14px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
                   />
                   <button
                     type="submit"
@@ -804,6 +925,7 @@ export function VoiceDock({ onApplied, hidden, shortcutsEnabled = true }: VoiceD
           </motion.div>
         )}
       </AnimatePresence>
+      )}
     </>
   );
 }
