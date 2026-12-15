@@ -38,6 +38,8 @@ COPY migrations-pg migrations-pg
 # CA bundles for database TLS (deploy/rds-global-bundle.pem, vendored; see
 # README). Used when DATABASE_SSL_CA points at one.
 COPY deploy deploy
+# Served as /docs/*.md, /llms.txt and /api/v1/reports/openapi.json.
+COPY docs docs
 USER node
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
