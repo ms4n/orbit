@@ -29,11 +29,21 @@ export async function tidyUp(input: ComposeReportInput): Promise<(Draft & { chan
   }
 }
 
-/** The first line of some text, cut to fit a title. */
-export function firstLine(text: string, max: number): string {
-  const line = text.trim().split("\n").find((l) => l.trim()) ?? "";
-  const clean = line.replace(/^[#>*\-\s]+/, "").trim();
-  return clean.slice(0, max).trimEnd();
+/**
+ * A title from the first line that has words in it, with Markdown marks
+ * (bullets, quotes, headings, emphasis, code fences) taken off, cut to fit.
+ * Falls back to `fallback` when the text is only markup.
+ */
+export function firstLine(text: string, max: number, fallback: string): string {
+  for (const line of text.split("\n")) {
+    const clean = line
+      .replace(/^\s*(?:(?:[-*+>#]+|\d+[.)]|```\S*|\[[ xX]\])\s*)+/, "")
+      .replace(/[*_`~]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (/[\p{L}\p{N}]/u.test(clean)) return clean.slice(0, max).trimEnd();
+  }
+  return fallback;
 }
 
 /**

@@ -141,7 +141,7 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
     if (!type || !canSave) return;
     const raw = { title: title.trim(), body: body.trim() };
     // Untitled: the description's first line stands in until (or unless) the AI names it.
-    const asWritten = { title: raw.title || firstLine(raw.body, 120), body: raw.body };
+    const asWritten = { title: raw.title || firstLine(raw.body, 120, "Untitled report"), body: raw.body };
     setSaving(true);
     setError(null);
     let draft = asWritten;

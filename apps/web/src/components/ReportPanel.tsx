@@ -1000,7 +1000,7 @@ export function ReportPanel({
   /** A new tab: its notes are tidied first; on any failure they're saved as written. */
   const addTab = async (name: string, notes: string) => {
     const raw = { title: name.trim(), body: notes.trim() };
-    const asWritten = { title: raw.title || firstLine(raw.body, 60), body: raw.body };
+    const asWritten = { title: raw.title || firstLine(raw.body, 60, "New tab"), body: raw.body };
     let draft = asWritten;
     let note: TidyNote | null = null;
     if (raw.body && raw.body.length <= 20_000) {
