@@ -1,6 +1,5 @@
 import type { IncomingMessage } from "node:http";
 import { Hono, type Context } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import { idempotencyMiddleware } from "../middleware/idempotency";
 import { z } from "zod";
 import type { AppBindings } from "../env";
@@ -18,7 +17,8 @@ export const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // ~10 min of compressed speech
 
 /** Pasted team updates fit: ~20k characters of text, in at most 64 KB of JSON. */
 const MAX_COMMAND_CHARS = 20_000;
-const MAX_COMMAND_BYTES = 64 * 1024;
+/** Body cap for /command, applied by the global request limit (middleware/request-limits.ts). */
+export const MAX_COMMAND_BYTES = 64 * 1024;
 
 const contextSchema = z.object({
   today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -48,10 +48,6 @@ assistantRoutes.onError((err, c) => {
 /** Typed command: { text, today, timezone, reportId? } */
 assistantRoutes.post(
   "/command",
-  bodyLimit({
-    maxSize: MAX_COMMAND_BYTES,
-    onError: (c) => c.json({ error: "That's too long to send. Trim it and try again." }, 413),
-  }),
   async (c) => {
     const parsed = commandSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {

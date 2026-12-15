@@ -1,5 +1,4 @@
 import { Hono, type Context } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { renamePasskeySchema } from "@orbit/shared";
 import type { AppBindings } from "../env";
@@ -21,12 +20,6 @@ const LOGIN_COOKIE = "orbit_passkey_login";
 const LOGIN_PATH = "/auth/passkey";
 const REGISTER_COOKIE = "orbit_passkey_register";
 const REGISTER_PATH = "/api/v1/passkeys";
-
-/** A WebAuthn response is a few KB; anything far bigger is not one. */
-const limitBody = bodyLimit({
-  maxSize: 64 * 1024,
-  onError: (c) => c.json({ error: "Request too large" }, 413),
-});
 
 function service(c: Context<AppBindings>) {
   return new PasskeyService(c.env.DB, c.env);
@@ -76,7 +69,7 @@ passkeyLoginRoutes.post("/login/options", requireSameOrigin, loginLimit, async (
   return c.json({ options }, 200, { "Cache-Control": "no-store" });
 });
 
-passkeyLoginRoutes.post("/login/verify", requireSameOrigin, loginLimit, limitBody, async (c) => {
+passkeyLoginRoutes.post("/login/verify", requireSameOrigin, loginLimit, async (c) => {
   const challengeId = takeChallengeCookie(c, LOGIN_COOKIE, LOGIN_PATH);
   const response = await responseField(c);
   const user = await service(c).verifyLogin(challengeId, response);
@@ -105,14 +98,14 @@ passkeyRoutes.post("/register/options", requireSameOrigin, async (c) => {
   return c.json({ options }, 200, { "Cache-Control": "no-store" });
 });
 
-passkeyRoutes.post("/register/verify", requireSameOrigin, limitBody, async (c) => {
+passkeyRoutes.post("/register/verify", requireSameOrigin, async (c) => {
   const challengeId = takeChallengeCookie(c, REGISTER_COOKIE, REGISTER_PATH);
   const response = await responseField(c);
   const passkey = await service(c).verifyRegistration(challengeId, c.get("user"), response, c.req.header("User-Agent"));
   return c.json({ passkey }, 201);
 });
 
-passkeyRoutes.patch("/:id", requireSameOrigin, limitBody, async (c) => {
+passkeyRoutes.patch("/:id", requireSameOrigin, async (c) => {
   const parsed = renamePasskeySchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "Give the passkey a name (up to 60 characters)." }, 400);
   const passkey = await service(c).rename(c.get("user").email, c.req.param("id"), parsed.data.name);

@@ -1,6 +1,6 @@
 import { createMiddleware } from "hono/factory";
 import type { AppBindings } from "../env";
-import { MAX_AUDIO_BYTES } from "../routes/assistant";
+import { MAX_AUDIO_BYTES, MAX_COMMAND_BYTES } from "../routes/assistant";
 import { MAX_ATTACHMENT_BYTES } from "../routes/attachments";
 import { MAX_SCREENSHOT_BYTES } from "../routes/reports";
 
@@ -13,6 +13,8 @@ const FORM_OVERHEAD = 64 * KB;
  * Largest request body per route. Most JSON is small; report bodies and pages
  * (up to 100,000 characters, more bytes once escaped) and MCP calls carrying
  * them get 1 MB, a workspace import 10 MB, uploads their file limit.
+ * This is the only body limit: hono/body-limit on a route would read the
+ * stream a second time and fail ("ReadableStream is locked").
  */
 export function bodyLimitFor(method: string, path: string): number {
   if (method === "POST" && path === "/api/v1/attachments") return MAX_ATTACHMENT_BYTES + FORM_OVERHEAD;
@@ -20,13 +22,17 @@ export function bodyLimitFor(method: string, path: string): number {
   if (method === "POST" && path === "/api/v1/reports/files") return Math.ceil((MAX_SCREENSHOT_BYTES * 4) / 3) + FORM_OVERHEAD;
   if (method === "POST" && path === "/api/v1/assistant/voice") return MAX_AUDIO_BYTES + FORM_OVERHEAD;
   if (method === "POST" && path === "/api/v1/import") return 10 * MB;
+  // A typed command with a pasted team update (20,000 characters at most).
+  if (method === "POST" && path === "/api/v1/assistant/command") return MAX_COMMAND_BYTES;
+  // A WebAuthn response is a few KB; anything far bigger is not one.
+  if (path.startsWith("/auth/passkey") || path.startsWith("/api/v1/passkeys")) return 64 * KB;
   if (path === "/mcp" || path.startsWith("/api/v1/reports")) return MB;
   return 256 * KB;
 }
 
 class BodyTooLarge extends Error {}
 
-const tooLarge = (max: number) => ({ error: `Request body too large (limit ${Math.floor(max / KB)} KB).` });
+const tooLarge = (max: number) => ({ error: `That's too much to send at once (limit ${Math.floor(max / KB)} KB). Trim it and try again.` });
 
 /**
  * Caps request bodies, whether or not they declare a Content-Length: a
