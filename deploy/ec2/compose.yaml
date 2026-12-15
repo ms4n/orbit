@@ -1,0 +1,36 @@
+# /opt/apps/orbit/compose.yaml - managed by /opt/apps/bin/deploy.sh (it writes IMAGE into ./.env).
+name: orbit
+services:
+  app:
+    image: ${IMAGE:?IMAGE is set in .env by /opt/apps/bin/deploy.sh}
+    container_name: orbit
+    restart: unless-stopped
+    # Migrations first (idempotent; a failure keeps the container unhealthy, so deploy.sh rolls back).
+    command: ["sh", "-c", "node apps/worker/dist/migrate.js && exec node --enable-source-maps apps/worker/dist/server.js"]
+    env_file:
+      - path: ./.runtime.env   # app.env, written by deploy.sh
+        format: raw
+      - path: ./.secrets.env   # root-only 0600, fetched from SSM by deploy.sh
+        format: raw
+    ports:
+      - "127.0.0.1:18094:8787"    # loopback only; Caddy serves orbit.liwip.com
+    # Measured: about 70 MB idle, 175 MB while drawing link preview images.
+    mem_limit: 384m
+    # Graceful shutdown drains requests and background work for up to 25 s.
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ap-south-1
+        awslogs-group: /keystone-production-apps/orbit
+        tag: "{{.Name}}/{{.ID}}"
+        mode: non-blocking
+        max-buffer-size: 4m
