@@ -24,6 +24,11 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   SESSION_SECRET: string;
+  /**
+   * Passkeys' relying party id: APP_URL's host or a parent domain of it
+   * (production: orbit.liwip.com). Unset: passkeys are off.
+   */
+  PASSKEY_RP_ID?: string;
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   DEV_BYPASS_AUTH?: string;

@@ -2,7 +2,7 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { createMiddleware } from "hono/factory";
 import type { Context } from "hono";
 import type { AppBindings, SessionUser } from "../env";
-import { accountIdFor, devBypassAccounts, isAllowedAccount, isDevBypass } from "../accounts";
+import { accountIdFor, devBypassAccounts, isAllowedAccount, isAllowedEmail, isDevBypass } from "../accounts";
 import { AccountDb } from "../db/account-db";
 
 export { allowedEmails, isAllowedEmail } from "../accounts";
@@ -164,6 +164,27 @@ export function allowedOnly(c: Context<AppBindings>, session: Session): Session 
   if (accounts.length === 0) return null;
   const active = accounts.some((a) => a.email === session.active) ? session.active : accounts[0]!.email;
   return { accounts, active };
+}
+
+/**
+ * Signs a verified person in on this browser, after Google or a passkey has
+ * proven who they are. Refuses an email off the allowlist. `adding` keeps the
+ * accounts already signed in here (still allowed ones) and makes this one
+ * active; otherwise it replaces the session.
+ */
+export async function signIn(
+  c: Context<AppBindings>,
+  user: SessionUser,
+  opts: { adding: boolean }
+): Promise<"ok" | "not_allowed" | "too_many"> {
+  if (!isAllowedEmail(c.env, user.email)) return "not_allowed";
+  const signedIn: SessionUser = { ...user, email: norm(user.email) };
+  const current = opts.adding ? await readSession(c) : null;
+  const kept = current ? allowedOnly(c, current) : null;
+  const others = (kept?.accounts ?? []).filter((a) => a.email !== signedIn.email);
+  if (others.length + 1 > MAX_ACCOUNTS) return "too_many";
+  await writeSession(c, { accounts: [...others, signedIn], active: signedIn.email });
+  return "ok";
 }
 
 export function activeUser(session: Session): SessionUser {

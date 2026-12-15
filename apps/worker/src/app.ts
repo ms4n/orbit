@@ -10,6 +10,7 @@ import { assistantRoutes } from "./routes/assistant";
 import { attachmentRoutes } from "./routes/attachments";
 import { reportRoutes } from "./routes/reports";
 import { publicRoutes } from "./routes/public";
+import { passkeyRoutes } from "./routes/passkeys";
 import { TOKEN_SCOPES } from "./scopes";
 import { ProjectService } from "./services/project-service";
 import { AccountDb } from "./db/account-db";
@@ -69,6 +70,8 @@ export function createApp(options: { staticDir?: string } = {}) {
   app.route("/api/v1/attachments", attachmentRoutes);
   // Also takes API tokens, not just the session, so it can't sit behind /api/v1's requireAuth.
   app.route("/api/v1/reports", reportRoutes);
+  // Session only, outside /api/v1's idempotency cache (options must never be replayed).
+  app.route("/api/v1/passkeys", passkeyRoutes);
   app.route("/api/v1", apiRoutes);
   // No sign-in: the public reports notice board.
   app.route("/api/public", publicRoutes);

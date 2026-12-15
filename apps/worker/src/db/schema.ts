@@ -1,4 +1,4 @@
-import { index, integer, pgTable, primaryKey, text, unique } from "drizzle-orm/pg-core";
+import { bigint, index, integer, pgTable, primaryKey, text, unique } from "drizzle-orm/pg-core";
 
 /**
  * Postgres tables (the DDL is migrations-pg/; this file only types queries).
@@ -309,5 +309,52 @@ export const reportStatusEvents = pgTable(
   },
   (table) => ({
     reportAtIdx: index("idx_report_status_events_report").on(table.reportId, table.at),
+  })
+);
+
+/*
+ * Passkeys (migrations-pg/0002_passkeys.sql). Keyed by the account's
+ * lowercased email rather than user_id: a passkey is made for one email.
+ * Reached through PasskeyService, never AccountDb.
+ */
+
+export const passkeys = pgTable(
+  "passkeys",
+  {
+    id: text("id").primaryKey(),
+    accountEmail: text("account_email").notNull(),
+    /** base64url */
+    credentialId: text("credential_id").notNull().unique(),
+    /** COSE public key, base64url */
+    publicKey: text("public_key").notNull(),
+    counter: bigint("counter", { mode: "number" }).notNull().default(0),
+    /** Comma separated. */
+    transports: text("transports").notNull().default(""),
+    deviceType: text("device_type").notNull(),
+    backedUp: integer("backed_up").notNull().default(0),
+    name: text("name").notNull(),
+    accountName: text("account_name"),
+    accountPicture: text("account_picture"),
+    createdAt: text("created_at").notNull(),
+    lastUsedAt: text("last_used_at"),
+  },
+  (table) => ({
+    accountIdx: index("idx_passkeys_account").on(table.accountEmail, table.createdAt),
+  })
+);
+
+/** Outstanding WebAuthn challenges: single use, 5 minutes. */
+export const webauthnChallenges = pgTable(
+  "webauthn_challenges",
+  {
+    id: text("id").primaryKey(),
+    flow: text("flow").notNull(),
+    challenge: text("challenge").notNull(),
+    accountEmail: text("account_email"),
+    expiresAt: text("expires_at").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => ({
+    expiresIdx: index("idx_webauthn_challenges_expires").on(table.expiresAt),
   })
 );
