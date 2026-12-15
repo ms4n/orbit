@@ -1,6 +1,7 @@
 import { asc, isNull, ne } from "drizzle-orm";
 import type { Category } from "@orbit/shared";
 import type { AccountDb } from "../db/account-db";
+import { READ_SNAPSHOT } from "../db/client";
 import { projects, tasks } from "../db/schema";
 import { CategoryService } from "../services/category-service";
 import type { ChatProvider, ToolSpec } from "./types";
@@ -27,12 +28,16 @@ interface TaskBrief {
 }
 
 async function openTasks(db: AccountDb, onlyIds?: string[]) {
-  const [taskRows, projectRows] = await db.batch([
-    db
-      .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
-      .orderBy(asc(tasks.sortOrder)),
-    db.select(projects),
-  ]);
+  const [taskRows, projectRows] = await db.transaction(
+    async (tx) =>
+      [
+        await tx
+          .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
+          .orderBy(asc(tasks.sortOrder)),
+        await tx.select(projects),
+      ] as const,
+    READ_SNAPSHOT
+  );
   const projectName = new Map(projectRows.map((p) => [p.id, p.name]));
   const wanted = onlyIds ? new Set(onlyIds) : null;
   return taskRows

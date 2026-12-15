@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, isNull, like, lte, ne, or } from "drizzle-orm";
+import { asc, desc, eq, ilike, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   addDays,
   computeNextOccurrence,
@@ -32,6 +32,7 @@ import {
   tasks,
 } from "../db/schema";
 import type { AccountDb } from "../db/account-db";
+import { READ_SNAPSHOT } from "../db/client";
 import type { SessionUser } from "../env";
 
 export class HttpError extends Error {
@@ -112,18 +113,22 @@ export class TaskService {
 
   async getBootstrap(user: SessionUser, accounts: SessionUser[]): Promise<BootstrapPayload> {
     const [activeTaskRows, projectRows, sectionRows, labelRows, joinRows, viewRows, reminderRows, categoryRows] =
-      await this.db.batch([
-        this.db
-          .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
-          .orderBy(asc(tasks.sortOrder)),
-        this.db.select(projects, isNull(projects.archivedAt)).orderBy(asc(projects.sortOrder)),
-        this.db.select(sections).orderBy(asc(sections.sortOrder)),
-        this.db.select(labels).orderBy(asc(labels.name)),
-        this.db.select(taskLabels),
-        this.db.select(savedViews).orderBy(asc(savedViews.sortOrder)),
-        this.db.select(reminders, isNull(reminders.sentAt)),
-        this.db.select(categories).orderBy(asc(categories.sortOrder)),
-      ]);
+      await this.db.transaction(
+        async (tx) =>
+          [
+            await tx
+              .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
+              .orderBy(asc(tasks.sortOrder)),
+            await tx.select(projects, isNull(projects.archivedAt)).orderBy(asc(projects.sortOrder)),
+            await tx.select(sections).orderBy(asc(sections.sortOrder)),
+            await tx.select(labels).orderBy(asc(labels.name)),
+            await tx.select(taskLabels),
+            await tx.select(savedViews).orderBy(asc(savedViews.sortOrder)),
+            await tx.select(reminders, isNull(reminders.sentAt)),
+            await tx.select(categories).orderBy(asc(categories.sortOrder)),
+          ] as const,
+        READ_SNAPSHOT
+      );
 
     const labelMap = new Map<string, Label>();
     for (const row of labelRows) labelMap.set(row.id, toLabel(row));
@@ -207,7 +212,8 @@ export class TaskService {
     const rows = await this.db
       .select(tasks, ...conditions)
       .orderBy(
-        params.view === "completed" ? desc(tasks.completedAt) : asc(tasks.priority),
+        // NULLS LAST: where SQLite put them for DESC (Postgres would put them first).
+        params.view === "completed" ? sql`${tasks.completedAt} desc nulls last` : asc(tasks.priority),
         asc(tasks.sortOrder)
       )
       .limit(limit);
@@ -219,7 +225,8 @@ export class TaskService {
     const q = `%${query.trim()}%`;
     const conditions = [
       isNull(tasks.deletedAt),
-      or(like(tasks.title, q), like(tasks.description, q))!,
+      // ILIKE: SQLite's LIKE ignored (ASCII) case; with COLLATE "C" so does this.
+      or(ilike(tasks.title, q), ilike(tasks.description, q))!,
     ];
     if (!includeCompleted) {
       conditions.push(ne(tasks.status, "completed"));
@@ -418,8 +425,8 @@ export class TaskService {
   }
 
   /**
-   * Completes a task; if it has a recurrence_rule, transactionally inserts the
-   * next occurrence in a single D1 batch guarded by recurrence_instance_key.
+   * Completes a task; if it has a recurrence_rule, inserts the next
+   * occurrence in the same transaction, guarded by recurrence_instance_key.
    */
   async completeTask(
     id: string,
@@ -435,10 +442,11 @@ export class TaskService {
     let nextId: string | null = null;
 
     if (nextDate) {
-      nextId = crypto.randomUUID();
+      const newId = crypto.randomUUID();
+      nextId = newId;
       const instanceKey = `${existing.id}:${nextDate}`;
-      await this.db.batch([
-        this.db.update(
+      await this.db.transaction(async (tx) => {
+        await tx.update(
           tasks,
           {
             status: "completed",
@@ -447,10 +455,10 @@ export class TaskService {
             version: existing.version + 1,
           },
           eq(tasks.id, id)
-        ),
-        this.db
+        );
+        await tx
           .insert(tasks, {
-            id: nextId,
+            id: newId,
             title: existing.title,
             description: existing.description,
             status: "open",
@@ -474,8 +482,8 @@ export class TaskService {
             completedAt: null,
             deletedAt: null,
           })
-          .onConflictDoNothing(),
-      ]);
+          .onConflictDoNothing();
+      });
     } else {
       await this.db.update(
         tasks,

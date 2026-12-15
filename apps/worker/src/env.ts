@@ -1,4 +1,6 @@
 import type { AccountDb } from "./db/account-db";
+import type { Db } from "./db/client";
+import type { FileStore } from "./storage";
 
 export interface SessionUser {
   email: string;
@@ -6,11 +8,15 @@ export interface SessionUser {
   picture?: string;
 }
 
+/**
+ * What every request sees as `c.env`: settings read from process.env once at
+ * startup (src/config.ts), plus the database and file store built from them.
+ */
 export interface Env {
-  DB: D1Database;
-  /** Note attachments (optional: uploads return 501 without it). */
-  FILES?: R2Bucket;
-  ASSETS?: Fetcher;
+  /** Drizzle on the Postgres pool (DATABASE_URL). */
+  DB: Db;
+  /** Note attachments and report screenshots in S3 (S3_BUCKET; uploads return 501 without it). */
+  FILES?: FileStore;
   APP_URL: string;
   OWNER_EMAIL: string;
   /** More Google accounts allowed to sign in, comma or space separated. Each has its own separate data. */

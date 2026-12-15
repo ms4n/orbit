@@ -1,0 +1,47 @@
+# Example for one EC2 host. Copy to docker-compose.yml and keep real values
+# in an env file outside the repo (never in this file):
+#
+#   docker compose build
+#   docker compose run --rm orbit node apps/worker/dist/migrate.js
+#   docker compose up -d
+#
+# The port is bound to 127.0.0.1 only: put a TLS reverse proxy (Caddy, nginx)
+# in front and point APP_URL at its https:// address.
+services:
+  orbit:
+    build: .
+    image: orbit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18094:8787"
+    env_file:
+      - /etc/orbit/orbit.env # DATABASE_URL, SESSION_SECRET, GOOGLE_CLIENT_SECRET, OPENAI_API_KEY ...
+    environment:
+      PORT: "8787"
+      APP_URL: "https://orbit.example.com"
+      OWNER_EMAIL: "you@example.com"
+      ALLOWED_EMAILS: ""
+      S3_BUCKET: "orbit-files"
+      AWS_REGION: "ap-south-1"
+      # S3 credentials: the EC2 instance role (IMDSv2). Containers reach IMDS
+      # only if the instance's metadata hop limit is 2 or more.
+    # Graceful shutdown waits up to 25 s for requests and background work.
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Optional: Postgres on the same host (otherwise point DATABASE_URL at RDS).
+  # db:
+  #   image: postgres:16
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_DB: orbit
+  #     POSTGRES_USER: orbit
+  #     POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+  #   volumes:
+  #     - pgdata:/var/lib/postgresql/data
+# volumes:
+#   pgdata:

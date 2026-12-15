@@ -28,6 +28,7 @@ import { sortTasks, suggestAndSort } from "../assistant/categorize";
 import { createChatProvider } from "../assistant/providers";
 import { AssistantError } from "../assistant/types";
 import { TOKEN_SCOPES, unknownScopes } from "../scopes";
+import { waitUntil } from "../runtime/background";
 
 
 export const apiRoutes = new Hono<AppBindings>();
@@ -77,10 +78,11 @@ apiRoutes.post("/tasks", zValidator("json", createTaskSchema), async (c) => {
   if (input.categoryId === undefined && !input.parentTaskId) {
     try {
       const chat = createChatProvider(c.env);
-      c.executionCtx.waitUntil(
+      waitUntil(
         sortTasks(db, chat, [task.id]).catch((err) => {
           console.warn("[categories] auto-sort failed", err instanceof Error ? err.message : err);
-        })
+        }),
+        "category auto-sort"
       );
     } catch (err) {
       // No AI key configured: categories are manual only.

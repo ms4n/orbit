@@ -3,6 +3,9 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 
+/** The API server in dev (apps/worker, `pnpm dev:worker`). */
+const API_URL = process.env.ORBIT_API_URL || "http://localhost:8787";
+
 export default defineConfig({
   define: {
     __ORBIT_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
@@ -43,8 +46,10 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // ws: live transcription (/api/v1/assistant/live) is a WebSocket.
-      "/api": { target: "http://localhost:8787", ws: true },
-      "/auth": "http://localhost:8787",
+      "/api": { target: API_URL, ws: true },
+      "/auth": API_URL,
+      "/mcp": API_URL,
+      "/.well-known": API_URL,
     },
   },
 });

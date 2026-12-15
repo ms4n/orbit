@@ -1,9 +1,9 @@
 import { and, eq, inArray, type SQL } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
-import type { SQLiteColumn, SQLiteTable, SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
+import type { PgColumn, PgTable, PgTransactionConfig, PgUpdateSetSource } from "drizzle-orm/pg-core";
+import type { Executor } from "./client";
 
 /** A table that holds one account's rows (all of src/db/schema.ts). */
-export type OwnedTable = SQLiteTable & { userId: SQLiteColumn };
+export type OwnedTable = PgTable & { userId: PgColumn };
 
 type Cond = SQL | undefined;
 type OwnedInsert<T extends OwnedTable> = Omit<T["$inferInsert"], "userId">;
@@ -21,14 +21,14 @@ type OwnedInsert<T extends OwnedTable> = Omit<T["$inferInsert"], "userId">;
  * src/db/system.ts and is kept to a few named functions.
  */
 export class AccountDb {
-  readonly #db;
+  readonly #db: Executor;
 
   constructor(
-    d1: D1Database,
+    db: Executor,
     readonly accountId: string
   ) {
     if (!accountId || typeof accountId !== "string") throw new Error("AccountDb needs an account id");
-    this.#db = drizzle(d1);
+    this.#db = db;
   }
 
   /** This account's rows of `table`, ANDed with any extra conditions. */
@@ -46,10 +46,10 @@ export class AccountDb {
   }
 
   /**
-   * This account's rows whose `column` is one of `ids`. D1 allows at most 100
-   * bound values per query and user_id takes one, so long lists go in chunks.
+   * This account's rows whose `column` is one of `ids`. Long lists go in
+   * chunks (a D1 limit originally; it also keeps each statement small).
    */
-  async selectIn<T extends OwnedTable>(table: T, column: SQLiteColumn, ids: readonly string[], ...conds: Cond[]) {
+  async selectIn<T extends OwnedTable>(table: T, column: PgColumn, ids: readonly string[], ...conds: Cond[]) {
     const rows: T["$inferSelect"][] = [];
     for (const part of chunk(ids)) {
       rows.push(...((await this.select(table, inArray(column, [...part]), ...conds)) as T["$inferSelect"][]));
@@ -60,8 +60,8 @@ export class AccountDb {
   /** UPDATE this account's rows whose `column` is one of `ids`, in chunks (see selectIn). */
   async updateIn<T extends OwnedTable>(
     table: T,
-    set: Omit<SQLiteUpdateSetSource<T>, "userId">,
-    column: SQLiteColumn,
+    set: Omit<PgUpdateSetSource<T>, "userId">,
+    column: PgColumn,
     ids: readonly string[],
     ...conds: Cond[]
   ) {
@@ -75,10 +75,10 @@ export class AccountDb {
   }
 
   /** UPDATE this account's matching rows. user_id itself can't be changed. */
-  update<T extends OwnedTable>(table: T, set: Omit<SQLiteUpdateSetSource<T>, "userId">, ...conds: Cond[]) {
+  update<T extends OwnedTable>(table: T, set: Omit<PgUpdateSetSource<T>, "userId">, ...conds: Cond[]) {
     return this.#db
       .update(table)
-      .set(set as SQLiteUpdateSetSource<T>)
+      .set(set as PgUpdateSetSource<T>)
       .where(this.mine(table, ...conds));
   }
 
@@ -87,11 +87,17 @@ export class AccountDb {
     return this.#db.delete(table).where(this.mine(table, ...conds));
   }
 
-  /** Runs built statements (from this class) in one D1 batch. */
-  batch: ReturnType<typeof drizzle>["batch"] = (queries) => this.#db.batch(queries);
+  /**
+   * Runs `fn` in one transaction, with an AccountDb bound to it: every query
+   * made through `tx` commits together or not at all. Pass READ_SNAPSHOT for a
+   * group of reads that must see one consistent state.
+   */
+  transaction<T>(fn: (tx: AccountDb) => Promise<T>, config?: PgTransactionConfig): Promise<T> {
+    return this.#db.transaction((tx) => fn(new AccountDb(tx, this.accountId)), config);
+  }
 }
 
-/** Leaves room for user_id and a few extra conditions under D1's 100-value cap. */
+/** Ids per IN (...) list; leaves room for user_id and a few extra conditions. */
 const CHUNK = 80;
 function* chunk(ids: readonly string[]) {
   for (let i = 0; i < ids.length; i += CHUNK) yield ids.slice(i, i + CHUNK);

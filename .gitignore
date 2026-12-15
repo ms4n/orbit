@@ -13,3 +13,8 @@ apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 *.tsbuildinfo
 dev-dist/
+
+# Local Postgres for development (scripts/dev-postgres.sh)
+.pgdata/
+.env.*
+!.env.example
