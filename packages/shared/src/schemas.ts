@@ -65,6 +65,22 @@ export const updateTaskSchema = z.object({
   force: z.boolean().optional(),
 });
 
+/** Most extra tabs one task can have (Notes not counted). */
+export const MAX_TASK_PAGES = 20;
+export const MAX_TASK_PAGE_TITLE = 60;
+export const MAX_TASK_PAGE_BODY = 50_000;
+
+export const createTaskPageSchema = z.object({
+  title: z.string().trim().min(1).max(MAX_TASK_PAGE_TITLE),
+  body: z.string().max(MAX_TASK_PAGE_BODY).optional(),
+});
+
+export const updateTaskPageSchema = z.object({
+  title: z.string().trim().min(1).max(MAX_TASK_PAGE_TITLE).optional(),
+  body: z.string().max(MAX_TASK_PAGE_BODY).optional(),
+  sortOrder: z.number().int().min(-2_147_483_648).max(2_147_483_647).optional(),
+});
+
 export const bulkUpdateTasksSchema = z.object({
   taskIds: z.array(z.string().min(1)).min(1).max(100),
   patch: z.object({
@@ -191,11 +207,21 @@ export const pushSubscribeSchema = z.object({
 export const importPayloadSchema = z.object({
   dryRun: z.boolean().default(true),
   projects: z.array(z.object({ id: z.string().optional(), name: z.string().min(1), color: z.string().optional() })).default([]),
-  tasks: z.array(createTaskSchema.extend({ id: z.string().optional() })).default([]),
+  tasks: z
+    .array(
+      createTaskSchema.extend({
+        id: z.string().optional(),
+        /** Extra tabs (an export carries them); extra fields are ignored. */
+        pages: z.array(createTaskPageSchema).max(MAX_TASK_PAGES).optional(),
+      })
+    )
+    .default([]),
 });
 
 export type CreateTaskInput = z.infer<typeof createTaskSchema>;
 export type UpdateTaskInput = z.infer<typeof updateTaskSchema>;
+export type CreateTaskPageInput = z.infer<typeof createTaskPageSchema>;
+export type UpdateTaskPageInput = z.infer<typeof updateTaskPageSchema>;
 export type BulkUpdateTasksInput = z.infer<typeof bulkUpdateTasksSchema>;
 export type CreateProjectInput = z.infer<typeof createProjectSchema>;
 export type UpdateProjectInput = z.infer<typeof updateProjectSchema>;

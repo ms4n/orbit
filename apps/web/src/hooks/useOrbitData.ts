@@ -223,6 +223,7 @@ export function useOrbitData() {
           completedAt: null,
           deletedAt: null,
           labels: [],
+          pages: [],
         };
         qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
           ...prev,

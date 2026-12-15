@@ -46,6 +46,20 @@ export interface Section {
   createdAt: string;
 }
 
+/**
+ * An extra Markdown tab on a task, after its notes (`description`, shown as
+ * "Notes"). Up to 20 per task; titles are unique per task, ignoring case.
+ */
+export interface TaskPage {
+  id: string;
+  title: string;
+  /** Markdown. */
+  body: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -71,6 +85,8 @@ export interface Task {
   completedAt: string | null;
   deletedAt: string | null;
   labels: Label[];
+  /** Extra tabs after Notes, by sortOrder then createdAt. Older servers leave it out. */
+  pages: TaskPage[];
 }
 
 export type FilterField =
