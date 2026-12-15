@@ -3,13 +3,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { pgConnection } from "./db/pg-config";
 
 /**
  * Applies migrations-pg/*.sql in name order, each in its own transaction,
  * and records them in schema_migrations. An advisory lock keeps two runners
  * (two containers starting) from applying the same file twice.
  *
- *   DATABASE_URL=postgres://... pnpm db:migrate
+ *   DATABASE_URL=postgres://... [DATABASE_SSL_CA=ca.pem] pnpm db:migrate
  *   node apps/worker/dist/migrate.js            (in the container)
  */
 
@@ -22,7 +23,8 @@ export async function runMigrations(databaseUrl: string, dir = DEFAULT_DIR, log 
   const files = readdirSync(dir)
     .filter((f) => /^\d+_[\w-]+\.sql$/.test(f))
     .sort();
-  const client = new pg.Client({ connectionString: databaseUrl });
+  // Same TLS settings as the server (DATABASE_SSL_CA).
+  const client = new pg.Client({ ...pgConnection(databaseUrl), connectionTimeoutMillis: 10_000 });
   await client.connect();
   const applied: string[] = [];
   try {

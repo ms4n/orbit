@@ -18,6 +18,9 @@ services:
       - /etc/orbit/orbit.env # DATABASE_URL, SESSION_SECRET, GOOGLE_CLIENT_SECRET, OPENAI_API_KEY ...
     environment:
       PORT: "8787"
+      # RDS: verify the server certificate (DATABASE_URL may keep ?sslmode=require;
+      # with this set, the CA check is what applies).
+      DATABASE_SSL_CA: "/app/deploy/rds-global-bundle.pem"
       APP_URL: "https://orbit.example.com"
       OWNER_EMAIL: "you@example.com"
       ALLOWED_EMAILS: ""

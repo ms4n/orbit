@@ -35,6 +35,9 @@ COPY --from=build /out/package.json apps/worker/package.json
 COPY --from=build /app/apps/worker/dist apps/worker/dist
 COPY --from=build /app/apps/web/dist apps/web/dist
 COPY migrations-pg migrations-pg
+# CA bundles for database TLS (deploy/rds-global-bundle.pem, vendored; see
+# README). Used when DATABASE_SSL_CA points at one.
+COPY deploy deploy
 USER node
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
