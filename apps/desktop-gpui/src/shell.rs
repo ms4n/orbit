@@ -92,6 +92,75 @@ impl Orbit {
         }
         b
     }
+    // Like the web's UndoToast: 20 px from the right and bottom of the
+    // main content area, so it never covers the sidebar or the inspector.
+    fn toast_view(&self, p: Palette, cx: &Context<Self>) -> Option<Div> {
+        let message = self.notice.clone()?;
+        let undo = self.undo.is_some();
+        Some(
+            row()
+                .absolute()
+                .right(px(20.))
+                .bottom(px(20.))
+                .max_w(px(if undo { 420. } else { 480. }))
+                .bg(p.elevated)
+                .border_1()
+                .border_color(p.strong)
+                .rounded(px(10.))
+                .shadow_lg()
+                .occlude()
+                .py(px(6.))
+                .pl(px(14.))
+                .pr(px(10.))
+                .gap(px(12.))
+                .text_size(px(13.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink_1()
+                        .when(undo, |d| d.max_w(px(240.)).truncate())
+                        .child(message),
+                )
+                .when(undo, |d| {
+                    d.child(
+                        button("undo", p)
+                            .flex_none()
+                            .bg(p.hover)
+                            .child(icon("RotateCcw", 14., p.text))
+                            .child("Undo")
+                            .child(
+                                meta(
+                                    if cfg!(target_os = "macos") {
+                                        "⌘Z"
+                                    } else {
+                                        "Ctrl Z"
+                                    },
+                                    p,
+                                )
+                                .text_size(px(11.))
+                                .rounded(px(4.))
+                                .px_1()
+                                .bg(p.hover),
+                            )
+                            .on_click(cx.listener(|a, _, _, cx| a.undo(cx))),
+                    )
+                })
+                .child(
+                    div()
+                        .id("dismiss-notice")
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(p.tertiary)
+                        .hover(move |d| d.text_color(p.text))
+                        .child("✕")
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.notice = None;
+                            cx.notify()
+                        })),
+                ),
+        )
+    }
     fn finish_resize(&mut self, cx: &mut Context<Self>) {
         if self.resizing.take().is_some() {
             self.prefs["width"] = json!(self.inspector_width);
@@ -145,6 +214,9 @@ impl Orbit {
                     .child(icon("PanelLeft", 16., p.secondary))
                     .on_click(cx.listener(|a, _, _, cx| a.toggle_sidebar(cx))),
             )
+        }
+        if let Some(toast) = self.toast_view(p, cx) {
+            main = main.child(toast)
         }
         panes = panes.child(main);
         if self.selected.is_some() {
@@ -298,38 +370,10 @@ impl Render for Orbit {
                     .bg(p.scrim),
             );
         }
-        if let Some(message) = self.notice.clone() {
-            root = root.child(
-                row()
-                    .absolute()
-                    .left(px(24.))
-                    .bottom(px(22.))
-                    .max_w(px(530.))
-                    .bg(p.text)
-                    .text_color(p.surface)
-                    .rounded(px(11.))
-                    .shadow_lg()
-                    .py(px(6.))
-                    .px(px(12.))
-                    .gap_2()
-                    .text_size(px(13.))
-                    .child(div().min_w_0().flex_shrink_1().child(message))
-                    .when(self.undo.is_some(), |d| {
-                        d.child(
-                            button("undo", p)
-                                .child("Undo")
-                                .on_click(cx.listener(|a, _, _, cx| a.undo(cx))),
-                        )
-                    })
-                    .child(
-                        button("dismiss-notice", p)
-                            .child(icon("X", 12., p.surface))
-                            .on_click(cx.listener(|a, _, _, cx| {
-                                a.notice = None;
-                                cx.notify()
-                            })),
-                    ),
-            )
+        if self.data.is_null()
+            && let Some(toast) = self.toast_view(p, cx)
+        {
+            root = root.child(toast)
         }
         root
     }
