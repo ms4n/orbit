@@ -4,7 +4,6 @@ import {
   REPORT_STATUSES,
   REPORT_TYPES,
   createReportPageSchema,
-  createReportSchema,
   getLocalToday,
   updateReportPageSchema,
   updateReportSchema,
@@ -21,6 +20,7 @@ import { ProjectService, sha256Hex } from "../services/project-service";
 import { TaskService } from "../services/task-service";
 import { ReportService, zodMessage } from "../services/report-service";
 import { sendReportEvents } from "../services/report-webhook";
+import { createReportWithPagesSchema } from "./reports";
 
 export const mcpRoutes = new Hono<AppBindings>();
 
@@ -45,6 +45,20 @@ const submitReportProperties = (bodyHint: string) => ({
   priority: reportPriority,
   reporter: { type: "string", description: "Who reported it, e.g. the teammate you are helping." },
   source: { type: "string", description: "Which AI or tool is filing it, e.g. 'claude' or 'chatgpt'." },
+  pages: {
+    type: "array",
+    maxItems: 10,
+    description: "Optional extra tabs made with the report, in this order (always private). Titles 1-60 characters, unique.",
+    items: {
+      type: "object",
+      required: ["title"],
+      properties: { title: { type: "string" }, body: { type: "string", description: "Markdown." } },
+    },
+  },
+  pinnedPage: {
+    type: "string",
+    description: "Tab to show first: the exact title of one of `pages`, or \"overview\" (the default).",
+  },
 });
 
 const MCP_TOOLS: McpTool[] = [
@@ -347,7 +361,7 @@ mcpRoutes.post("/", async (c) => {
     const taskSvc = new TaskService(db);
     const reportSvc = new ReportService(c.env);
     const submitReport = async (type: ReportType) => {
-      const input = createReportSchema.safeParse({
+      const input = createReportWithPagesSchema.safeParse({
         type,
         title: args.title,
         body: str(args.body),
@@ -356,6 +370,8 @@ mcpRoutes.post("/", async (c) => {
         priority: str(args.priority),
         reporter: str(args.reporter),
         source: str(args.source),
+        pages: args.pages,
+        pinnedPage: str(args.pinnedPage),
       });
       if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
       const { report, events } = await reportSvc.create(input.data, { actor, source: "mcp" });

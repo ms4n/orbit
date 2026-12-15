@@ -361,13 +361,37 @@ export class ReportService {
     return this.#withDetails(row);
   }
 
-  async create(input: CreateReportInput, by: { actor: string; source: string }): Promise<ReportChange> {
+  /**
+   * `pages`: tabs made with the report, in this order, always private (the
+   * route checks titles are unique). `pinnedPage`: one of their titles to show
+   * first, or "overview" / left out for the body.
+   */
+  async create(
+    input: CreateReportInput & { pages?: { title: string; body: string }[]; pinnedPage?: string },
+    by: { actor: string; source: string }
+  ): Promise<ReportChange> {
     const owners = this.#checkOwners(input.owners ?? []);
     const projectId = input.project ? (await this.resolveProject(input.project)).id : null;
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const status = input.status ?? "new";
     const sortOrder = await this.#topOfColumn(input.type, status);
+    let order: string | null = null;
+    const pages = (input.pages ?? []).map((p) => {
+      order = midpointOrder(order, null);
+      return {
+        id: crypto.randomUUID(),
+        reportId: id,
+        title: p.title,
+        body: p.body,
+        sortOrder: order,
+        createdBy: by.actor,
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+    const pin = input.pinnedPage?.trim().toLowerCase();
+    const pinnedPageId = pin && pin !== "overview" ? (pages.find((p) => p.title.toLowerCase() === pin)?.id ?? null) : null;
 
     // One transaction: the counter bump locks its row until the insert that
     // uses the number commits, so concurrent creates get consecutive numbers.
@@ -393,6 +417,9 @@ export class ReportService {
       });
       await tx.insert(reportStatusEvents).values({ id: crypto.randomUUID(), reportId: id, status, at: now });
       if (owners.length > 0) await tx.insert(reportOwners).values(owners.map((email) => ({ reportId: id, email })));
+      if (pages.length > 0) await tx.insert(reportPages).values(pages);
+      // After the pages: pinned_page_id references them.
+      if (pinnedPageId) await tx.update(reports).set({ pinnedPageId }).where(eq(reports.id, id));
     });
 
     const report = await this.get(id);
