@@ -2,3 +2,4 @@
 export { VoiceDock, type VoiceDockHandle, type AttachedReport } from "./VoiceDock";
 export type { AssistantResult, AssistantAction } from "./api";
 export { isReportAction } from "./api";
+export { assistantUndo } from "./undo";

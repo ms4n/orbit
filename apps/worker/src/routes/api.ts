@@ -10,6 +10,7 @@ import {
   createReminderSchema,
   createSavedViewSchema,
   createSectionSchema,
+  createTaskPageSchema,
   createTaskSchema,
   importPayloadSchema,
   pushSubscribeSchema,
@@ -17,6 +18,7 @@ import {
   updateCategorySchema,
   updateProjectSchema,
   updateSectionSchema,
+  updateTaskPageSchema,
   updateTaskSchema,
 } from "@orbit/shared";
 import type { AppBindings } from "../env";
@@ -104,6 +106,13 @@ apiRoutes.post("/tasks/bulk", zValidator("json", bulkUpdateTasksSchema), async (
   return c.json({ ok: true, count });
 });
 
+/** One task with its tabs in full (lists carry tab titles only). */
+apiRoutes.get("/tasks/:id", async (c) => {
+  const task = await new TaskService(c.get("db")).getTaskDetail(c.req.param("id"));
+  if (!task) return c.json({ error: "Task not found" }, 404);
+  return c.json({ task });
+});
+
 apiRoutes.patch("/tasks/:id", zValidator("json", updateTaskSchema), async (c) => {
   const svc = new TaskService(c.get("db"));
   return c.json({ task: await svc.updateTask(c.req.param("id"), c.req.valid("json"), "manual") });
@@ -135,6 +144,25 @@ apiRoutes.delete("/tasks/:id/permanent", async (c) => {
   const svc = new TaskService(c.get("db"));
   await svc.permanentlyDeleteTask(c.req.param("id"));
   return c.json({ ok: true });
+});
+
+// Task pages: extra Markdown tabs after a task's notes. Each change touches
+// the task's updatedAt (not its version: see TaskService.touchTaskForPages).
+apiRoutes.post("/tasks/:id/pages", zValidator("json", createTaskPageSchema), async (c) => {
+  const svc = new TaskService(c.get("db"));
+  return c.json({ page: await svc.addPage(c.req.param("id"), c.req.valid("json"), "manual") }, 201);
+});
+
+apiRoutes.patch("/tasks/:id/pages/:pageId", zValidator("json", updateTaskPageSchema), async (c) => {
+  const svc = new TaskService(c.get("db"));
+  const page = await svc.updatePage(c.req.param("id"), c.req.param("pageId"), c.req.valid("json"), "manual");
+  return c.json({ page });
+});
+
+apiRoutes.delete("/tasks/:id/pages/:pageId", async (c) => {
+  const svc = new TaskService(c.get("db"));
+  await svc.deletePage(c.req.param("id"), c.req.param("pageId"), "manual");
+  return c.body(null, 204);
 });
 
 // Projects & Sections

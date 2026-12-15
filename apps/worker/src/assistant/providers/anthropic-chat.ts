@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { AssistantError, type ChatProvider, type ToolLoopInput } from "../types";
+import { AssistantError, type ChatProvider, type CompleteInput, type ToolLoopInput } from "../types";
 
 type Effort = "low" | "medium" | "high";
 
@@ -78,6 +78,36 @@ export class AnthropicChatProvider implements ChatProvider {
     }
 
     throw new AssistantError("That took too many steps. Try a simpler command.", 422);
+  }
+
+  /** One message, no tools. The schema goes in the prompt; the caller parses the JSON defensively. */
+  async complete({ system, userText, jsonSchema, signal }: CompleteInput) {
+    let response: Anthropic.Beta.BetaMessage;
+    try {
+      response = await this.client.beta.messages.create(
+        {
+          model: this.model,
+          max_tokens: 16000,
+          system: jsonSchema
+            ? `${system}\n\nAnswer with one JSON object matching this schema, nothing else:\n${JSON.stringify(jsonSchema.schema)}`
+            : system,
+          messages: [{ role: "user", content: userText }],
+          output_config: { effort: this.effort },
+          betas: ["server-side-fallback-2026-07-01"],
+          fallbacks: "default",
+        },
+        { signal }
+      );
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      throw toAssistantError(err);
+    }
+    if (response.stop_reason === "refusal") return "";
+    return response.content
+      .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
+      .map((b) => b.text)
+      .join("\n")
+      .trim();
   }
 }
 

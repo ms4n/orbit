@@ -1,5 +1,6 @@
 import { and, eq, inArray, type SQL } from "drizzle-orm";
-import type { PgColumn, PgTable, PgTransactionConfig, PgUpdateSetSource } from "drizzle-orm/pg-core";
+import type { PgColumn, PgTable, PgTransactionConfig, PgUpdateSetSource, SelectedFields } from "drizzle-orm/pg-core";
+import type { SelectResultFields } from "drizzle-orm/query-builders/select.types";
 import type { Executor } from "./client";
 
 /** A table that holds one account's rows (all of src/db/schema.ts). */
@@ -54,6 +55,27 @@ export class AccountDb {
     for (const part of chunk(ids)) {
       rows.push(...((await this.select(table, inArray(column, [...part]), ...conds)) as T["$inferSelect"][]));
     }
+    return rows;
+  }
+
+  /**
+   * Like selectIn, but only the given columns (`{ id: table.id, ... }`), so a
+   * list can leave big text columns out.
+   */
+  async selectFieldsIn<T extends OwnedTable, F extends SelectedFields>(
+    table: T,
+    fields: F,
+    column: PgColumn,
+    ids: readonly string[],
+    ...conds: Cond[]
+  ) {
+    const query = (part: readonly string[]) =>
+      this.#db
+        .select(fields)
+        .from(table as PgTable)
+        .where(this.mine(table, inArray(column, [...part]), ...conds));
+    const rows: SelectResultFields<F>[] = [];
+    for (const part of chunk(ids)) rows.push(...((await query(part)) as SelectResultFields<F>[]));
     return rows;
   }
 

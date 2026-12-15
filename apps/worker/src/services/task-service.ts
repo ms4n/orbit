@@ -5,9 +5,11 @@ import {
   getLocalToday,
   parseRecurrenceRule,
   type BootstrapPayload,
+  MAX_TASK_PAGES,
   type BulkUpdateTasksInput,
   type Category,
   type CreateTaskInput,
+  type CreateTaskPageInput,
   type FilterGroup,
   type Label,
   type Project,
@@ -15,10 +17,14 @@ import {
   type SavedView,
   type Section,
   type Task,
+  type TaskDetail,
+  type TaskPage,
+  type TaskPageSummary,
   type TaskPriority,
   type TaskSource,
   type TaskStatus,
   type UpdateTaskInput,
+  type UpdateTaskPageInput,
 } from "@orbit/shared";
 import {
   activityLog,
@@ -29,6 +35,7 @@ import {
   savedViews,
   sections,
   taskLabels,
+  taskPages,
   tasks,
 } from "../db/schema";
 import type { AccountDb } from "../db/account-db";
@@ -112,13 +119,13 @@ export class TaskService {
   }
 
   async getBootstrap(user: SessionUser, accounts: SessionUser[]): Promise<BootstrapPayload> {
-    const [activeTaskRows, projectRows, sectionRows, labelRows, joinRows, viewRows, reminderRows, categoryRows] =
-      await this.db.transaction(
-        async (tx) =>
-          [
-            await tx
-              .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
-              .orderBy(asc(tasks.sortOrder)),
+    const [activeTaskRows, projectRows, sectionRows, labelRows, joinRows, viewRows, reminderRows, categoryRows, pageRows] =
+      await this.db.transaction(async (tx) => {
+        const active = await tx
+          .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
+          .orderBy(asc(tasks.sortOrder));
+        return [
+            active,
             await tx.select(projects, isNull(projects.archivedAt)).orderBy(asc(projects.sortOrder)),
             await tx.select(sections).orderBy(asc(sections.sortOrder)),
             await tx.select(labels).orderBy(asc(labels.name)),
@@ -126,9 +133,17 @@ export class TaskService {
             await tx.select(savedViews).orderBy(asc(savedViews.sortOrder)),
             await tx.select(reminders, isNull(reminders.sentAt)),
             await tx.select(categories).orderBy(asc(categories.sortOrder)),
-          ] as const,
-        READ_SNAPSHOT
-      );
+            // Titles only: a list never carries tab text (up to 20 x 50,000 characters a task).
+            await tx.selectFieldsIn(
+              taskPages,
+              PAGE_SUMMARY_FIELDS,
+              taskPages.taskId,
+              active.map((t) => t.id)
+            ),
+          ] as const;
+      }, READ_SNAPSHOT);
+
+    const pagesByTask = groupPages(pageRows);
 
     const labelMap = new Map<string, Label>();
     for (const row of labelRows) labelMap.set(row.id, toLabel(row));
@@ -145,6 +160,7 @@ export class TaskService {
     const hydratedTasks: Task[] = activeTaskRows.map((row) => ({
       ...toTask(row),
       labels: labelsByTask.get(row.id) ?? [],
+      pages: pagesByTask.get(row.id) ?? [],
     }));
 
     const parsedViews: SavedView[] = viewRows.map((v) => ({
@@ -237,6 +253,14 @@ export class TaskService {
       .orderBy(desc(tasks.updatedAt))
       .limit(50);
     return this.hydrateTaskLabels(rows);
+  }
+
+  /** One task with its tabs in full (their text too): GET /tasks/:id, MCP and the assistant's get_task. */
+  async getTaskDetail(id: string): Promise<TaskDetail | null> {
+    const task = await this.getTaskById(id);
+    if (!task) return null;
+    const rows = await this.db.select(taskPages, eq(taskPages.taskId, id));
+    return { ...task, pages: groupPages(rows).get(id) ?? [] };
   }
 
   async getTaskById(id: string, includeDeleted = false): Promise<Task | null> {
@@ -466,7 +490,7 @@ export class TaskService {
           },
           eq(tasks.id, id)
         );
-        await tx
+        const inserted = await tx
           .insert(tasks, {
             id: newId,
             title: existing.title,
@@ -492,7 +516,12 @@ export class TaskService {
             completedAt: null,
             deletedAt: null,
           })
-          .onConflictDoNothing();
+          .onConflictDoNothing()
+          .returning({ id: tasks.id });
+        // The next copy keeps the tabs, as it keeps the notes.
+        if (inserted.length > 0) {
+          await this.copyPagesTo(newId, await tx.select(taskPages, eq(taskPages.taskId, existing.id)), tx);
+        }
       });
     } else {
       await this.db.update(
@@ -550,10 +579,151 @@ export class TaskService {
     await this.db.delete(tasks, eq(tasks.id, id));
   }
 
+  // Pages: extra Markdown tabs after a task's notes. Each change locks the
+  // task row, so the tab limit and title check can't race, and touches the
+  // task's updatedAt, so other devices see the task changed. The version is
+  // left alone: a tab autosave must not make the next edit of the task's own
+  // fields a conflict (tab text is last-write-wins, like the notes).
+
+  /**
+   * Locks this account's task row (not in Trash) for the rest of `tx`, sets
+   * its updatedAt, and returns it. 404 when there is no such task.
+   */
+  private async touchTaskForPages(tx: AccountDb, taskId: string, now: string) {
+    const [row] = await tx.select(tasks, eq(tasks.id, taskId), isNull(tasks.deletedAt)).limit(1).for("update");
+    if (!row) throw new HttpError(404, "Task not found");
+    await tx.update(tasks, { updatedAt: now }, eq(tasks.id, taskId));
+    return row;
+  }
+
+  private async assertTitleFree(tx: AccountDb, taskId: string, title: string, exceptPageId?: string) {
+    const [clash] = await tx
+      .select(
+        taskPages,
+        eq(taskPages.taskId, taskId),
+        sql`lower(${taskPages.title}) = lower(${title})`,
+        exceptPageId ? ne(taskPages.id, exceptPageId) : undefined
+      )
+      .limit(1);
+    if (clash) throw new HttpError(400, `This task already has a tab named "${clash.title}".`);
+  }
+
+  async addPage(taskId: string, input: CreateTaskPageInput, source: TaskSource = "manual"): Promise<TaskPage> {
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const task = await this.db.transaction(async (tx) => {
+      const row = await this.touchTaskForPages(tx, taskId, now);
+      const pages = await tx.select(taskPages, eq(taskPages.taskId, taskId));
+      if (pages.length >= MAX_TASK_PAGES) throw new HttpError(400, `A task can have at most ${MAX_TASK_PAGES} tabs.`);
+      await this.assertTitleFree(tx, taskId, input.title);
+      await tx
+        .insert(taskPages, {
+          id,
+          taskId,
+          title: input.title,
+          body: input.body ?? "",
+          // After the last tab.
+          sortOrder: Math.min(Math.max(-1, ...pages.map((p) => p.sortOrder)) + 1, 2_147_483_647),
+          createdAt: now,
+          updatedAt: now,
+        })
+        .catch(duplicateTitleAs400);
+      return row;
+    });
+    await this.logActivity("task", taskId, "page_add", source, `Added tab "${input.title}" to "${task.title}"`);
+    return this.loadPage(taskId, id);
+  }
+
+  async updatePage(
+    taskId: string,
+    pageId: string,
+    input: UpdateTaskPageInput,
+    source: TaskSource = "manual"
+  ): Promise<TaskPage> {
+    const now = new Date().toISOString();
+    // Only the fields sent change.
+    const set: Partial<typeof taskPages.$inferInsert> = { updatedAt: now };
+    if (input.title !== undefined) set.title = input.title;
+    if (input.body !== undefined) set.body = input.body;
+    if (input.sortOrder !== undefined) set.sortOrder = input.sortOrder;
+    const task = await this.db.transaction(async (tx) => {
+      const row = await this.touchTaskForPages(tx, taskId, now);
+      const [page] = await tx.select(taskPages, eq(taskPages.id, pageId), eq(taskPages.taskId, taskId)).limit(1);
+      if (!page) throw new HttpError(404, "Tab not found");
+      if (input.title !== undefined) await this.assertTitleFree(tx, taskId, input.title, pageId);
+      await tx
+        .update(taskPages, set, eq(taskPages.id, pageId), eq(taskPages.taskId, taskId))
+        .catch(duplicateTitleAs400);
+      return row;
+    });
+    await this.logActivity("task", taskId, "page_update", source, `Updated a tab of "${task.title}"`, {
+      pageId,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+    });
+    return this.loadPage(taskId, pageId);
+  }
+
+  async deletePage(taskId: string, pageId: string, source: TaskSource = "manual"): Promise<void> {
+    const now = new Date().toISOString();
+    const { task, page } = await this.db.transaction(async (tx) => {
+      const row = await this.touchTaskForPages(tx, taskId, now);
+      const [found] = await tx.select(taskPages, eq(taskPages.id, pageId), eq(taskPages.taskId, taskId)).limit(1);
+      if (!found) throw new HttpError(404, "Tab not found");
+      await tx.delete(taskPages, eq(taskPages.id, pageId), eq(taskPages.taskId, taskId));
+      return { task: row, page: found };
+    });
+    await this.logActivity("task", taskId, "page_delete", source, `Deleted tab "${page.title}" from "${task.title}"`);
+  }
+
+  /** A page of a task by id, or by exact title ignoring case (for MCP and the assistant). */
+  async findPage(taskId: string, ref: string): Promise<TaskPageSummary> {
+    const task = await this.getTaskById(taskId);
+    if (!task) throw new HttpError(404, "Task not found");
+    const r = ref.trim();
+    const page = task.pages.find((p) => p.id === r) ?? task.pages.find((p) => foldTitle(p.title) === foldTitle(r));
+    if (!page) throw new HttpError(404, `The task has no tab "${r}".`);
+    return page;
+  }
+
+  /**
+   * Copies tabs onto a task (import, the next copy of a recurring task),
+   * skipping titles it already has and anything past the limit.
+   */
+  async copyPagesTo(taskId: string, pages: { title: string; body?: string }[], tx: AccountDb = this.db) {
+    if (pages.length === 0) return;
+    const now = new Date().toISOString();
+    const seen = new Set<string>();
+    const rows: Omit<typeof taskPages.$inferInsert, "userId">[] = [];
+    for (const p of pages) {
+      const title = p.title.trim();
+      const key = foldTitle(title);
+      if (!title || seen.has(key) || rows.length >= MAX_TASK_PAGES) continue;
+      seen.add(key);
+      rows.push({
+        id: crypto.randomUUID(),
+        taskId,
+        title,
+        body: p.body ?? "",
+        sortOrder: rows.length,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    if (rows.length > 0) await tx.insert(taskPages, rows).onConflictDoNothing();
+  }
+
+  private async loadPage(taskId: string, pageId: string): Promise<TaskPage> {
+    const [row] = await this.db.select(taskPages, eq(taskPages.id, pageId), eq(taskPages.taskId, taskId)).limit(1);
+    if (!row) throw new HttpError(404, "Tab not found");
+    return toTaskPage(row);
+  }
+
   private async hydrateTaskLabels(rows: Array<typeof tasks.$inferSelect>): Promise<Task[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.id);
     const joins = await this.db.selectIn(taskLabels, taskLabels.taskId, ids);
+    const pagesByTask = groupPages(await this.db.selectFieldsIn(taskPages, PAGE_SUMMARY_FIELDS, taskPages.taskId, ids));
     const labelIds = Array.from(new Set(joins.map((j) => j.labelId)));
     const labelRows = labelIds.length > 0 ? await this.db.selectIn(labels, labels.id, labelIds) : [];
     const byId = new Map(labelRows.map((l) => [l.id, toLabel(l)]));
@@ -567,8 +737,24 @@ export class TaskService {
       map.set(j.taskId, list);
     }
 
-    return rows.map((r) => ({ ...toTask(r), labels: map.get(r.id) ?? [] }));
+    return rows.map((r) => ({ ...toTask(r), labels: map.get(r.id) ?? [], pages: pagesByTask.get(r.id) ?? [] }));
   }
+}
+
+/**
+ * Tab titles compare like the unique index on (task_id, lower(title)): on
+ * COLLATE "C" text, Postgres lower() folds ASCII letters only, so "Über" and
+ * "über" are different titles. JS toLowerCase() would fold both; this doesn't.
+ */
+export function foldTitle(title: string): string {
+  return title.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+/** The unique index on (task_id, lower(title)) caught a clash the check missed: a 400, not a 500. */
+function duplicateTitleAs400(err: unknown): never {
+  const code = (err as { code?: string; cause?: { code?: string } })?.code ?? (err as { cause?: { code?: string } })?.cause?.code;
+  if (code === "23505") throw new HttpError(400, "This task already has a tab with that name.");
+  throw err;
 }
 
 /*
@@ -576,7 +762,7 @@ export class TaskService {
  */
 type Row<T extends { $inferSelect: unknown }> = T["$inferSelect"];
 
-export function toTask({ userId: _u, ...r }: Row<typeof tasks>): Omit<Task, "labels"> {
+export function toTask({ userId: _u, ...r }: Row<typeof tasks>): Omit<Task, "labels" | "pages"> {
   return {
     ...r,
     status: r.status as TaskStatus,
@@ -584,6 +770,45 @@ export function toTask({ userId: _u, ...r }: Row<typeof tasks>): Omit<Task, "lab
     source: r.source as TaskSource,
   };
 }
+export function toTaskPage({ userId: _u, taskId: _t, ...r }: Row<typeof taskPages>): TaskPage {
+  return r;
+}
+
+/** What task lists carry per tab: everything but the text. */
+const PAGE_SUMMARY_FIELDS = {
+  id: taskPages.id,
+  taskId: taskPages.taskId,
+  title: taskPages.title,
+  sortOrder: taskPages.sortOrder,
+  createdAt: taskPages.createdAt,
+  updatedAt: taskPages.updatedAt,
+};
+
+type PageRowLike = { id: string; taskId: string; title: string; sortOrder: number; createdAt: string; updatedAt: string; body?: string };
+
+/**
+ * Pages by task id, each list by sortOrder then createdAt (then id, so ties
+ * are stable). Full rows give TaskPage (with body), summary rows TaskPageSummary.
+ */
+function groupPages<R extends PageRowLike>(
+  rows: R[]
+): Map<string, R extends { body: string } ? TaskPage[] : TaskPageSummary[]> {
+  const sorted = [...rows].sort(
+    (a, b) =>
+      a.sortOrder - b.sortOrder ||
+      (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+  const map = new Map<string, (TaskPage | TaskPageSummary)[]>();
+  for (const { taskId, ...page } of sorted) {
+    const { userId: _u, ...clean } = page as typeof page & { userId?: string };
+    const list = map.get(taskId) ?? [];
+    list.push(clean);
+    map.set(taskId, list);
+  }
+  return map as Map<string, R extends { body: string } ? TaskPage[] : TaskPageSummary[]>;
+}
+
 export function toLabel({ userId: _u, ...r }: Row<typeof labels>): Label {
   return r;
 }

@@ -4,9 +4,11 @@ import {
   REPORT_STATUSES,
   REPORT_TYPES,
   createReportPageSchema,
+  createTaskPageSchema,
   getLocalToday,
   updateReportPageSchema,
   updateReportSchema,
+  updateTaskPageSchema,
   type ReportType,
   type TaskPriority,
   type TaskStatus,
@@ -101,6 +103,13 @@ const MCP_TOOLS: McpTool[] = [
     inputSchema: { type: "object", properties: { today: { type: "string" } } },
   },
   {
+    name: "get_task",
+    scope: "tasks:read",
+    description:
+      "Get one task by id, with its notes (`description`, the Notes tab) and its pages in full: extra markdown tabs after the notes, such as a plan, research or meeting notes. Task lists carry page titles only; use this for their text.",
+    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+  },
+  {
     name: "update_task",
     scope: "tasks:write",
     description: "Update fields on an existing task.",
@@ -115,6 +124,37 @@ const MCP_TOOLS: McpTool[] = [
         priority: { type: "number", enum: [1, 2, 3, 4] },
         scheduledDate: { type: ["string", "null"] },
         deadline: { type: ["string", "null"] },
+      },
+    },
+  },
+  {
+    name: "add_task_page",
+    scope: "tasks:write",
+    description:
+      "Add a page (an extra markdown tab after the task's notes) to a task: a plan, research, meeting notes, a checklist. Use a short title such as 'Plan' or 'Research'. Write `body` as well-structured markdown. A task has at most 20 tabs, with unique titles. To change an existing page, use update_task_page instead of adding a second one with the same title.",
+    inputSchema: {
+      type: "object",
+      required: ["task", "title", "body"],
+      properties: {
+        task: { type: "string", description: "Task id." },
+        title: { type: "string", description: "Tab title, up to 60 characters." },
+        body: { type: "string", description: "Markdown." },
+      },
+    },
+  },
+  {
+    name: "update_task_page",
+    scope: "tasks:write",
+    description:
+      "Change a page of a task (see get_task for its pages). Only the fields given change; `body` replaces the whole page body, in markdown.",
+    inputSchema: {
+      type: "object",
+      required: ["task", "page"],
+      properties: {
+        task: { type: "string", description: "Task id." },
+        page: { type: "string", description: "Page id, or its exact title (any case)." },
+        title: { type: "string" },
+        body: { type: "string", description: "Markdown." },
       },
     },
   },
@@ -411,6 +451,29 @@ mcpRoutes.post("/", async (c) => {
             taskSvc.listTasks({ view: "waiting", today }),
           ]);
           data = { today, todayTasks, waitingTasks };
+          break;
+        }
+        case "get_task": {
+          const task = await taskSvc.getTaskDetail(String(args.id ?? ""));
+          if (!task) throw new Error("Task not found");
+          data = task;
+          break;
+        }
+        case "add_task_page": {
+          const input = createTaskPageSchema.safeParse({ title: args.title, body: str(args.body) });
+          if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
+          const taskId = String(args.task ?? "");
+          const page = await taskSvc.addPage(taskId, input.data, "mcp");
+          const task = await taskSvc.getTaskById(taskId);
+          data = { page, task: { id: taskId, title: task?.title, pages: task?.pages.map((p) => p.title) ?? [] } };
+          break;
+        }
+        case "update_task_page": {
+          const input = updateTaskPageSchema.safeParse({ title: str(args.title), body: str(args.body) });
+          if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
+          const taskId = String(args.task ?? "");
+          const page = await taskSvc.findPage(taskId, String(args.page ?? ""));
+          data = await taskSvc.updatePage(taskId, page.id, input.data, "mcp");
           break;
         }
         case "update_task":

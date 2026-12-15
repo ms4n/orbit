@@ -46,6 +46,25 @@ export interface Section {
   createdAt: string;
 }
 
+/**
+ * An extra Markdown tab on a task, after its notes (`description`, shown as
+ * "Notes"), without its text: what task lists carry. Up to 20 per task;
+ * titles are unique per task, ignoring ASCII case.
+ */
+export interface TaskPageSummary {
+  id: string;
+  title: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A task tab with its text: from GET /api/v1/tasks/:id, MCP get_task and the page endpoints. */
+export interface TaskPage extends TaskPageSummary {
+  /** Markdown. */
+  body: string;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -71,6 +90,16 @@ export interface Task {
   completedAt: string | null;
   deletedAt: string | null;
   labels: Label[];
+  /**
+   * Extra tabs after Notes, by sortOrder then createdAt, without their text
+   * (read one task with GET /api/v1/tasks/:id for that). Older servers leave it out.
+   */
+  pages: TaskPageSummary[];
+}
+
+/** One task with its tabs in full: GET /api/v1/tasks/:id and MCP get_task. */
+export interface TaskDetail extends Omit<Task, "pages"> {
+  pages: TaskPage[];
 }
 
 export type FilterField =

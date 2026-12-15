@@ -30,7 +30,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
   {
     name: "find_reports",
     description:
-      "Search or filter bug reports and feature requests by keywords, number, status, needsInfo flag, or completion/update date.",
+      "Search or filter bug reports and feature requests by keywords, number, status, owner, project, needsInfo flag, or completion/update date.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -39,6 +39,8 @@ export const REPORT_TOOLS: ToolSpec[] = [
         type: { type: "string", enum: [...REPORT_TYPES] },
         status: { type: "string", enum: [...REPORT_STATUSES] },
         needsInfo: { type: "boolean", description: "Filter reports waiting on reporter info" },
+        owner: { type: "string", description: "Owner email (\"my reports\" is the user's own email)" },
+        project: { type: "string", description: "Report project name" },
         completedSince: { type: "string", description: "ISO date (YYYY-MM-DD) to list reports moved to done since then" },
         updatedSince: { type: "string", description: "ISO date (YYYY-MM-DD) to list reports updated since then" },
       },
@@ -61,7 +63,8 @@ export const REPORT_TOOLS: ToolSpec[] = [
   },
   {
     name: "get_report",
-    description: "Read one report in full: title, status, priority, project, needsInfo, target, overview body and every tab.",
+    description:
+      "Read one report in full: title, status, priority, project, owners, needsInfo, target, timeline (when it entered each stage), overview body and every tab.",
     parameters: { type: "object", required: ["ref"], additionalProperties: false, properties: { ref: REF } },
   },
   {
@@ -108,6 +111,12 @@ export const REPORT_TOOLS: ToolSpec[] = [
           type: "string",
           description: "Tab to show first: a page id or exact tab title, or \"overview\" for the main page",
         },
+        owners: {
+          type: "array",
+          items: { type: "string" },
+          description: "Emails of the people who own it; replaces the list ([] clears it)",
+        },
+        private: { type: "boolean", enum: [true], description: "true takes it off the public board. It can't be made public here" },
       },
     },
   },
@@ -131,7 +140,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
       "Change an existing tab. mode \"append\" adds to the end (default); \"replace\" rewrites it, only when the user asks.",
     parameters: {
       type: "object",
-      required: ["ref", "page", "body"],
+      required: ["ref", "page"],
       additionalProperties: false,
       properties: {
         ref: REF,
@@ -139,6 +148,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
         body: { type: "string", description: "Markdown" },
         mode: { type: "string", enum: ["append", "replace"] },
         title: { type: "string", description: "New tab name, only if the user asks to rename it" },
+        private: { type: "boolean", enum: [true], description: "true hides the tab from the public board. It can't be made public here" },
       },
     },
   },
@@ -180,9 +190,13 @@ export function fullReport(r: Report, projects: ReportProject[], budget = REPORT
   const out = {
     ...compactReport(r, projects),
     priority: r.priority,
+    owners: r.owners,
+    hiddenFromPublic: r.hiddenFromPublic,
+    createdAt: r.createdAt,
+    timeline: r.timeline ?? [],
     pinnedPage: r.pinnedPageId ? (r.pages.find((p) => p.id === r.pinnedPageId)?.title ?? null) : "overview",
     body: take(r.body),
-    pages: r.pages.map((p) => ({ id: p.id, title: p.title, body: take(p.body) })),
+    pages: r.pages.map((p) => ({ id: p.id, title: p.title, isPublic: Boolean(p.isPublic), body: take(p.body) })),
     note: undefined as string | undefined,
   };
   if (cut) {
@@ -233,11 +247,13 @@ export function createReportToolExecutor(
           const needsInfo = typeof args.needsInfo === "boolean" ? args.needsInfo : undefined;
           const completedSince = str(args.completedSince);
           const updatedSince = str(args.updatedSince);
-          if (!query && !type && !status && needsInfo === undefined && !completedSince && !updatedSince) {
+          const owner = str(args.owner);
+          const project = str(args.project);
+          if (!query && !type && !status && needsInfo === undefined && !completedSince && !updatedSince && !owner && !project) {
             return fail("query or at least one filter is required");
           }
           const [all, projs] = await Promise.all([
-            svc.list({ type, status, needsInfo, completedSince, updatedSince }),
+            svc.list({ type, status, needsInfo, completedSince, updatedSince, owner, project }),
             listProjects(),
           ]);
           if (!query) {
@@ -322,10 +338,14 @@ export function createReportToolExecutor(
             const pin = str(args.pinnedPage);
             patch.pinnedPageId = !pin || pin.toLowerCase() === "overview" ? null : pin;
           }
+          if (Array.isArray(args.owners)) patch.owners = args.owners.map((e) => String(e).trim());
+          // Private only: a person publishes in the app (ReportService refuses it for byPerson false too).
+          if (args.private === false) return fail("The assistant can't make a report public. The user can switch it to public in the report.");
+          if (args.private === true) patch.hiddenFromPublic = true;
           if (Object.keys(patch).length === 0) return fail("Nothing to change");
           const parsed = updateReportSchema.safeParse(patch);
           if (!parsed.success) return zodFail(parsed.error.issues);
-          // Only the fields above: never hiddenFromPublic, owners or sortOrder.
+          // Only the fields above: hiddenFromPublic only ever true, never sortOrder.
           // Signed-in user via voice/command assistant may set target/needsInfo.
           const { report, events } = await svc.update(current.id, parsed.data, { byPerson: false, allowTarget: true });
           notify(events);
@@ -367,14 +387,20 @@ export function createReportToolExecutor(
           const patch: Record<string, unknown> = {};
           if (body.trim()) patch.body = args.mode === "replace" ? body.trim() : appendMarkdown(page.body, body);
           if (args.title !== undefined) patch.title = str(args.title);
+          if (args.private === false) return fail("The assistant can't make a tab public. The user can switch it on in the report.");
+          if (args.private === true) patch.isPublic = false;
           if (Object.keys(patch).length === 0) return fail("Nothing to change");
           const parsed = updateReportPageSchema.safeParse(patch);
           if (!parsed.success) return zodFail(parsed.error.issues);
-          // isPublic is never passed: the assistant can't publish a tab.
+          // isPublic is only ever false here: the assistant can't publish a tab (byPerson false refuses true anyway).
           const { page: updated, report, events } = await svc.updatePage(
             current.id,
             page.id,
-            { title: parsed.data.title, body: parsed.data.body },
+            {
+              title: parsed.data.title,
+              body: parsed.data.body,
+              ...(parsed.data.isPublic === false ? { isPublic: false } : {}),
+            },
             { byPerson: false }
           );
           notify(events);

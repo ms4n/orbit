@@ -8,10 +8,14 @@ import {
   type CreateProjectInput,
   type CreateSectionInput,
   type CreateTaskInput,
+  type CreateTaskPageInput,
   type FilterGroup,
   type Task,
+  type TaskPage,
+  type TaskPageSummary,
   type UpdateProjectInput,
   type UpdateTaskInput,
+  type UpdateTaskPageInput,
 } from "@orbit/shared";
 import { api, ConflictError, UnauthorizedError } from "../lib/api";
 import { ACCOUNT_MISMATCH_EVENT, AccountMismatchError, getActiveAccount, setActiveAccount } from "../lib/account";
@@ -22,6 +26,7 @@ import {
   saveBootstrapCache,
 } from "../lib/offline-queue";
 import { announceTasksChanged, onTasksChangedElsewhere } from "../lib/sync";
+import { patchTaskDetail, taskDetailKey } from "./useTaskDetail";
 
 /** While a window is on screen, it also checks for changes made on other devices this often. */
 const BACKGROUND_REFRESH_MS = 60_000;
@@ -223,6 +228,7 @@ export function useOrbitData() {
           completedAt: null,
           deletedAt: null,
           labels: [],
+          pages: [],
         };
         qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
           ...prev,
@@ -279,7 +285,12 @@ export function useOrbitData() {
             ? {
                 ...prev,
                 tasks: prev.tasks.map((t) =>
-                  t.id === vars.id ? (saved ? { ...saved, labels: saved.labels ?? t.labels } : { ...t, ...vars.data }) : t
+                  t.id === vars.id
+                    ? saved
+                      ? // Tabs keep the cached list: a tab added while this save was in flight isn't in `saved`.
+                        { ...saved, labels: saved.labels ?? t.labels, pages: t.pages ?? saved.pages ?? [] }
+                      : { ...t, ...vars.data }
+                    : t
                 ),
               }
             : prev
@@ -585,6 +596,93 @@ export function useOrbitData() {
     onSettled: afterCategoryChange,
   });
 
+  // ---- Task pages (extra tabs after the notes) ------------------------------
+  // The list (bootstrap) has each tab's title and order; the open task's full
+  // copy (useTaskDetail) has the text too. Both follow every change. A page
+  // change never bumps the task's version (the server only touches
+  // updatedAt), so the next edit of the task's own fields can't conflict.
+
+  /** Applies a change to the listed task's tabs (no text there). */
+  const patchTaskPages = (taskId: string, fn: (pages: TaskPageSummary[]) => TaskPageSummary[]) => {
+    qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, (prev) =>
+      prev
+        ? { ...prev, tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, pages: fn(t.pages ?? []) } : t)) }
+        : prev
+    );
+  };
+  const sortPages = <P extends TaskPageSummary>(pages: P[]) =>
+    [...pages].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
+  const summary = ({ body: _b, ...rest }: TaskPage): TaskPageSummary => rest;
+  /** Reloads the open task's full copy (after a change to its list of tabs). */
+  const reloadDetail = (taskId: string) => {
+    if (navigator.onLine) void qc.invalidateQueries({ queryKey: taskDetailKey(taskId) });
+  };
+
+  /** Resolves with the new page, or rejects with the server's message (duplicate name, 20 tabs). */
+  const addTaskPage = useMutation({
+    mutationFn: ({ taskId, input }: { taskId: string; input: CreateTaskPageInput }) => api.addTaskPage(taskId, input),
+    onSuccess: ({ page }, { taskId }) => {
+      patchTaskPages(taskId, (pages) => sortPages([...pages.filter((p) => p.id !== page.id), summary(page)]));
+      patchTaskDetail(qc, taskId, (t) => ({ ...t, pages: sortPages([...t.pages.filter((p) => p.id !== page.id), page]) }));
+      announceTasksChanged();
+    },
+  });
+
+  const updateTaskPage = useMutation({
+    mutationFn: ({ taskId, pageId, input }: { taskId: string; pageId: string; input: UpdateTaskPageInput }) =>
+      api.updateTaskPage(taskId, pageId, input),
+    onMutate: async ({ taskId, pageId, input }) => {
+      // Body edits autosave while typing: only the editor shows them, so no refetch.
+      const bodyOnly = input.title === undefined && input.sortOrder === undefined;
+      if (!bodyOnly) await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      const { body: _body, ...listed } = input;
+      if (!bodyOnly) {
+        patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === pageId ? { ...p, ...listed } : p))));
+      }
+      // The full copy keeps the edit even when it waits in the offline queue.
+      patchTaskDetail(qc, taskId, (t) => ({
+        ...t,
+        pages: sortPages(t.pages.map((p) => (p.id === pageId ? { ...p, ...input } : p))),
+      }));
+      return { prev, bodyOnly };
+    },
+    onSuccess: (res, { taskId }, ctx) => {
+      if (!res || !("page" in res)) return;
+      const page = res.page;
+      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === page.id ? summary(page) : p))));
+      patchTaskDetail(qc, taskId, (t) => ({ ...t, pages: sortPages(t.pages.map((p) => (p.id === page.id ? page : p))) }));
+      if (!ctx?.bodyOnly) reloadDetail(taskId);
+      announceTasksChanged();
+    },
+    onError: (_err, { taskId }, ctx) => {
+      if (ctx?.prev && !ctx.bodyOnly) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+      if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      reloadDetail(taskId);
+    },
+    onSettled: async () => setQueuedCount(await countQueuedForActive()),
+  });
+
+  const deleteTaskPage = useMutation({
+    mutationFn: ({ taskId, pageId }: { taskId: string; pageId: string }) => api.deleteTaskPage(taskId, pageId),
+    onMutate: async ({ taskId, pageId }) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      patchTaskPages(taskId, (pages) => pages.filter((p) => p.id !== pageId));
+      patchTaskDetail(qc, taskId, (t) => ({ ...t, pages: t.pages.filter((p) => p.id !== pageId) }));
+      return { prev };
+    },
+    onSuccess: () => announceTasksChanged(),
+    onError: (_err, { taskId }, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+      reloadDetail(taskId);
+    },
+    onSettled: async (_res, _err, { taskId }) => {
+      reloadDetail(taskId);
+      setQueuedCount(await countQueuedForActive());
+    },
+  });
+
   const createReminder = useMutation({
     mutationFn: ({ taskId, remindAt }: { taskId: string; remindAt: string }) =>
       api.createReminder(taskId, remindAt),
@@ -614,6 +712,8 @@ export function useOrbitData() {
     },
     undoToast,
     dismissUndo: () => setUndoToast(null),
+    /** Offers Undo for a change made elsewhere (the assistant). */
+    showUndo: (action: Omit<UndoAction, "id">) => setUndoToast({ id: crypto.randomUUID(), ...action }),
     triggerUndo,
     createTask: withHaptic(createTask, "light"),
     updateTask,
@@ -635,6 +735,9 @@ export function useOrbitData() {
     sortWithAI,
     createReminder,
     deleteReminder,
+    addTaskPage,
+    updateTaskPage,
+    deleteTaskPage,
   };
 }
 

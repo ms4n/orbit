@@ -43,6 +43,16 @@ Other scripts: `pnpm typecheck`, `pnpm build` (shared, web, then the server bund
 1. Open Orbit → **Settings** → **MCP & Tokens** and generate a revocable Bearer API token (`orb_...`).
 2. Point your MCP client at `https://<your-orbit-domain>/mcp` (Streamable HTTP) with header `Authorization: Bearer <token>`.
 3. All 12 core tools (`create_task`, `list_tasks`, `get_daily_agenda`, `update_task`, `complete_task`, `reschedule_task`, `search_tasks`, `delete_task`, `list_projects`, `create_project`, `list_labels`, `run_view`) execute through the same `TaskService` / `ProjectService` and log to `activity_log` with `source: "mcp"`.
+4. Task tabs: `get_task` returns one task with its tabs in full; `add_task_page` and `update_task_page` add and change a tab.
+
+## Task tabs (extra Markdown pages after a task's notes)
+
+A task's `description` is its first tab, shown as "Notes". Up to 20 more tabs per task, each `{ id, title, body, sortOrder, createdAt, updatedAt }`; titles are 1 to 60 characters and unique per task, ignoring ASCII case.
+
+- Every task in a list (bootstrap, `GET /api/v1/tasks`, search, views, create and update responses, MCP lists) carries `pages` as summaries: `{ id, title, sortOrder, createdAt, updatedAt }`, no `body`.
+- `GET /api/v1/tasks/:id` answers `{ "task": TaskDetail }`: the task with `pages` in full, bodies included (MCP `get_task` too).
+- `POST /api/v1/tasks/:id/pages` `{ title, body? }` answers 201 `{ "page" }`; `PATCH /api/v1/tasks/:id/pages/:pageId` `{ title?, body?, sortOrder? }` answers 200 `{ "page" }`; `DELETE` answers 204. Unknown task or tab: 404. Duplicate title or a 21st tab: 400.
+- A tab change touches the task's `updatedAt` but not its `version`, so it never makes a later task edit a version conflict.
 
 ## Reports API (bug reports and feature requests)
 

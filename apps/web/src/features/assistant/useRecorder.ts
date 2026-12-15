@@ -20,7 +20,8 @@ export interface Recorder {
   cancel: () => void;
 }
 
-export function useRecorder(): Recorder {
+/** `maxSeconds`: recording stops by itself after this long (its audio is dropped, so stop it first). */
+export function useRecorder(maxSeconds = MAX_SECONDS): Recorder {
   const [recording, setRecording] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const level = useMotionValue(0);
@@ -103,11 +104,11 @@ export function useRecorder(): Recorder {
     timerRef.current = window.setInterval(() => {
       const secs = Math.floor((Date.now() - startedAt) / 1000);
       setElapsed(secs);
-      if (secs >= MAX_SECONDS) void stop();
+      if (secs >= maxSeconds) void stop();
     }, 250);
     setRecording(true);
     return stream;
-  }, [level, stop, teardown]);
+  }, [level, maxSeconds, stop, teardown]);
 
   const cancel = useCallback(() => {
     const media = mediaRef.current;

@@ -16,6 +16,7 @@ import {
   type SavedView,
   type Section,
   type Task,
+  type TaskPage,
   type UpdateProjectInput,
   type UpdateSectionInput,
 } from "@orbit/shared";
@@ -29,11 +30,12 @@ import {
   reminders,
   savedViews,
   sections,
+  taskPages,
   tasks,
 } from "../db/schema";
 import type { AccountDb } from "../db/account-db";
 import { READ_SNAPSHOT } from "../db/client";
-import { HttpError, TaskService, nextSortOrder, toLabel, toProject, toSection } from "./task-service";
+import { HttpError, TaskService, nextSortOrder, toLabel, toProject, toSection, toTaskPage } from "./task-service";
 
 export async function sha256Hex(input: string): Promise<string> {
   const bytes = new TextEncoder().encode(input);
@@ -295,19 +297,25 @@ export class ProjectService {
 
   // Export & Import (Phase 3)
   async exportWorkspace() {
-    const [allProjects, allSections, allLabels, allTasks, allViews, allCategories] = await this.db.transaction(
+    const [allProjects, allSections, allLabels, allTasks, allPages, allViews, allCategories] = await this.db.transaction(
       async (tx) =>
         [
           await tx.select(projects),
           await tx.select(sections),
           await tx.select(labels),
           await tx.select(tasks, isNull(tasks.deletedAt)),
+          await tx.select(taskPages),
           await tx.select(savedViews),
           await tx.select(categories),
         ] as const,
       READ_SNAPSHOT
     );
     const strip = <T extends { userId: string }>({ userId: _u, ...r }: T) => r;
+    const pagesByTask = new Map<string, TaskPage[]>();
+    const orderedPages = [...allPages].sort(
+      (a, b) => a.sortOrder - b.sortOrder || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)
+    );
+    for (const p of orderedPages) pagesByTask.set(p.taskId, [...(pagesByTask.get(p.taskId) ?? []), toTaskPage(p)]);
     return {
       exportedAt: new Date().toISOString(),
       version: 2,
@@ -315,7 +323,8 @@ export class ProjectService {
       sections: allSections.map(strip),
       labels: allLabels.map(strip),
       categories: allCategories.map(strip),
-      tasks: allTasks.map(strip),
+      // Each task carries its extra tabs, so an import brings them back.
+      tasks: allTasks.map((t) => ({ ...strip(t), pages: pagesByTask.get(t.id) ?? [] })),
       savedViews: allViews.map(strip),
     };
   }
@@ -341,8 +350,9 @@ export class ProjectService {
     }
     for (const t of toCreate) {
       // Category ids in an export don't exist here; AI can sort the tasks afterwards.
-      const { categoryId: _category, ...task } = t as typeof t & { categoryId?: unknown };
-      await taskSvc.createTask(task, "api");
+      const { categoryId: _category, pages, ...task } = t as typeof t & { categoryId?: unknown };
+      const created = await taskSvc.createTask(task, "api");
+      if (pages?.length) await taskSvc.copyPagesTo(created.id, pages);
     }
 
     return {
@@ -372,6 +382,14 @@ export class ProjectService {
     const [row] = await this.db.select(reminders, eq(reminders.id, id)).limit(1);
     if (!row) throw new HttpError(404, "Reminder not found");
     await this.db.delete(reminders, eq(reminders.id, id));
+  }
+
+  /** A task's reminders that haven't gone off yet, soonest first. */
+  async listPendingReminders(taskId: string): Promise<Reminder[]> {
+    const rows = await this.db
+      .select(reminders, eq(reminders.taskId, taskId), isNull(reminders.sentAt))
+      .orderBy(asc(reminders.remindAt));
+    return rows.map(({ userId: _u, ...r }) => r);
   }
 
   async savePushSubscription(sub: {

@@ -38,9 +38,11 @@ import { SignInScreen } from "./components/SignInScreen";
 
 // Internal only: kept out of the main bundle and reachable only in dev builds.
 const DesignSystemView = lazy(() => import("./views/DesignSystemView").then((m) => ({ default: m.DesignSystemView })));
+// In the Works as visitors see it; shares its chunk with the public /board page.
+const RoadmapView = lazy(() => import("./views/RoadmapView").then((m) => ({ default: m.RoadmapView })));
 import { TaskListView, buildSections } from "./views/TaskListView";
 import { nextProjectColor } from "./lib/colors";
-import { VoiceDock, isReportAction, type AssistantResult, type VoiceDockHandle } from "./features/assistant";
+import { VoiceDock, assistantUndo, isReportAction, type AssistantResult, type VoiceDockHandle } from "./features/assistant";
 import { TrashView } from "./views/TrashView";
 import { ReportBoardView } from "./views/ReportBoardView";
 import { ReportPanel } from "./components/ReportPanel";
@@ -60,6 +62,7 @@ export function App() {
     forceResolveConflict,
     undoToast,
     dismissUndo,
+    showUndo,
     triggerUndo,
     createTask,
     updateTask,
@@ -80,6 +83,9 @@ export function App() {
     updateCategory,
     deleteCategory,
     sortWithAI,
+    addTaskPage,
+    updateTaskPage,
+    deleteTaskPage,
   } = useOrbitData();
 
   const { preference: themePref, resolved: resolvedTheme, cycleTheme } = useTheme();
@@ -214,7 +220,7 @@ export function App() {
   }, [tasks]);
 
   const { sections: viewSections, flatTasks } = useMemo(() => {
-    if (route.kind === "design-system" || route.kind === "trash" || route.kind === "reports") {
+    if (route.kind === "design-system" || route.kind === "trash" || route.kind === "reports" || route.kind === "roadmap") {
       return { sections: [], flatTasks: [] };
     }
     if (route.kind === "project") {
@@ -380,7 +386,9 @@ export function App() {
           onMakeTask={makeTaskFromReport}
           pinned={isDesktop ? reportPinned : undefined}
           onTogglePin={isDesktop ? toggleReportPin : undefined}
-          onAddPage={async (reportId, title) => (await reportsData.addPage.mutateAsync({ reportId, title })).page.id}
+          onAddPage={async (reportId, title, body) =>
+            (await reportsData.addPage.mutateAsync({ reportId, title, body })).page.id
+          }
           onUpdatePage={(reportId, pageId, data) => reportsData.updatePage.mutate({ reportId, pageId, data })}
           onDeletePage={(reportId, pageId) => reportsData.deletePage.mutate({ reportId, pageId })}
           onPinPage={async (id, pageId) => {
@@ -417,6 +425,16 @@ export function App() {
     if (reportActions.length < result.actions.length) {
       void bootstrapQuery.refetch();
       announceTasksChanged();
+      const undo = assistantUndo(result.actions);
+      if (undo) {
+        showUndo({
+          label: undo.label,
+          undo: async () => {
+            await undo.undo();
+            announceTasksChanged();
+          },
+        });
+      }
     }
     if (reportActions.length === 0) return;
     const refreshed = queryClient.invalidateQueries({ queryKey: REPORTS_KEY });
@@ -447,7 +465,7 @@ export function App() {
   const inspectorEl =
     route.kind === "reports" && !isDesktop ? (
       reportEl
-    ) : route.kind !== "design-system" && route.kind !== "reports" && route.kind !== "trash" && selectedTask ? (
+    ) : route.kind !== "design-system" && route.kind !== "reports" && route.kind !== "trash" && route.kind !== "roadmap" && selectedTask ? (
         <TaskInspector
           variant={isDesktop ? "panel" : "sheet"}
           task={selectedTask}
@@ -475,6 +493,9 @@ export function App() {
           onAddReminder={(taskId, remindAt) => createReminder.mutate({ taskId, remindAt })}
           onDeleteReminder={(id) => deleteReminder.mutate(id)}
           onDelete={(id) => deleteTask.mutate(id)}
+          onAddPage={async (taskId, title) => (await addTaskPage.mutateAsync({ taskId, input: { title } })).page.id}
+          onUpdatePage={(taskId, pageId, input) => updateTaskPage.mutate({ taskId, pageId, input })}
+          onDeletePage={(taskId, pageId) => deleteTaskPage.mutate({ taskId, pageId })}
         />
     ) : null;
 
@@ -584,6 +605,15 @@ export function App() {
             setMobileMenuOpen(true);
           }}
         />
+      ) : route.kind === "roadmap" ? (
+        <Suspense fallback={null}>
+          <RoadmapView
+            onOpenMobileMenu={() => {
+              haptic("light");
+              setMobileMenuOpen(true);
+            }}
+          />
+        </Suspense>
       ) : route.kind === "trash" ? (
         <TrashView
           onRestored={() => bootstrapQuery.refetch()}
