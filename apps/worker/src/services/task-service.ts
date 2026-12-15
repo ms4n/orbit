@@ -17,7 +17,9 @@ import {
   type SavedView,
   type Section,
   type Task,
+  type TaskDetail,
   type TaskPage,
+  type TaskPageSummary,
   type TaskPriority,
   type TaskSource,
   type TaskStatus,
@@ -131,8 +133,10 @@ export class TaskService {
             await tx.select(savedViews).orderBy(asc(savedViews.sortOrder)),
             await tx.select(reminders, isNull(reminders.sentAt)),
             await tx.select(categories).orderBy(asc(categories.sortOrder)),
-            await tx.selectIn(
+            // Titles only: a list never carries tab text (up to 20 x 50,000 characters a task).
+            await tx.selectFieldsIn(
               taskPages,
+              PAGE_SUMMARY_FIELDS,
               taskPages.taskId,
               active.map((t) => t.id)
             ),
@@ -249,6 +253,14 @@ export class TaskService {
       .orderBy(desc(tasks.updatedAt))
       .limit(50);
     return this.hydrateTaskLabels(rows);
+  }
+
+  /** One task with its tabs in full (their text too): GET /tasks/:id, MCP and the assistant's get_task. */
+  async getTaskDetail(id: string): Promise<TaskDetail | null> {
+    const task = await this.getTaskById(id);
+    if (!task) return null;
+    const rows = await this.db.select(taskPages, eq(taskPages.taskId, id));
+    return { ...task, pages: groupPages(rows).get(id) ?? [] };
   }
 
   async getTaskById(id: string, includeDeleted = false): Promise<Task | null> {
@@ -507,7 +519,9 @@ export class TaskService {
           .onConflictDoNothing()
           .returning({ id: tasks.id });
         // The next copy keeps the tabs, as it keeps the notes.
-        if (inserted.length > 0) await this.copyPagesTo(newId, existing.pages, tx);
+        if (inserted.length > 0) {
+          await this.copyPagesTo(newId, await tx.select(taskPages, eq(taskPages.taskId, existing.id)), tx);
+        }
       });
     } else {
       await this.db.update(
@@ -663,7 +677,7 @@ export class TaskService {
   }
 
   /** A page of a task by id, or by exact title ignoring case (for MCP and the assistant). */
-  async findPage(taskId: string, ref: string): Promise<TaskPage> {
+  async findPage(taskId: string, ref: string): Promise<TaskPageSummary> {
     const task = await this.getTaskById(taskId);
     if (!task) throw new HttpError(404, "Task not found");
     const r = ref.trim();
@@ -709,7 +723,7 @@ export class TaskService {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.id);
     const joins = await this.db.selectIn(taskLabels, taskLabels.taskId, ids);
-    const pagesByTask = groupPages(await this.db.selectIn(taskPages, taskPages.taskId, ids));
+    const pagesByTask = groupPages(await this.db.selectFieldsIn(taskPages, PAGE_SUMMARY_FIELDS, taskPages.taskId, ids));
     const labelIds = Array.from(new Set(joins.map((j) => j.labelId)));
     const labelRows = labelIds.length > 0 ? await this.db.selectIn(labels, labels.id, labelIds) : [];
     const byId = new Map(labelRows.map((l) => [l.id, toLabel(l)]));
@@ -760,21 +774,39 @@ export function toTaskPage({ userId: _u, taskId: _t, ...r }: Row<typeof taskPage
   return r;
 }
 
-/** Pages by task id, each list by sortOrder then createdAt (then id, so ties are stable). */
-function groupPages(rows: Row<typeof taskPages>[]): Map<string, TaskPage[]> {
+/** What task lists carry per tab: everything but the text. */
+const PAGE_SUMMARY_FIELDS = {
+  id: taskPages.id,
+  taskId: taskPages.taskId,
+  title: taskPages.title,
+  sortOrder: taskPages.sortOrder,
+  createdAt: taskPages.createdAt,
+  updatedAt: taskPages.updatedAt,
+};
+
+type PageRowLike = { id: string; taskId: string; title: string; sortOrder: number; createdAt: string; updatedAt: string; body?: string };
+
+/**
+ * Pages by task id, each list by sortOrder then createdAt (then id, so ties
+ * are stable). Full rows give TaskPage (with body), summary rows TaskPageSummary.
+ */
+function groupPages<R extends PageRowLike>(
+  rows: R[]
+): Map<string, R extends { body: string } ? TaskPage[] : TaskPageSummary[]> {
   const sorted = [...rows].sort(
     (a, b) =>
       a.sortOrder - b.sortOrder ||
       (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0) ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   );
-  const map = new Map<string, TaskPage[]>();
-  for (const row of sorted) {
-    const list = map.get(row.taskId) ?? [];
-    list.push(toTaskPage(row));
-    map.set(row.taskId, list);
+  const map = new Map<string, (TaskPage | TaskPageSummary)[]>();
+  for (const { taskId, ...page } of sorted) {
+    const { userId: _u, ...clean } = page as typeof page & { userId?: string };
+    const list = map.get(taskId) ?? [];
+    list.push(clean);
+    map.set(taskId, list);
   }
-  return map;
+  return map as Map<string, R extends { body: string } ? TaskPage[] : TaskPageSummary[]>;
 }
 
 export function toLabel({ userId: _u, ...r }: Row<typeof labels>): Label {

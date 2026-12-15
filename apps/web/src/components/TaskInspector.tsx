@@ -24,6 +24,7 @@ import { LabelChips } from "./LabelChips";
 import { ProjectPicker } from "./ProjectPicker";
 import { NotesEditor } from "./editor/NotesEditor";
 import { PageTabs } from "./PageTabs";
+import { useTaskDetail } from "../hooks/useTaskDetail";
 import { PANEL_TRANSITION } from "../lib/motion";
 import { Badge, Button, FieldLabel, FloatingPanel, Input, ProgressiveBlurBackdrop, ProjectDot, Select } from "./ui";
 
@@ -162,8 +163,10 @@ export function TaskInspector({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Older servers and cached data have no pages.
+  // Older servers and cached data have no pages. The list has tab titles
+  // only; the text comes with the full task, loaded once the task has tabs.
   const pages = task?.pages ?? [];
+  const detail = useTaskDetail(pages.length > 0 ? task?.id : undefined, pages);
   // A tab deleted elsewhere (another device, the assistant) falls back to Notes.
   useEffect(() => {
     if (tab !== NOTES && !pages.some((p) => p.id === tab)) setTab(NOTES);
@@ -171,6 +174,7 @@ export function TaskInspector({
 
   if (!task) return null;
   const page = pages.find((p) => p.id === tab) ?? null;
+  const fullPage = page ? detail.data?.pages.find((p) => p.id === page.id) : undefined;
 
   /** Moves a tab one place: the tabs are renumbered in their new order, and only those that changed are saved. */
   const movePage = (pageId: string, direction: -1 | 1) => {
@@ -360,11 +364,16 @@ export function TaskInspector({
               onDeletePage(task.id, pageId);
             }}
           />
-          {page ? (
+          {page && !fullPage ? (
+            // Quiet while the tab's text loads (or can't, offline with no saved copy).
+            <p className="px-1 py-3 orbit-meta text-[var(--text-tertiary)]" aria-live="polite">
+              {detail.isError && !detail.isFetching ? "Can't load this tab right now." : "Loading…"}
+            </p>
+          ) : page && fullPage ? (
             <NotesEditor
               key={`${task.id}:${page.id}`}
               autoHeight={sheet}
-              value={page.body}
+              value={fullPage.body}
               // Like the notes: last-write-wins, so typing never conflicts.
               onChange={(body) => onUpdatePage(task.id, page.id, { body })}
               placeholder="Write it down in Markdown"

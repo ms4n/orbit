@@ -16,6 +16,7 @@ import type {
   SavedView,
   Section,
   Task,
+  TaskDetail,
   TaskPage,
   UpdateProjectInput,
   UpdateTaskInput,
@@ -130,7 +131,10 @@ export const api = {
     }
   },
 
-  /** Extra Markdown tabs after a task's notes. Each change bumps the task's version. */
+  /** One task with its tabs in full; lists carry tab titles only. */
+  getTask: (id: string) => request<{ task: TaskDetail }>(`/api/v1/tasks/${id}`),
+
+  /** Extra Markdown tabs after a task's notes. A change touches the task's updatedAt, not its version. */
   addTaskPage: (taskId: string, input: CreateTaskPageInput) =>
     request<{ page: TaskPage }>(`/api/v1/tasks/${taskId}/pages`, {
       method: "POST",

@@ -12,6 +12,7 @@ import {
   type FilterGroup,
   type Task,
   type TaskPage,
+  type TaskPageSummary,
   type UpdateProjectInput,
   type UpdateTaskInput,
   type UpdateTaskPageInput,
@@ -25,6 +26,7 @@ import {
   saveBootstrapCache,
 } from "../lib/offline-queue";
 import { announceTasksChanged, onTasksChangedElsewhere } from "../lib/sync";
+import { patchTaskDetail, taskDetailKey } from "./useTaskDetail";
 
 /** While a window is on screen, it also checks for changes made on other devices this often. */
 const BACKGROUND_REFRESH_MS = 60_000;
@@ -595,35 +597,33 @@ export function useOrbitData() {
   });
 
   // ---- Task pages (extra tabs after the notes) ------------------------------
-  // A page change never bumps the task's version (the server only touches
+  // The list (bootstrap) has each tab's title and order; the open task's full
+  // copy (useTaskDetail) has the text too. Both follow every change. A page
+  // change never bumps the task's version (the server only touches
   // updatedAt), so the next edit of the task's own fields can't conflict.
 
-  /** Applies a page change to the cached task. */
-  const patchTaskPages = (taskId: string, fn: (pages: TaskPage[]) => TaskPage[]) => {
+  /** Applies a change to the listed task's tabs (no text there). */
+  const patchTaskPages = (taskId: string, fn: (pages: TaskPageSummary[]) => TaskPageSummary[]) => {
     qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, (prev) =>
       prev
-        ? {
-            ...prev,
-            tasks: prev.tasks.map((t) =>
-              t.id === taskId
-                ? {
-                    ...t,
-                    pages: fn(t.pages ?? []),
-                  }
-                : t
-            ),
-          }
+        ? { ...prev, tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, pages: fn(t.pages ?? []) } : t)) }
         : prev
     );
   };
-  const sortPages = (pages: TaskPage[]) =>
+  const sortPages = <P extends TaskPageSummary>(pages: P[]) =>
     [...pages].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
+  const summary = ({ body: _b, ...rest }: TaskPage): TaskPageSummary => rest;
+  /** Reloads the open task's full copy (after a change to its list of tabs). */
+  const reloadDetail = (taskId: string) => {
+    if (navigator.onLine) void qc.invalidateQueries({ queryKey: taskDetailKey(taskId) });
+  };
 
   /** Resolves with the new page, or rejects with the server's message (duplicate name, 20 tabs). */
   const addTaskPage = useMutation({
     mutationFn: ({ taskId, input }: { taskId: string; input: CreateTaskPageInput }) => api.addTaskPage(taskId, input),
     onSuccess: ({ page }, { taskId }) => {
-      patchTaskPages(taskId, (pages) => sortPages([...pages.filter((p) => p.id !== page.id), page]));
+      patchTaskPages(taskId, (pages) => sortPages([...pages.filter((p) => p.id !== page.id), summary(page)]));
+      patchTaskDetail(qc, taskId, (t) => ({ ...t, pages: sortPages([...t.pages.filter((p) => p.id !== page.id), page]) }));
       announceTasksChanged();
     },
   });
@@ -636,17 +636,29 @@ export function useOrbitData() {
       const bodyOnly = input.title === undefined && input.sortOrder === undefined;
       if (!bodyOnly) await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
       const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
-      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === pageId ? { ...p, ...input } : p))));
+      const { body: _body, ...listed } = input;
+      if (!bodyOnly) {
+        patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === pageId ? { ...p, ...listed } : p))));
+      }
+      // The full copy keeps the edit even when it waits in the offline queue.
+      patchTaskDetail(qc, taskId, (t) => ({
+        ...t,
+        pages: sortPages(t.pages.map((p) => (p.id === pageId ? { ...p, ...input } : p))),
+      }));
       return { prev, bodyOnly };
     },
-    onSuccess: (res, { taskId }) => {
+    onSuccess: (res, { taskId }, ctx) => {
       if (!res || !("page" in res)) return;
-      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === res.page.id ? res.page : p))));
+      const page = res.page;
+      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === page.id ? summary(page) : p))));
+      patchTaskDetail(qc, taskId, (t) => ({ ...t, pages: sortPages(t.pages.map((p) => (p.id === page.id ? page : p))) }));
+      if (!ctx?.bodyOnly) reloadDetail(taskId);
       announceTasksChanged();
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (_err, { taskId }, ctx) => {
       if (ctx?.prev && !ctx.bodyOnly) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
       if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      reloadDetail(taskId);
     },
     onSettled: async () => setQueuedCount(await countQueuedForActive()),
   });
@@ -657,15 +669,18 @@ export function useOrbitData() {
       await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
       const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
       patchTaskPages(taskId, (pages) => pages.filter((p) => p.id !== pageId));
+      patchTaskDetail(qc, taskId, (t) => ({ ...t, pages: t.pages.filter((p) => p.id !== pageId) }));
       return { prev };
     },
-    onSuccess: (_res, { taskId }) => {
-      announceTasksChanged();
-    },
-    onError: (_err, _vars, ctx) => {
+    onSuccess: () => announceTasksChanged(),
+    onError: (_err, { taskId }, ctx) => {
       if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+      reloadDetail(taskId);
     },
-    onSettled: async () => setQueuedCount(await countQueuedForActive()),
+    onSettled: async (_res, _err, { taskId }) => {
+      reloadDetail(taskId);
+      setQueuedCount(await countQueuedForActive());
+    },
   });
 
   const createReminder = useMutation({

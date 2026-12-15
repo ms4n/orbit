@@ -10,7 +10,7 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
-import type { Task, TaskPage } from "@orbit/shared";
+import type { Task, TaskDetail, TaskPage } from "@orbit/shared";
 import { createApp } from "../src/app";
 import { createDb, createPool } from "../src/db/client";
 import type { Env } from "../src/env";
@@ -70,6 +70,12 @@ describe("task pages", { skip }, () => {
     const res = await call("GET", "/api/v1/bootstrap", { cookie });
     assert.equal(res.status, 200, res.text);
     return (res.json!.tasks as Task[]).find((t) => t.id === id);
+  }
+
+  /** GET /tasks/:id: the one read that carries tab text. */
+  async function getDetail(id: string, cookie?: string): Promise<{ status: number; task?: TaskDetail }> {
+    const res = await call("GET", `/api/v1/tasks/${id}`, { cookie });
+    return { status: res.status, task: res.json?.task as TaskDetail | undefined };
   }
 
   async function addPage(taskId: string, body: Record<string, unknown>, cookie?: string) {
@@ -215,7 +221,8 @@ describe("task pages", { skip }, () => {
     );
     assert.equal(await getTask(task.id, secondCookie), undefined);
 
-    const mine = await getTask(task.id);
+    assert.equal((await getDetail(task.id, secondCookie)).status, 404);
+    const mine = (await getDetail(task.id)).task;
     assert.equal(mine!.pages[0]!.body, "hidden");
     assert.equal(mine!.pages.length, 1);
   });
@@ -251,26 +258,33 @@ describe("task pages", { skip }, () => {
     assert.equal(stale.status, 409);
   });
 
-  test("every task response carries pages: bootstrap, list, update, complete, search", async () => {
+  test("lists carry tab titles without text; GET /tasks/:id carries the text", async () => {
     const task = await newTask("Hydrated pages task");
     await addPage(task.id, { title: "One", body: "1" });
     await addPage(task.id, { title: "Two", body: "2" });
+    const summaryKeys = ["createdAt", "id", "sortOrder", "title", "updatedAt"];
+    const assertSummaries = (t: Task | undefined, where: string) => {
+      assert.ok(t, where);
+      assert.deepEqual(t.pages.map((p) => p.title), ["One", "Two"], where);
+      for (const p of t.pages) assert.deepEqual(Object.keys(p).sort(), summaryKeys, where);
+    };
 
-    const boot = await getTask(task.id);
-    assert.deepEqual(boot!.pages.map((p) => [p.title, p.body]), [["One", "1"], ["Two", "2"]]);
-
+    assertSummaries(await getTask(task.id), "bootstrap");
     const list = await call("GET", "/api/v1/tasks?limit=200");
-    const listed = (list.json!.tasks as Task[]).find((t) => t.id === task.id);
-    assert.equal(listed!.pages.length, 2);
-
+    assertSummaries((list.json!.tasks as Task[]).find((t) => t.id === task.id), "list");
     const updated = await call("PATCH", `/api/v1/tasks/${task.id}`, { body: { title: "Hydrated pages task 2" } });
-    assert.equal((updated.json!.task as Task).pages.length, 2);
-
+    assertSummaries(updated.json!.task as Task, "update");
     const search = await call("GET", "/api/v1/search?q=Hydrated%20pages");
-    assert.equal((search.json!.tasks as Task[]).find((t) => t.id === task.id)!.pages.length, 2);
+    assertSummaries((search.json!.tasks as Task[]).find((t) => t.id === task.id), "search");
+
+    const detail = await getDetail(task.id);
+    assert.equal(detail.status, 200);
+    assert.deepEqual(detail.task!.pages.map((p) => [p.title, p.body]), [["One", "1"], ["Two", "2"]]);
+    assert.equal(detail.task!.title, "Hydrated pages task 2");
+    assert.equal((await getDetail("no-such-task")).status, 404);
 
     const done = await call("POST", `/api/v1/tasks/${task.id}/complete`);
-    assert.equal((done.json!.task as Task).pages.length, 2);
+    assertSummaries(done.json!.task as Task, "complete");
   });
 
   test("trash keeps pages, restore brings them back, purge and delete cascade", async () => {
@@ -314,7 +328,8 @@ describe("task pages", { skip }, () => {
     const done = await call("POST", `/api/v1/tasks/${task.id}/complete?today=2026-01-05`);
     const next = done.json!.nextOccurrence as Task;
     assert.ok(next);
-    assert.deepEqual(next.pages.map((p) => [p.title, p.body]), [["Checklist", "- [ ] inbox zero"]]);
+    const nextDetail = (await getDetail(next.id)).task!;
+    assert.deepEqual(nextDetail.pages.map((p) => [p.title, p.body]), [["Checklist", "- [ ] inbox zero"]]);
     // Copies, not the same rows.
     assert.notEqual(next.pages[0]!.id, (done.json!.task as Task).pages[0]!.id);
   });
@@ -363,7 +378,8 @@ describe("task pages", { skip }, () => {
     assert.equal(res.status, 200, res.text);
     const boot = await call("GET", "/api/v1/bootstrap", { cookie: secondCookie });
     const imported = (boot.json!.tasks as Task[]).find((t) => t.title === "Exported with tabs");
-    assert.deepEqual(imported!.pages.map((p) => [p.title, p.body]), [["Spec", "## Spec"]]);
+    const importedDetail = (await getDetail(imported!.id, secondCookie)).task!;
+    assert.deepEqual(importedDetail.pages.map((p) => [p.title, p.body]), [["Spec", "## Spec"]]);
   });
 
   test("MCP: get_task returns pages; add_task_page and update_task_page", async () => {
@@ -393,7 +409,7 @@ describe("task pages", { skip }, () => {
 
     const got = await rpc("get_task", { id: task.id });
     assert.equal(got.isError, false, got.text);
-    const t = JSON.parse(got.text) as Task;
+    const t = JSON.parse(got.text) as TaskDetail;
     assert.deepEqual(t.pages.map((p) => [p.title, p.body]), [["Plan", "# Plan v2"]]);
 
     const dup = await rpc("add_task_page", { task: task.id, title: "PLAN", body: "x" });

@@ -240,7 +240,7 @@ export function createToolExecutor(db: AccountDb, projects: Project[], today: st
         case "get_task": {
           const taskId = str(args.taskId);
           if (!taskId) return fail("taskId is required");
-          const task = await taskSvc.getTaskById(taskId);
+          const task = await taskSvc.getTaskDetail(taskId);
           if (!task) return fail("Task not found");
           return {
             ok: true,

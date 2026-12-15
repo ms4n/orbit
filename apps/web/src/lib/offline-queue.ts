@@ -1,5 +1,5 @@
 import { del, get, set } from "idb-keyval";
-import type { BootstrapPayload } from "@orbit/shared";
+import type { BootstrapPayload, TaskDetail } from "@orbit/shared";
 import { ACCOUNT_HEADER, getActiveAccount } from "./account";
 
 /** Offline copy of the last bootstrap, one per account (the key carries the email). */
@@ -35,6 +35,28 @@ export async function loadBootstrapCache(
     void del(LEGACY_CACHE_KEY).catch(() => {});
     const cached = await get<BootstrapPayload>(CACHE_PREFIX + email);
     return cached && cached.user?.email?.toLowerCase() === email ? cached : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Offline copy of one task with its tab text, per account (the key carries the email). */
+const TASK_CACHE_PREFIX = "orbit_task_cache_v1:";
+const taskCacheKey = (email: string, taskId: string) => `${TASK_CACHE_PREFIX}${email.toLowerCase()}:${taskId}`;
+
+export async function saveTaskDetailCache(email: string | null, task: TaskDetail): Promise<void> {
+  if (!email) return;
+  try {
+    await set(taskCacheKey(email, task.id), task);
+  } catch {
+    // Ignore private-mode storage errors
+  }
+}
+
+export async function loadTaskDetailCache(email: string | null, taskId: string): Promise<TaskDetail | undefined> {
+  if (!email) return undefined;
+  try {
+    return await get<TaskDetail>(taskCacheKey(email, taskId));
   } catch {
     return undefined;
   }

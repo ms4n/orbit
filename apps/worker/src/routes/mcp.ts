@@ -106,7 +106,7 @@ const MCP_TOOLS: McpTool[] = [
     name: "get_task",
     scope: "tasks:read",
     description:
-      "Get one task by id, with its notes (`description`, the Notes tab) and its pages: extra markdown tabs after the notes, such as a plan, research or meeting notes.",
+      "Get one task by id, with its notes (`description`, the Notes tab) and its pages in full: extra markdown tabs after the notes, such as a plan, research or meeting notes. Task lists carry page titles only; use this for their text.",
     inputSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
   },
   {
@@ -454,7 +454,7 @@ mcpRoutes.post("/", async (c) => {
           break;
         }
         case "get_task": {
-          const task = await taskSvc.getTaskById(String(args.id ?? ""));
+          const task = await taskSvc.getTaskDetail(String(args.id ?? ""));
           if (!task) throw new Error("Task not found");
           data = task;
           break;

@@ -106,6 +106,13 @@ apiRoutes.post("/tasks/bulk", zValidator("json", bulkUpdateTasksSchema), async (
   return c.json({ ok: true, count });
 });
 
+/** One task with its tabs in full (lists carry tab titles only). */
+apiRoutes.get("/tasks/:id", async (c) => {
+  const task = await new TaskService(c.get("db")).getTaskDetail(c.req.param("id"));
+  if (!task) return c.json({ error: "Task not found" }, 404);
+  return c.json({ task });
+});
+
 apiRoutes.patch("/tasks/:id", zValidator("json", updateTaskSchema), async (c) => {
   const svc = new TaskService(c.get("db"));
   return c.json({ task: await svc.updateTask(c.req.param("id"), c.req.valid("json"), "manual") });
