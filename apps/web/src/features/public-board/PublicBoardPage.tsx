@@ -172,9 +172,9 @@ export function PublicBoardPage() {
                   <section
                     key={status}
                     aria-label={REPORT_STATUS_LABELS[status]}
-                    className="flex flex-col min-h-[160px] rounded-[12px] p-2.5 bg-[var(--bg-canvas)] border border-[var(--border-hairline)] max-md:snap-start max-md:shrink-0 max-md:w-[82vw]"
+                    className="flex flex-col min-h-[160px] rounded-[calc(var(--radius-row)+9px)] p-2 bg-[var(--bg-canvas)] border border-[var(--border-hairline)] max-md:snap-start max-md:shrink-0 max-md:w-[82vw]"
                   >
-                    <header className="flex items-center justify-between px-1.5 pb-2">
+                    <header className="flex items-center justify-between px-2 pt-0.5 pb-2">
                       <span className="orbit-section-header text-[var(--text-secondary)]">{REPORT_STATUS_LABELS[status]}</span>
                       <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{items.length}</span>
                     </header>
@@ -185,7 +185,7 @@ export function PublicBoardPage() {
                           type="button"
                           onClick={() => setOpenNumber(openNumber === r.number ? null : r.number)}
                           className={cn(
-                            "w-full text-left rounded-[10px] p-3 bg-[var(--bg-surface)] border space-y-2 cursor-pointer",
+                            "w-full text-left rounded-[var(--radius-row)] p-3 bg-[var(--bg-surface)] border space-y-2 cursor-pointer",
                             openNumber === r.number
                               ? "border-[var(--accent-primary)]"
                               : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"

@@ -150,7 +150,7 @@ function ReportCard({
   return (
     <div
       className={cn(
-        "rounded-[10px] p-3 bg-[var(--bg-surface)] border space-y-2 select-none",
+        "rounded-[var(--radius-row)] p-3 bg-[var(--bg-surface)] border space-y-2 select-none",
         selected ? "border-[var(--accent-primary)]" : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
         lifted ? "cursor-grabbing" : "cursor-pointer"
       )}
@@ -217,7 +217,7 @@ function SortableCard(props: {
       }}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn(
-        "rounded-[10px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]",
+        "rounded-[var(--radius-row)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]",
         isDragging && "bg-[var(--bg-hover)] outline outline-1 outline-dashed outline-[var(--border-strong)] -outline-offset-1"
       )}
     >
@@ -249,14 +249,15 @@ function Column({
       ref={setNodeRef}
       aria-label={REPORT_STATUS_LABELS[status]}
       className={cn(
-        "flex flex-col rounded-[12px] p-2.5",
+        // Concentric corners: the column's radius is the card's plus the 8px padding and 1px border between them.
+        "flex flex-col rounded-[calc(var(--radius-row)+9px)] p-2",
         compact ? "min-h-[88px]" : "min-h-[160px]",
         " bg-[var(--bg-canvas)] border transition-colors duration-150",
         "max-md:snap-start max-md:shrink-0 max-md:w-[82vw]",
         isOver ? "border-[var(--accent-primary)]" : "border-[var(--border-hairline)]"
       )}
     >
-      <header className="flex items-center justify-between px-1.5 pb-2">
+      <header className="flex items-center justify-between px-2 pt-0.5 pb-2">
         <span className="orbit-section-header text-[var(--text-secondary)]">{REPORT_STATUS_LABELS[status]}</span>
         <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{ids.length}</span>
       </header>
