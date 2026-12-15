@@ -1,39 +1,34 @@
 # Orbit — Personal Task OS (Full P0 & P1 Implementation, v2.0)
 
-Airy, pre-Liquid Glass macOS-inspired Personal Task OS built on React 19 + Vite (PWA), Tailwind CSS v4, Radix UI, Hono on Cloudflare Workers, Cloudflare D1 (Drizzle ORM), and a Tauri v2 macOS desktop wrapper.
+Airy, pre-Liquid Glass macOS-inspired Personal Task OS built on React 19 + Vite (PWA), Tailwind CSS v4, Radix UI, a Hono server on Node with Postgres (Drizzle ORM) and S3 for files, and a Tauri v2 macOS desktop wrapper. It ran on Cloudflare Workers (D1, R2) until the Postgres port; see "Moving off Cloudflare" below.
 
 ## Repository Layout
 
 ```text
 orbit/
 ├── apps/
-│   ├── web/         # React 19 + Vite PWA + Orbit Design System (components/ui)
-│   ├── worker/      # Hono API + Drizzle D1 + OAuth + /mcp Streamable HTTP + Cron
-│   └── desktop/     # Tauri v2 macOS wrapper (native vibrancy + Option+Space)
+│   ├── web/          # React 19 + Vite PWA + Orbit Design System (components/ui)
+│   ├── worker/       # Hono API on Node: Postgres (Drizzle), OAuth, /mcp, reminder cron, S3 files
+│   └── desktop/      # Tauri v2 macOS wrapper (native vibrancy + Option+Space)
 ├── packages/
-│   └── shared/      # Zod schemas, Quick Capture parser, Recurrence, Filter AST, Linear URL parser
-├── migrations/
-│   ├── 0001_init.sql
-│   └── 0002_p0_p1_features.sql
-└── wrangler.jsonc
+│   └── shared/       # Zod schemas, Quick Capture parser, Recurrence, Filter AST, Linear URL parser
+├── migrations-pg/    # Postgres migrations (pnpm db:migrate)
+├── migrations/       # The old D1 (SQLite) migrations, kept for reference only
+├── scripts/          # d1-to-pg.ts (one-time data copy), dev-postgres.sh
+├── legacy/cloudflare # wrangler config kept only to export the old D1 database
+├── Dockerfile
+└── docker-compose.example.yml
 ```
 
 ## Quick Start (Local Development)
 
-1. Install dependencies:
-   ```bash
-   pnpm install
-   ```
-2. Copy `.dev.vars.example` to `.dev.vars` and fill in your Google OAuth credentials and `OWNER_EMAIL` (or set `DEV_BYPASS_AUTH=true` for offline local UI testing).
-3. Apply both D1 migrations locally:
-   ```bash
-   pnpm db:migrate:local
-   ```
-4. Run unit tests & start dev servers:
-   ```bash
-   pnpm test
-   pnpm dev
-   ```
+1. Install dependencies: `pnpm install`
+2. Start a local Postgres: `pnpm dev:db` (Homebrew `postgresql@16`; it prints the `DATABASE_URL`). Docker works too: `docker run -d -p 5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=orbit postgres:16`.
+3. Copy `.env.example` to `.env` and fill in `DATABASE_URL`, `APP_URL=http://localhost:8787`, `OWNER_EMAIL`, `SESSION_SECRET` and your Google OAuth credentials (or `DEV_BYPASS_AUTH=true` for offline UI testing). An existing `.dev.vars` is still read; `.env` wins.
+4. Create the schema: `pnpm db:migrate`
+5. Run tests and the dev servers: `pnpm test`, then `pnpm dev` (API on :8787, Vite on :5173 proxying `/api`, `/auth`, `/mcp` and `/.well-known` to it).
+
+Other scripts: `pnpm typecheck`, `pnpm build` (shared, web, then the server bundle in `apps/worker/dist`), `pnpm start` (the built server, which also serves `apps/web/dist`).
 
 ## Connecting Claude Code / Cursor via MCP (`/mcp`)
 
@@ -47,9 +42,28 @@ orbit/
 pnpm --filter @orbit/desktop dev
 ```
 
-## Deploy to Cloudflare (Single-Origin Free Tier)
+## Running in production (Docker)
 
-1. Create your D1 database (`npx wrangler d1 create orbit-db`) and paste its `database_id` into `wrangler.jsonc`.
-2. Apply remote migrations (`pnpm db:migrate:remote`).
-3. Set secrets (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, and optional `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` for Web Push).
-4. Run `pnpm deploy`.
+One container serves the API and the web app on one port:
+
+```bash
+docker build -t orbit .
+docker run --rm --env-file /etc/orbit/orbit.env orbit node apps/worker/dist/migrate.js
+docker run -d --env-file /etc/orbit/orbit.env -p 127.0.0.1:18094:8787 orbit
+```
+
+See `docker-compose.example.yml` and `.env.example` for every setting. Notes:
+
+- `GET /healthz` checks the database (`select 1`); the image's HEALTHCHECK uses it.
+- Files go to the S3 bucket in `S3_BUCKET` (region `AWS_REGION`) with credentials from the AWS default chain, i.e. the EC2 instance role. Without a bucket, uploads answer 501.
+- The reminder job runs in-process every 5 minutes. Run one instance (or accept duplicate cron runs).
+- SIGTERM stops accepting connections, lets in-flight requests and background work (webhooks, AI sorting) finish for up to 25 s, then closes the pool. Give the container `stop_grace_period: 30s`.
+- Put a TLS proxy in front and set `APP_URL` to the public https address (cookies are `Secure` when it is https).
+
+## Moving off Cloudflare (one time)
+
+1. `npx wrangler@4 d1 export orbit-db --remote --config legacy/cloudflare/wrangler.jsonc --output dump.sql`
+2. `DATABASE_URL=... pnpm db:migrate`
+3. `DATABASE_URL=... pnpm db:copy-from-d1 dump.sql` (or a `.sqlite` file). It loads every table in one transaction, backfills the report timelines, prints source and target row counts and rolls back on any mismatch. `--replace` empties a non-empty target first.
+4. Copy the R2 objects (if R2 was ever enabled) to the S3 bucket with the same keys (`accounts/<id>/...`, `reports/<id>/...`, and old `<id>/<name>` attachment keys).
+
