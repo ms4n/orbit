@@ -187,9 +187,10 @@ export function Sidebar({
         </nav>
 
         <div>
+          {/* The + buttons sit 7px further right (-mr-[7px]) so their icons line up with the counts below. */}
           <div className="flex items-center justify-between px-2.5 mb-1">
             <span className="orbit-section-header text-[var(--text-tertiary)]">Smart Views</span>
-            <Button variant="ghost" size="icon" onClick={onOpenViewBuilder} aria-label="New smart view">
+            <Button variant="ghost" size="icon" className="-mr-[7px]" onClick={onOpenViewBuilder} aria-label="New smart view">
               <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
             </Button>
           </div>
@@ -255,6 +256,7 @@ export function Sidebar({
             <Button
               variant="ghost"
               size="icon"
+              className="-mr-[7px]"
               onClick={() => setAddingProject((v) => !v)}
               aria-label="New project"
             >

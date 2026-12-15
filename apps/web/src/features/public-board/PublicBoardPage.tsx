@@ -165,14 +165,14 @@ export function PublicBoardPage() {
           ) : query.error ? (
             <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">Couldn&apos;t load the board. Try again in a moment.</p>
           ) : (
-            <div className="max-w-[1180px] mx-auto px-3 sm:px-6 pb-16 grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:snap-x max-md:snap-mandatory max-md:[scrollbar-width:none]">
+            <div className="max-w-[1180px] mx-auto px-3 sm:px-6 pb-16 grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:snap-x max-md:snap-mandatory max-md:scroll-px-3 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none]">
               {REPORT_STATUSES.map((status) => {
                 const items = shown.filter((r) => r.status === status);
                 return (
                   <section
                     key={status}
                     aria-label={REPORT_STATUS_LABELS[status]}
-                    className="flex flex-col min-h-[160px] rounded-[calc(var(--radius-row)+6px)] p-1.5 bg-[var(--bg-canvas)] max-md:snap-start max-md:shrink-0 max-md:w-[82vw]"
+                    className="flex flex-col min-h-[160px] rounded-[calc(var(--radius-row)+6px)] p-1.5 bg-[var(--bg-canvas)] max-md:snap-start max-md:snap-always max-md:shrink-0 max-md:w-[82vw]"
                   >
                     <header className="flex items-center justify-between px-2 pt-0.5 pb-2">
                       <span className="orbit-section-header text-[var(--text-secondary)]">{REPORT_STATUS_LABELS[status]}</span>

@@ -62,7 +62,9 @@
               window.matchMedia("(prefers-color-scheme: dark)").matches);
           document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", dark ? "#161616" : "#F5F5F7");
+          // Phones show the page edge to edge: match its colour (see src/lib/themeColor.ts).
+          var phone = window.matchMedia("(max-width: 767px)").matches;
+          if (meta) meta.setAttribute("content", dark ? (phone ? "#1E1E1E" : "#161616") : (phone ? "#FFFFFF" : "#F5F5F7"));
         } catch (e) {}
       })();
     </script>

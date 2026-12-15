@@ -253,7 +253,8 @@ function Column({
         "flex flex-col rounded-[calc(var(--radius-row)+6px)] p-1.5",
         compact ? "min-h-[88px]" : "min-h-[160px]",
         " bg-[var(--bg-canvas)]",
-        "max-md:snap-start max-md:shrink-0 max-md:w-[82vw]",
+        // One swipe moves one column; it can't fling past the next.
+        "max-md:snap-start max-md:snap-always max-md:shrink-0 max-md:w-[82vw]",
         // No outline at rest (it would double the card's at the corners); an accent one while a card is over it.
         isOver && "outline outline-1 -outline-offset-1 outline-[var(--accent-primary)]"
       )}

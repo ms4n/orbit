@@ -62,6 +62,13 @@
     --frame-r: 14px;
   }
 }
+/* Phones: no frame, the page runs edge to edge in one colour (the status bar
+   matches it, see lib/themeColor.ts). */
+@media (max-width: 767px) {
+  .voice-frame {
+    display: none;
+  }
+}
 .voice-frame > div {
   /*
    * Corners follow the phone's screen corners. With the home indicator
