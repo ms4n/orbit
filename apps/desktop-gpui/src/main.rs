@@ -7,7 +7,8 @@ mod dialogs;
 mod inspector;
 mod keyboard;
 mod menus;
-use menus::Quit;
+use menus::{OpenOrbit, QuickAddAnywhere, Quit};
+mod quick_add;
 mod settings;
 mod shell;
 mod sidebar;
@@ -73,6 +74,7 @@ struct Orbit {
     dialog: Dialog,
     voice: voice::Voice,
     reminded: HashSet<String>,
+    quick: Option<AnyWindowHandle>,
     _global_key: Option<global_hotkey::GlobalHotKeyManager>,
 }
 impl Orbit {
@@ -120,6 +122,7 @@ impl Orbit {
             dialog: Default::default(),
             voice: Default::default(),
             reminded: HashSet::new(),
+            quick: None,
             _global_key: Self::hotkey(window, cx),
         };
         app.apply_theme(window, cx);
@@ -138,6 +141,26 @@ impl Orbit {
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, Self::close_requested).unwrap_or(true)
         });
+        for open in [false, true] {
+            let weak = cx.weak_entity();
+            let handle = window.window_handle();
+            let run = move |cx: &mut App| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        if open {
+                            app.show_main(window, cx)
+                        } else {
+                            app.toggle_quick_add(window, cx)
+                        }
+                    });
+                });
+            };
+            if open {
+                App::on_action(cx, move |_: &OpenOrbit, cx| run(cx));
+            } else {
+                App::on_action(cx, move |_: &QuickAddAnywhere, cx| run(cx));
+            }
+        }
         let weak = cx.weak_entity();
         App::on_action(cx, move |_: &Quit, cx| {
             if weak.update(cx, Self::close_requested).unwrap_or(true) {
@@ -188,6 +211,8 @@ impl Orbit {
             }
         }
     }
+    // Option+P toggles quick add over any app, Option+O brings Orbit forward,
+    // as in the Tauri app. Option+Space stays as an alias for Option+P.
     fn hotkey(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -199,26 +224,28 @@ impl Orbit {
         #[cfg(target_os = "linux")]
         std::env::var_os("DISPLAY")?;
         let manager = GlobalHotKeyManager::new().ok()?;
-        let key = HotKey::new(Some(Modifiers::ALT), Code::Space);
-        manager.register(key).ok()?;
-        let (tx, rx) = async_channel::bounded(1);
+        let open = HotKey::new(Some(Modifiers::ALT), Code::KeyO);
+        let quick = [Code::KeyP, Code::Space].map(|code| HotKey::new(Some(Modifiers::ALT), code));
+        // Another utility may own one of them: keep whichever registers.
+        let _ = manager.register(open);
+        for key in quick {
+            let _ = manager.register(key);
+        }
+        let open = open.id();
+        let (tx, rx) = async_channel::bounded(4);
         GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
             if ev.state == HotKeyState::Pressed {
-                let _ = tx.try_send(());
+                let _ = tx.try_send(ev.id == open);
             }
         }));
         cx.spawn_in(window, async move |this, cx| {
-            while rx.recv().await.is_ok() {
+            while let Ok(show) = rx.recv().await {
                 if this
                     .update_in(cx, |app, window, cx| {
-                        cx.activate(true);
-                        window.activate_window();
-                        if !app.data.is_null()
-                            && !app.closing
-                            && !app.auth_pending
-                            && app.dialog.panel == Panel::None
-                        {
-                            app.capture(None, window, cx)
+                        if show {
+                            app.show_main(window, cx)
+                        } else if !app.closing {
+                            app.toggle_quick_add(window, cx)
                         }
                     })
                     .is_err()

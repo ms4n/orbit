@@ -7,6 +7,8 @@ actions!(
     [
         Quit,
         NewTask,
+        QuickAddAnywhere,
+        OpenOrbit,
         FindTask,
         Preferences,
         ToggleSidebar,
@@ -37,6 +39,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new(shortcut!(","), Preferences, None),
         KeyBinding::new(shortcut!("f"), FindTask, None),
         KeyBinding::new(shortcut!("\\"), ToggleSidebar, None),
+        KeyBinding::new("alt-p", QuickAddAnywhere, None),
+        KeyBinding::new("alt-o", OpenOrbit, None),
     ]);
     cx.set_menus([
         Menu::new("Orbit").items([
@@ -44,7 +48,12 @@ pub fn install(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Quit Orbit", Quit),
         ]),
-        Menu::new("File").items([MenuItem::action("New Task…", NewTask)]),
+        Menu::new("File").items([
+            MenuItem::action("New Task…", NewTask),
+            MenuItem::action("Quick Add from Anywhere", QuickAddAnywhere),
+            MenuItem::separator(),
+            MenuItem::action("Open Orbit", OpenOrbit),
+        ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", UndoEdit, OsAction::Undo),
             MenuItem::os_action("Redo", RedoEdit, OsAction::Redo),

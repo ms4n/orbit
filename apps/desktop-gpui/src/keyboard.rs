@@ -243,7 +243,11 @@ impl Orbit {
                         .child(
                             row().gap(px(4.)).flex_none().children(
                                 keys.split_whitespace()
-                                    .map(|k| key(if k == "cmd" { command } else { k })),
+                                    .map(|k| match k {
+                                        "cmd" => key(command),
+                                        "opt" => key(if cfg!(target_os = "macos") { "⌥" } else { "Alt" }),
+                                        _ => key(k),
+                                    }),
                             ),
                         ),
                 );
@@ -262,6 +266,8 @@ impl Orbit {
                         "Capture & Search",
                         &[
                             ("Quick Capture", "N"),
+                            ("Quick add from anywhere", "opt P"),
+                            ("Open Orbit from anywhere", "opt O"),
                             ("Command Palette", "cmd K"),
                             ("Global Search", "cmd F"),
                             ("Show / hide sidebar", "cmd B"),

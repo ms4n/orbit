@@ -1,5 +1,5 @@
 use super::*;
-mod quick;
+pub(crate) mod quick;
 mod search;
 mod smart;
 #[derive(Default, PartialEq, Clone)]

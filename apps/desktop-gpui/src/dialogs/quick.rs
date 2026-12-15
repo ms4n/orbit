@@ -1,5 +1,74 @@
 use super::*;
 use chrono::Local;
+
+/// Project and label completions for the last word typed (#project, @label).
+pub(crate) fn suggestions(data: &Value, raw: &str) -> Vec<(String, String)> {
+    let tail = raw.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let (key, prefix) = if tail.starts_with('#') {
+        ("projects", "#")
+    } else if tail.starts_with('@') {
+        ("labels", "@")
+    } else {
+        return vec![];
+    };
+    let q = tail[1..].to_lowercase();
+    items(data, key)
+        .iter()
+        .map(|t| s(t, "name"))
+        .filter(|n| n.to_lowercase().replace(' ', "-").contains(&q))
+        .take(4)
+        .map(|name| {
+            let insert = format!("{prefix}{} ", name.replace(' ', "-"));
+            (name, insert)
+        })
+        .collect()
+}
+
+/// The task a capture line describes, with the chosen project and date as fallbacks.
+pub(crate) fn parse(
+    data: &Value,
+    text: &str,
+    dismissed: &HashSet<String>,
+    project: Option<String>,
+    date: Option<String>,
+) -> capture::Parsed {
+    let mut result = capture::parse(text, Local::now().date_naive(), dismissed);
+    let norm = |s: &str| s.to_lowercase().replace([' ', '_'], "-");
+    let projects = items(data, "projects");
+    let matched = result.project.as_ref().and_then(|name| {
+        let q = norm(name);
+        projects
+            .iter()
+            .find(|t| norm(&s(t, "name")) == q)
+            .or_else(|| {
+                projects
+                    .iter()
+                    .find(|t| norm(&s(t, "name")).starts_with(&q))
+            })
+    });
+    result.body["projectId"] = matched
+        .map(|p| p["id"].clone())
+        .unwrap_or(json!(project));
+    if result.body["scheduledDate"].is_null() {
+        result.body["scheduledDate"] = json!(date)
+    }
+    result
+}
+
+/// Why a parsed capture can't be saved yet, as the message to show.
+pub(crate) fn check(parsed: &capture::Parsed) -> Result<(), &'static str> {
+    let title = s(&parsed.body, "title");
+    if title.is_empty() {
+        Err("Give the task a title")
+    } else if title.encode_utf16().count() > 500 {
+        Err("Task titles can have up to 500 characters")
+    } else if items(&parsed.body, "labelNames").len() > 20 {
+        Err("Choose up to 20 labels")
+    } else {
+        Ok(())
+    }
+}
+
 impl Orbit {
     pub fn capture(&mut self, date: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
         self.open(Panel::Capture, w, cx);
@@ -7,26 +76,7 @@ impl Orbit {
         self.dialog.date = date.or_else(|| (self.route == "today").then(today));
     }
     pub(super) fn suggestions(&self, cx: &App) -> Vec<(String, String)> {
-        let raw = self.value(cx);
-        let tail = raw.rsplit(char::is_whitespace).next().unwrap_or_default();
-        let (key, prefix) = if tail.starts_with('#') {
-            ("projects", "#")
-        } else if tail.starts_with('@') {
-            ("labels", "@")
-        } else {
-            return vec![];
-        };
-        let q = tail[1..].to_lowercase();
-        items(&self.data, key)
-            .iter()
-            .map(|t| s(t, "name"))
-            .filter(|n| n.to_lowercase().replace(' ', "-").contains(&q))
-            .take(4)
-            .map(|name| {
-                let insert = format!("{prefix}{} ", name.replace(' ', "-"));
-                (name, insert)
-            })
-            .collect()
+        suggestions(&self.data, &self.value(cx))
     }
     pub(super) fn insert_suggestion(
         &mut self,
@@ -48,45 +98,18 @@ impl Orbit {
         cx.notify()
     }
     fn parsed(&self, cx: &App) -> capture::Parsed {
-        let mut result = capture::parse(
+        parse(
+            &self.data,
             &self.value(cx),
-            Local::now().date_naive(),
             &self.dialog.dismissed,
-        );
-        let norm = |s: &str| s.to_lowercase().replace([' ', '_'], "-");
-        let projects = items(&self.data, "projects");
-        let matched = result.project.as_ref().and_then(|name| {
-            let q = norm(name);
-            projects
-                .iter()
-                .find(|t| norm(&s(t, "name")) == q)
-                .or_else(|| {
-                    projects
-                        .iter()
-                        .find(|t| norm(&s(t, "name")).starts_with(&q))
-                })
-        });
-        result.body["projectId"] = matched
-            .map(|p| p["id"].clone())
-            .unwrap_or(json!(self.dialog.project));
-        if result.body["scheduledDate"].is_null() {
-            result.body["scheduledDate"] = json!(self.dialog.date)
-        }
-        result
+            self.dialog.project.clone(),
+            self.dialog.date.clone(),
+        )
     }
     pub(super) fn create_task(&mut self, keep: bool, w: &mut Window, cx: &mut Context<Self>) {
         let parsed = self.parsed(cx);
-        let title = s(&parsed.body, "title");
-        if title.is_empty() {
-            self.toast("Give the task a title", cx);
-            return;
-        }
-        if title.encode_utf16().count() > 500 {
-            self.toast("Task titles can have up to 500 characters", cx);
-            return;
-        }
-        if items(&parsed.body, "labelNames").len() > 20 {
-            self.toast("Choose up to 20 labels", cx);
+        if let Err(message) = check(&parsed) {
+            self.toast(message, cx);
             return;
         }
         self.mutate("POST", "/api/v1/tasks", parsed.body, cx);
