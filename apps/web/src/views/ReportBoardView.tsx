@@ -151,7 +151,7 @@ function ReportCard({
     <div
       className={cn(
         "rounded-[var(--radius-row)] p-3 bg-[var(--bg-surface)] border space-y-2 select-none",
-        selected ? "border-[var(--accent-primary)]" : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
+        selected ? "border-[color-mix(in_srgb,var(--text-primary)_22%,transparent)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--text-primary)_5%,transparent)]" : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
         lifted ? "cursor-grabbing" : "cursor-pointer"
       )}
       style={lifted ? { boxShadow: "var(--shadow-popover)" } : undefined}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
 import { useQuery } from "@tanstack/react-query";
 import {
   REPORT_STATUSES,
@@ -15,10 +15,9 @@ import { useTheme } from "../../hooks/useTheme";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { fetchPublicReports } from "../../lib/reportsApi";
 import { cssColor } from "../../lib/colors";
-import { PANEL_TRANSITION } from "../../lib/motion";
 import { ReportTimeline } from "../../components/ReportTimeline";
+import { ReportSheet } from "../../components/ReportSheet";
 
-const PANEL_WIDTH = 520;
 const PRIORITY_TONE = { urgent: "urgent", high: "high", medium: "neutral", low: "neutral" } as const;
 const chip =
   "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-8 px-2.5 rounded-full text-[12.5px] max-md:text-[13px] font-medium leading-none cursor-pointer transition-colors duration-150 select-none";
@@ -27,7 +26,7 @@ const chipOff = "bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[v
 function ReportBody({ report, onClose, sheet }: { report: PublicReport; onClose: () => void; sheet: boolean }) {
   return (
     <>
-      <div className={sheet ? "shrink-0 pl-5 pr-2.5 pb-1" : "progressive-blur-top px-4 py-3"}>
+      <div className={sheet ? "shrink-0 pl-5 pr-2.5 pb-1" : "progressive-blur-top pl-6 pr-3 py-3"}>
         {!sheet && <ProgressiveBlurBackdrop direction="top" />}
         <div className="relative z-20 flex items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-1.5 text-[12px] text-[var(--text-tertiary)]">
@@ -40,7 +39,13 @@ function ReportBody({ report, onClose, sheet }: { report: PublicReport; onClose:
           </Button>
         </div>
       </div>
-      <div className={cn("flex-1 overflow-y-auto pb-10 space-y-3", sheet ? "px-5 overscroll-contain" : "px-4")}>
+      {/* Over the board on wide screens: a readable column centred in the sheet. */}
+      <div
+        className={cn(
+          "flex-1 overflow-y-auto pb-10 space-y-3",
+          sheet ? "px-5 overscroll-contain" : "px-6 md:px-12 [&>*]:max-w-[760px] [&>*]:mx-auto"
+        )}
+      >
         <h2 className="text-[17px] max-md:text-[19px] leading-[1.35] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
           {report.title}
         </h2>
@@ -186,7 +191,7 @@ export function PublicBoardPage() {
                           className={cn(
                             "w-full text-left rounded-[var(--radius-row)] p-3 bg-[var(--bg-surface)] border space-y-2 cursor-pointer",
                             openNumber === r.number
-                              ? "border-[var(--accent-primary)]"
+                              ? "border-[color-mix(in_srgb,var(--text-primary)_22%,transparent)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--text-primary)_5%,transparent)]"
                               : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
                           )}
                         >
@@ -226,21 +231,19 @@ export function PublicBoardPage() {
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden">{panel}</div>
             </BottomSheet>
           )}
-          {panel && isDesktop && (
-            <motion.div
-              key="report-panel"
-              className="shrink-0 overflow-hidden"
-              initial={{ width: 0, opacity: 0 }}
-              animate={{ width: PANEL_WIDTH, opacity: 1 }}
-              exit={{ width: 0, opacity: 0 }}
-              transition={PANEL_TRANSITION}
-            >
-              <FloatingPanel aria-label="Report" className="h-full rounded-[12px]" style={{ width: PANEL_WIDTH }}>
-                {panel}
-              </FloatingPanel>
-            </motion.div>
-          )}
         </AnimatePresence>
+        {isDesktop && (
+          <ReportSheet
+            open={!!panel}
+            label={open ? `#${open.number} ${open.title}` : "Report"}
+            pinned={false}
+            onClose={() => setOpenNumber(null)}
+          >
+            <FloatingPanel aria-label="Report" className="flex-1 h-full rounded-[12px] flex flex-col overflow-hidden">
+              {panel}
+            </FloatingPanel>
+          </ReportSheet>
+        )}
       </div>
   );
 }
