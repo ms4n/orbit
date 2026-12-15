@@ -114,6 +114,37 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
   });
 });
 
+/**
+ * Create, plus optional tabs made in the same step: `pages` (at most 10,
+ * titles unique ignoring case, always private) and `pinnedPage` (one of their
+ * titles, or "overview", the default). Kept here until packages/shared has it.
+ */
+export const createReportWithPagesSchema = createReportSchema
+  .extend({
+    pages: z
+      .array(z.object({ title: z.string().trim().min(1).max(60), body: z.string().max(100_000).default("") }))
+      .max(10)
+      .optional(),
+    pinnedPage: z.string().trim().min(1).max(60).optional(),
+  })
+  .superRefine((input, ctx) => {
+    const titles = (input.pages ?? []).map((p) => p.title.toLowerCase());
+    titles.forEach((t, i) => {
+      if (titles.indexOf(t) !== i) {
+        ctx.addIssue({ code: "custom", path: ["pages", i, "title"], message: `"${input.pages![i]!.title}" is used twice; tab titles must be unique` });
+      }
+    });
+    const pin = input.pinnedPage?.toLowerCase();
+    if (pin && pin !== "overview" && !titles.includes(pin)) {
+      const names = (input.pages ?? []).map((p) => `"${p.title}"`).join(", ");
+      ctx.addIssue({
+        code: "custom",
+        path: ["pinnedPage"],
+        message: `must be "overview" or the title of one of the pages${names ? ` (${names})` : " (none were sent)"}`,
+      });
+    }
+  });
+
 function requireOwnerSession(c: Context<ReportBindings>) {
   if (!c.get("actor").isOwnerSession) {
     throw new HttpError(403, "Only the owner account, signed in to Orbit, can do this.");
@@ -297,9 +328,13 @@ reportRoutes.get("/", async (c) => {
   return c.json(payload);
 });
 
-reportRoutes.post("/", zValidator("json", createReportSchema, onInvalid), async (c) => {
+reportRoutes.post("/", zValidator("json", createReportWithPagesSchema, onInvalid), async (c) => {
   const actor = c.get("actor");
-  const { report, events } = await new ReportService(c.env).create(c.req.valid("json"), {
+  const input = c.req.valid("json");
+  // A person filing in the app starts private unless they chose otherwise;
+  // API tokens and MCP keep the old default (shown at once in a public project).
+  if (actor.defaultSource === "orbit" && input.hiddenFromPublic === undefined) input.hiddenFromPublic = true;
+  const { report, events } = await new ReportService(c.env).create(input, {
     actor: actor.name,
     source: actor.defaultSource,
   });

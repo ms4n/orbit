@@ -66,9 +66,18 @@ export class AssistantError extends Error {
 }
 
 /** What the assistant did, for the UI to show and refresh from. */
-export interface AssistantAction {
-  type: "created" | "updated" | "completed" | "deleted" | "project_created";
-  taskId?: string;
-  title: string;
-  scheduledDate?: string | null;
-}
+export type AssistantAction =
+  | {
+      type: "created" | "updated" | "completed" | "deleted" | "project_created";
+      taskId?: string;
+      title: string;
+      scheduledDate?: string | null;
+    }
+  | {
+      /** A bug report or feature request; pageId for a tab change. */
+      type: "report_created" | "report_updated" | "report_page_added" | "report_page_updated";
+      reportId: string;
+      number: number;
+      pageId?: string;
+      title: string;
+    };

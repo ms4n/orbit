@@ -13,7 +13,7 @@ import {
 } from "@orbit/shared";
 import { NotesEditor } from "./editor/NotesEditor";
 import { Button, FloatingPanel, Popover, PopoverContent, PopoverTrigger, ProgressiveBlurBackdrop, cn } from "./ui";
-import { Check, CheckCircle2, ChevronDown, Copy, Flag, Globe, Pin, PinOff, Plus, Trash2, UserPlus, X } from "./ui/Icon";
+import { Check, CheckCircle2, ChevronDown, Copy, Flag, Globe, Pin, PinOff, Plus, Sparkles, Trash2, UserPlus, X } from "./ui/Icon";
 import { OwnerStack, initials } from "../views/ReportBoardView";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
@@ -42,6 +42,10 @@ interface ReportPanelProps {
   onSetPagePublic: (reportId: string, pageId: string, isPublic: boolean) => Promise<void>;
   /** Makes a report project and resolves with its id. */
   onCreateProject: (name: string) => Promise<string>;
+  /** Opens the assistant's typing box with this report attached. */
+  onAskAI?: (report: Report) => void;
+  /** Switches to this tab once the report has it (after the assistant adds or edits one); bump seq to repeat. */
+  focusPage?: { reportId: string; pageId: string; seq: number } | null;
   onClose: () => void;
 }
 
@@ -62,7 +66,7 @@ const option =
   "w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[13px] text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer";
 
 /** Public or Private, as a chip beside the pickers (and in a tab's menu). */
-function PublicToggle({ on, onToggle, title, label }: { on: boolean; onToggle: () => void; title: string; label: string }) {
+export function PublicToggle({ on, onToggle, title, label }: { on: boolean; onToggle: () => void; title: string; label: string }) {
   return (
     <button
       type="button"
@@ -671,6 +675,8 @@ export function ReportPanel({
   onSetPagePublic,
   pinned,
   onTogglePin,
+  onAskAI,
+  focusPage,
   onClose,
 }: ReportPanelProps) {
   const [title, setTitle] = useState(report.title);
@@ -703,7 +709,9 @@ export function ReportPanel({
     setTitle(report.title);
     setConfirmDelete(false);
     setMadeTask(false);
-    setTab(pinnedId ?? OVERVIEW);
+    // Opened to show a tab the assistant just wrote: start there.
+    const focused = focusPage && pages.some((p) => p.id === focusPage.pageId) ? focusPage.pageId : null;
+    setTab(focused ?? pinnedId ?? OVERVIEW);
     return saveTitle;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [report.id]);
@@ -726,6 +734,14 @@ export function ReportPanel({
   };
 
   const page = pages.find((p) => p.id === tab) ?? null;
+  // A tab the assistant just wrote: open it once it's in the report.
+  const focusedSeq = useRef<number | null>(null);
+  useEffect(() => {
+    if (!focusPage || focusedSeq.current === focusPage.seq) return;
+    if (!pages.some((p) => p.id === focusPage.pageId)) return;
+    focusedSeq.current = focusPage.seq;
+    setTab(focusPage.pageId);
+  }, [focusPage, pages]);
   // A tab deleted elsewhere falls back to the readme.
   useEffect(() => {
     if (tab !== OVERVIEW && !pages.some((p) => p.id === tab)) setTab(pinnedId ?? OVERVIEW);
@@ -775,6 +791,17 @@ export function ReportPanel({
             <span className="truncate">{REPORT_TYPE_LABELS[report.type].one}</span>
           </div>
           <div className="shrink-0 flex items-center gap-1">
+            {onAskAI && (
+              <Button
+                variant="ghost"
+                size={actionSize}
+                onClick={() => onAskAI(report)}
+                aria-label="Ask AI about this report"
+                title="Ask AI: update or add to this report"
+              >
+                <Sparkles className={actionIcon} strokeWidth={1.5} />
+              </Button>
+            )}
             <Button variant="ghost" size={actionSize} onClick={copy} aria-label="Copy as markdown" title="Copy as markdown">
               {copied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Copy className={actionIcon} strokeWidth={1.5} />}
             </Button>
