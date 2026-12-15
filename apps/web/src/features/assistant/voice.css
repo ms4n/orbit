@@ -101,10 +101,18 @@
   pointer-events: none;
   overflow: hidden;
   opacity: 0;
-  transition: opacity 450ms ease;
+  /* Hidden after the fade, so the blurred layers aren't composited at rest. */
+  visibility: hidden;
+  transition: opacity 450ms ease, visibility 0s linear 450ms;
 }
 .voice-glow[data-active="true"] {
   opacity: 1;
+  visibility: visible;
+  transition: opacity 450ms ease, visibility 0s;
+}
+/* The drift only runs while the glow shows: idle, it would cost CPU every frame. */
+.voice-glow:not([data-active="true"]) > span {
+  animation-play-state: paused;
 }
 /* A soft wash from the bottom edge that the waves sit on; louder is brighter. */
 .voice-glow::before {
