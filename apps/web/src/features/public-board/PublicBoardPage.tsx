@@ -172,7 +172,7 @@ export function PublicBoardPage() {
                   <section
                     key={status}
                     aria-label={REPORT_STATUS_LABELS[status]}
-                    className="flex flex-col min-h-[160px] rounded-[calc(var(--radius-row)+9px)] p-2 bg-[var(--bg-canvas)] border border-[var(--border-hairline)] max-md:snap-start max-md:shrink-0 max-md:w-[82vw]"
+                    className="flex flex-col min-h-[160px] rounded-[calc(var(--radius-row)+6px)] p-1.5 bg-[var(--bg-canvas)] max-md:snap-start max-md:shrink-0 max-md:w-[82vw]"
                   >
                     <header className="flex items-center justify-between px-2 pt-0.5 pb-2">
                       <span className="orbit-section-header text-[var(--text-secondary)]">{REPORT_STATUS_LABELS[status]}</span>

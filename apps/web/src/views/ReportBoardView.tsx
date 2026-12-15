@@ -249,12 +249,13 @@ function Column({
       ref={setNodeRef}
       aria-label={REPORT_STATUS_LABELS[status]}
       className={cn(
-        // Concentric corners: the column's radius is the card's plus the 8px padding and 1px border between them.
-        "flex flex-col rounded-[calc(var(--radius-row)+9px)] p-2",
+        // Concentric corners: the column's radius is the card's plus the 6px gap between them.
+        "flex flex-col rounded-[calc(var(--radius-row)+6px)] p-1.5",
         compact ? "min-h-[88px]" : "min-h-[160px]",
-        " bg-[var(--bg-canvas)] border transition-colors duration-150",
+        " bg-[var(--bg-canvas)]",
         "max-md:snap-start max-md:shrink-0 max-md:w-[82vw]",
-        isOver ? "border-[var(--accent-primary)]" : "border-[var(--border-hairline)]"
+        // No outline at rest (it would double the card's at the corners); an accent one while a card is over it.
+        isOver && "outline outline-1 -outline-offset-1 outline-[var(--accent-primary)]"
       )}
     >
       <header className="flex items-center justify-between px-2 pt-0.5 pb-2">
