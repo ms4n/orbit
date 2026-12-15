@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -83,12 +83,20 @@ function ReportBody({
  */
 export function PublicBoardPage() {
   useTheme();
+  return <PublicBoard />;
+}
+
+/**
+ * The board itself. `embedded` shows it inside the app (the Roadmap view): the
+ * app's shell, theme and address stay the app's, and `header` replaces the logo and title.
+ */
+export function PublicBoard({ embedded = false, header }: { embedded?: boolean; header?: ReactNode }) {
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const query = useQuery({ queryKey: ["orbit", "public-board"], queryFn: fetchPublicReports, refetchInterval: 60_000 });
   const reports = useMemo(() => query.data?.reports ?? [], [query.data?.reports]);
   const projects = query.data?.projects ?? [];
 
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(embedded ? "" : window.location.search);
   const [type, setType] = useState<ReportType>(params.get("type") === "feature" ? "feature" : "bug");
   const [project, setProject] = useState<string | null>(null);
   const [openNumber, setOpenNumber] = useState<number | null>(() => Number(params.get("n")) || null);
@@ -101,6 +109,7 @@ export function PublicBoardPage() {
 
   // Keep the address shareable: /board?type=feature&n=12 (&tab=<page id> on another tab)
   useEffect(() => {
+    if (embedded) return;
     const url = new URL(window.location.href);
     url.searchParams.set("type", type);
     if (openNumber) url.searchParams.set("n", String(openNumber));
@@ -108,11 +117,11 @@ export function PublicBoardPage() {
     if (openNumber && openTab) url.searchParams.set("tab", openTab);
     else url.searchParams.delete("tab");
     window.history.replaceState(null, "", url.pathname + url.search);
-  }, [type, openNumber, openTab]);
+  }, [embedded, type, openNumber, openTab]);
 
   useEffect(() => {
-    document.title = "In the Works · Orbit";
-  }, []);
+    if (!embedded) document.title = "In the Works · Orbit";
+  }, [embedded]);
 
   const ofType = reports.filter((r) => r.type === type);
   const shown = ofType.filter((r) => !project || r.project?.name === project);
@@ -132,16 +141,18 @@ export function PublicBoardPage() {
     />
   ) : null;
 
-  return (
-      <div className="h-full flex md:gap-2 md:p-2 surface-z0 overflow-hidden">
+  const board = (
+      <>
         <TaskSheet>
           <StickyBlurHeader innerClassName="max-w-[1180px]">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0 flex items-center gap-2.5">
-                <img src="/icons/orbit-logo-64.png" alt="" width={22} height={22} className="w-[22px] h-[22px] shrink-0" draggable={false} />
-                <h1 className="orbit-view-title truncate">In the Works</h1>
+            {header ?? (
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex items-center gap-2.5">
+                  <img src="/icons/orbit-logo-64.png" alt="" width={22} height={22} className="w-[22px] h-[22px] shrink-0" draggable={false} />
+                  <h1 className="orbit-view-title truncate">In the Works</h1>
+                </div>
               </div>
-            </div>
+            )}
             {/* Phones: the strip runs edge to edge with a soft fade at the right, so it reads as scrollable. */}
             <div className="mt-2.5 max-md:mt-3 -mx-1 max-md:-mx-4 flex items-center gap-1.5 max-md:gap-2 overflow-x-auto overscroll-x-contain px-1 max-md:pl-4 max-md:pr-8 py-0.5 max-md:snap-x max-md:snap-proximity max-md:scroll-px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-md:[mask-image:linear-gradient(to_right,#000_calc(100%_-_28px),transparent)]">
               {(["bug", "feature"] as const).map((t) => (
@@ -270,6 +281,8 @@ export function PublicBoardPage() {
             </FloatingPanel>
           </ReportSheet>
         )}
-      </div>
+      </>
   );
+  // In the app the shell around it is the app's own.
+  return embedded ? board : <div className="h-full flex md:gap-2 md:p-2 surface-z0 overflow-hidden">{board}</div>;
 }
