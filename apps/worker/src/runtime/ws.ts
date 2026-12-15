@@ -1,5 +1,6 @@
 import { createNodeWebSocket } from "@hono/node-ws";
 import type { Hono } from "hono";
+import { MAX_FRAME_BYTES } from "../assistant/live";
 
 /**
  * WebSocket upgrades on Node (live transcription). An upgrade request goes
@@ -22,6 +23,9 @@ const nodeWs = createNodeWebSocket({
     }) as RequestFn,
   } as Hono,
 });
+
+// Live audio frames are small; refuse anything near ws's 100 MB default.
+nodeWs.wss.options.maxPayload = MAX_FRAME_BYTES;
 
 export const upgradeWebSocket = nodeWs.upgradeWebSocket;
 export const injectWebSocket = nodeWs.injectWebSocket;

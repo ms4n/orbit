@@ -1,3 +1,4 @@
+import type { IncomingMessage } from "node:http";
 import { Hono } from "hono";
 import { idempotencyMiddleware } from "../middleware/idempotency";
 import { z } from "zod";
@@ -12,7 +13,7 @@ import { isOwnOrigin } from "../middleware/origin";
 
 const SPOKEN_COMMAND_PROMPT =
   "a short spoken command for a personal task app: adding, rescheduling, completing or noting tasks";
-const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // ~10 min of compressed speech; the provider caps at 25 MB
+export const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // ~10 min of compressed speech; the provider caps at 25 MB
 
 const contextSchema = z.object({
   today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -90,12 +91,19 @@ assistantRoutes.get("/live", async (c, next) => {
     if (err instanceof LiveUpstreamError) throw new AssistantError(err.message, 502);
     throw err;
   }
-  const connected = abandonAfter(upstream);
+  // If the browser's handshake fails, its socket closes before onOpen: drop the upstream at once.
+  const incoming = (c.env as unknown as { incoming?: IncomingMessage }).incoming;
+  const connected = abandonAfter(upstream, incoming?.socket);
   const upgrade = upgradeWebSocket(() => ({
     onOpen: (_event, ws) => {
       connected();
       relayLive(ws.raw!, upstream);
     },
   }));
-  return (await upgrade(c, next)) ?? c.json({ error: "Expected a WebSocket upgrade." }, 400);
+  const res = await upgrade(c, next);
+  if (!res) {
+    upstream.close(1000, "no upgrade");
+    return c.json({ error: "Expected a WebSocket upgrade." }, 400);
+  }
+  return res;
 });

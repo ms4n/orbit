@@ -18,6 +18,12 @@ const MAX_SESSION_MS = 2 * 60 * 1000;
 /** 2 min of 24 kHz PCM16 is ~5.8 MB, ~7.7 MB as base64. */
 const MAX_CLIENT_BYTES = 8 * 1024 * 1024;
 const MAX_MESSAGE_BYTES = 256 * 1024;
+/**
+ * Largest frame either socket accepts (ws closes the connection with 1009
+ * above it). Audio chunks are far smaller; MAX_MESSAGE_BYTES is the app's
+ * own, politer limit under it.
+ */
+export const MAX_FRAME_BYTES = 1024 * 1024;
 
 const CLIENT_TYPES = new Set(["input_audio_buffer.append", "input_audio_buffer.commit", "input_audio_buffer.clear"]);
 const SERVER_TYPES = new Set([
@@ -78,6 +84,7 @@ export function openLiveUpstream(apiKey: string, options: LiveOptions): Promise<
     const upstream = new WebSocket(UPSTREAM_URL, {
       headers: { Authorization: `Bearer ${apiKey}` },
       handshakeTimeout: CONNECT_TIMEOUT_MS,
+      maxPayload: MAX_FRAME_BYTES,
     });
     let settled = false;
     const fail = (err: Error) => {
@@ -106,15 +113,18 @@ export function openLiveUpstream(apiKey: string, options: LiveOptions): Promise<
         fail(new LiveUpstreamError(status === 401 ? "The AI provider rejected the API key." : `AI provider error (${status})`));
       });
     });
-    upstream.once("error", (err) => {
+    const onConnectError = (err: Error) => {
       console.error(`[assistant] live upstream failed: ${err.message}`);
       fail(new LiveUpstreamError("Couldn't reach the AI provider."));
-    });
+    };
+    upstream.once("error", onConnectError);
     upstream.once("open", () => {
       if (settled) return;
       settled = true;
       upstream.removeAllListeners("unexpected-response");
-      upstream.removeAllListeners("error");
+      upstream.off("error", onConnectError);
+      // Until relayLive adds its own: an unhandled 'error' event would crash the process.
+      upstream.on("error", (err) => console.error(`[assistant] live upstream error: ${err.message}`));
       upstream.send(JSON.stringify(liveSessionUpdate(options)));
       resolve(upstream);
     });
@@ -204,12 +214,28 @@ export function relayLive(client: WebSocket, upstream: WebSocket): void {
   upstream.on("error", () => closeBoth(4002, "upstream error"));
 }
 
-/** Closes an upstream session nobody connected to (the browser's handshake never finished). */
-export function abandonAfter(upstream: WebSocket, ms = CONNECT_TIMEOUT_MS): () => void {
-  const timer = setTimeout(() => {
+/**
+ * Closes an upstream session nobody connected to: at once if the browser's
+ * socket closes before the upgrade completes, else after `ms`. Returns the
+ * function to call once the browser is connected.
+ */
+export function abandonAfter(
+  upstream: WebSocket,
+  browserSocket?: { once(event: "close", listener: () => void): unknown },
+  ms = CONNECT_TIMEOUT_MS
+): () => void {
+  let connected = false;
+  const abandon = (reason: string) => {
+    if (connected) return;
+    clearTimeout(timer);
     try {
-      upstream.close(1000, "client never connected");
+      upstream.close(1000, reason);
     } catch {}
-  }, ms);
-  return () => clearTimeout(timer);
+  };
+  const timer = setTimeout(() => abandon("client never connected"), ms);
+  browserSocket?.once("close", () => abandon("client handshake failed"));
+  return () => {
+    connected = true;
+    clearTimeout(timer);
+  };
 }
