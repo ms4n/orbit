@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception";
 import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { zValidator } from "@hono/zod-validator";
@@ -87,9 +88,14 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
     if (!parseScopes(found.scopes).has(needed)) {
       return c.json({ error: `This API token doesn't have the ${needed} scope. Create a token that includes it.` }, 403);
     }
-    await new ProjectService(new AccountDb(c.env.DB, found.accountId)).markTokenUsed(found.tokenId);
+    const db = new AccountDb(c.env.DB, found.accountId);
+    await new ProjectService(db).markTokenUsed(found.tokenId);
     c.set("actor", { name: `api:${found.name}`, isOwnerSession: false, defaultSource: "api" });
-    return next();
+    // X-Idempotency-Key works for service keys too, so a retried create
+    // can't file the same report twice. Keys are stored per account.
+    const ctx = c as unknown as Context<AppBindings>;
+    ctx.set("db", db);
+    return idempotencyMiddleware(ctx, next);
   }
 
   // requireAuth and the idempotency replay are written for the main API's
@@ -191,6 +197,10 @@ export const reportRoutes = new Hono<ReportBindings>();
 reportRoutes.use("*", reportAuth);
 
 reportRoutes.onError((err, c) => {
+  // Hono's validator throws this for a body that isn't valid JSON.
+  if (err instanceof HTTPException && err.status === 400) {
+    return c.json({ error: "The request body isn't valid JSON." }, 400);
+  }
   if (err instanceof HttpError) {
     return c.json({ error: err.message }, err.status as 400 | 403 | 404 | 409 | 413 | 415 | 500);
   }
