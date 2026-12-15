@@ -278,8 +278,55 @@ export function TaskInspector({
           className="w-full bg-transparent text-[16px] max-md:!text-[19px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] outline-none"
         />
 
+        {/* Right under the title, like the report sheet: Notes, then any extra tabs.
+            Apple Notes-style rich text, stored as markdown. */}
+        <div className="-mt-1 space-y-2">
+          <PageTabs
+            dropdown={sheet}
+            tabs={[{ id: NOTES, title: "Notes" }, ...pages]}
+            mainId={NOTES}
+            active={page ? page.id : NOTES}
+            maxPages={MAX_TASK_PAGES}
+            suggestions={PAGE_SUGGESTIONS}
+            addHint="Add a tab"
+            menuHint={() => "Rename, move or delete this tab"}
+            onSelect={setTab}
+            onAdd={async (name) => setTab(await onAddPage(task.id, name))}
+            onRename={(pageId, name) => onUpdatePage(task.id, pageId, { title: name })}
+            onMove={movePage}
+            onDelete={(pageId) => {
+              setTab(NOTES);
+              onDeletePage(task.id, pageId);
+            }}
+          />
+          {page && !fullPage ? (
+            // Quiet while the tab's text loads (or can't, offline with no saved copy).
+            <p className="px-1 py-3 orbit-meta text-[var(--text-tertiary)]" aria-live="polite">
+              {detail.isError && !detail.isFetching ? "Can't load this tab right now." : "Loading…"}
+            </p>
+          ) : page && fullPage ? (
+            <NotesEditor
+              key={`${task.id}:${page.id}`}
+              autoHeight={sheet}
+              value={fullPage.body}
+              // Like the notes: last-write-wins, so typing never conflicts.
+              onChange={(body) => onUpdatePage(task.id, page.id, { body })}
+              placeholder="Write it down in Markdown"
+            />
+          ) : (
+            <NotesEditor
+              key={task.id}
+              // In a phone sheet the notes grow with the text and the sheet scrolls, instead of a box scrolling inside a scroll.
+              autoHeight={sheet}
+              value={task.description ?? ""}
+              // No version check: the notes text is last-write-wins, so typing never conflicts.
+              onChange={(md) => onUpdate(task.id, { description: md || null })}
+            />
+          )}
+        </div>
+
         {/* Labels on the left, the project on the right */}
-        <div className="-mt-2 max-md:mt-0 flex items-start max-md:items-center justify-between gap-3">
+        <div className="pt-1 flex items-start max-md:items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <LabelChips
               labels={task.labels}
@@ -297,7 +344,7 @@ export function TaskInspector({
           />
         </div>
 
-        {/* 1-Level Subtasks — kept at the top for a quick read */}
+        {/* 1-level subtasks */}
         {!task.parentTaskId && (
           <div className="space-y-1">
             <div className="orbit-section-header text-[var(--text-tertiary)] flex items-center gap-1.5">
@@ -343,52 +390,6 @@ export function TaskInspector({
             </form>
           </div>
         )}
-
-        {/* Notes, then any extra tabs: Apple Notes-style rich text, stored as markdown */}
-        <div className="pt-2.5 border-t border-[var(--border-hairline)] space-y-2">
-          <PageTabs
-            dropdown={sheet}
-            tabs={[{ id: NOTES, title: "Notes" }, ...pages]}
-            mainId={NOTES}
-            active={page ? page.id : NOTES}
-            maxPages={MAX_TASK_PAGES}
-            suggestions={PAGE_SUGGESTIONS}
-            addHint="Add a tab"
-            menuHint={() => "Rename, move or delete this tab"}
-            onSelect={setTab}
-            onAdd={async (name) => setTab(await onAddPage(task.id, name))}
-            onRename={(pageId, name) => onUpdatePage(task.id, pageId, { title: name })}
-            onMove={movePage}
-            onDelete={(pageId) => {
-              setTab(NOTES);
-              onDeletePage(task.id, pageId);
-            }}
-          />
-          {page && !fullPage ? (
-            // Quiet while the tab's text loads (or can't, offline with no saved copy).
-            <p className="px-1 py-3 orbit-meta text-[var(--text-tertiary)]" aria-live="polite">
-              {detail.isError && !detail.isFetching ? "Can't load this tab right now." : "Loading…"}
-            </p>
-          ) : page && fullPage ? (
-            <NotesEditor
-              key={`${task.id}:${page.id}`}
-              autoHeight={sheet}
-              value={fullPage.body}
-              // Like the notes: last-write-wins, so typing never conflicts.
-              onChange={(body) => onUpdatePage(task.id, page.id, { body })}
-              placeholder="Write it down in Markdown"
-            />
-          ) : (
-            <NotesEditor
-              key={task.id}
-              // In a phone sheet the notes grow with the text and the sheet scrolls, instead of a box scrolling inside a scroll.
-              autoHeight={sheet}
-              value={task.description ?? ""}
-              // No version check: the notes text is last-write-wins, so typing never conflicts.
-              onChange={(md) => onUpdate(task.id, { description: md || null })}
-            />
-          )}
-        </div>
 
         {/* Details: dates, status, project and the rest, folded away by default */}
         <div className="border-t border-[var(--border-hairline)] pt-1">
