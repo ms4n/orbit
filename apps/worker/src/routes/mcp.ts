@@ -359,7 +359,7 @@ mcpRoutes.post("/", async (c) => {
       });
       if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
       const { report, events } = await reportSvc.create(input.data, { actor, source: "mcp" });
-      sendReportEvents(c.executionCtx, c.env, events, actor);
+      sendReportEvents(c.env, events, actor);
       return report;
     };
 
@@ -471,7 +471,7 @@ mcpRoutes.post("/", async (c) => {
           });
           if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
           const { report, events } = await reportSvc.update(String(args.id ?? ""), input.data, { byPerson: false });
-          sendReportEvents(c.executionCtx, c.env, events, actor);
+          sendReportEvents(c.env, events, actor);
           data = report;
           break;
         }
@@ -479,15 +479,18 @@ mcpRoutes.post("/", async (c) => {
           const input = createReportPageSchema.safeParse({ title: args.title, body: str(args.body) });
           if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
           const { page, report, events } = await reportSvc.addPage(String(args.report ?? ""), input.data, actor);
-          sendReportEvents(c.executionCtx, c.env, events, actor);
+          sendReportEvents(c.env, events, actor);
           data = { page, report: { id: report.id, number: report.number, pages: report.pages.map((p) => p.title) } };
           break;
         }
         case "update_report_page": {
           const input = updateReportPageSchema.safeParse({ title: str(args.title), body: str(args.body) });
           if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
-          const { page, events } = await reportSvc.updatePage(String(args.report ?? ""), String(args.page ?? ""), input.data);
-          sendReportEvents(c.executionCtx, c.env, events, actor);
+          // Never sets isPublic: only a signed-in person can publish a page.
+          const { page, events } = await reportSvc.updatePage(String(args.report ?? ""), String(args.page ?? ""), input.data, {
+            byPerson: false,
+          });
+          sendReportEvents(c.env, events, actor);
           data = page;
           break;
         }

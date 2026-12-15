@@ -6,7 +6,8 @@ import { requireAuth } from "../middleware/auth";
 import { runAssistant, transcriptionKeywords } from "../assistant/agent";
 import { createChatProvider, createSpeechProvider } from "../assistant/providers";
 import { AssistantError } from "../assistant/types";
-import { LiveUpstreamError, openLiveRelay } from "../assistant/live";
+import { LiveUpstreamError, abandonAfter, openLiveUpstream, relayLive } from "../assistant/live";
+import { upgradeWebSocket } from "../runtime/ws";
 import { isOwnOrigin } from "../middleware/origin";
 
 const SPOKEN_COMMAND_PROMPT =
@@ -69,7 +70,7 @@ assistantRoutes.post("/voice", async (c) => {
  * (see assistant/live.ts). The browser sends PCM16 audio and commits turns;
  * the finished transcript then goes to POST /command like typed text.
  */
-assistantRoutes.get("/live", async (c) => {
+assistantRoutes.get("/live", async (c, next) => {
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") throw new AssistantError("Expected a WebSocket upgrade.", 400);
   // Browsers always send Origin on a WebSocket; only accept our own pages.
   const origin = c.req.header("Origin");
@@ -78,8 +79,9 @@ assistantRoutes.get("/live", async (c) => {
   }
   const apiKey = c.env.OPENAI_API_KEY;
   if (!apiKey) throw new AssistantError("The assistant isn't set up: OPENAI_API_KEY is missing on the server.", 503);
+  let upstream: Awaited<ReturnType<typeof openLiveUpstream>>;
   try {
-    return await openLiveRelay(apiKey, {
+    upstream = await openLiveUpstream(apiKey, {
       model: c.env.LIVE_STT_MODEL || "gpt-live-transcribe",
       prompt: SPOKEN_COMMAND_PROMPT,
       keywords: await transcriptionKeywords(c.get("db")),
@@ -88,4 +90,12 @@ assistantRoutes.get("/live", async (c) => {
     if (err instanceof LiveUpstreamError) throw new AssistantError(err.message, 502);
     throw err;
   }
+  const connected = abandonAfter(upstream);
+  const upgrade = upgradeWebSocket(() => ({
+    onOpen: (_event, ws) => {
+      connected();
+      relayLive(ws.raw!, upstream);
+    },
+  }));
+  return (await upgrade(c, next)) ?? c.json({ error: "Expected a WebSocket upgrade." }, 400);
 });

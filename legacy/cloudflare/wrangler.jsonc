@@ -1,0 +1,19 @@
+// LEGACY: Orbit no longer runs on Cloudflare (it is a Node server on
+// Postgres now; see README). This config only remains so the old D1 database
+// can be exported once for scripts/d1-to-pg.ts:
+//
+//   npx wrangler@4 d1 export orbit-db --remote --config legacy/cloudflare/wrangler.jsonc --output dump.sql
+//
+// It has no worker entry, assets or cron any more; nothing deploys from it.
+{
+  "name": "orbit",
+  "compatibility_date": "2025-01-15",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "orbit-db",
+      "database_id": "754b2f2b-d826-400a-adb1-d2fcc9cf4516",
+      "migrations_dir": "../../migrations"
+    }
+  ]
+}

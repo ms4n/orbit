@@ -25,6 +25,7 @@ import { HttpError } from "../services/task-service";
 import { PRIVATE_FILE_PATH, ReportService, zodMessage } from "../services/report-service";
 import { sendReportEvents } from "../services/report-webhook";
 import { safeFileName } from "./attachments";
+import type { FileStore } from "../storage";
 
 /** Who is calling the reports API, resolved once per request by reportAuth. */
 export interface ReportActor {
@@ -113,6 +114,18 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
   });
 });
 
+/*
+ * The shared schemas are gaining these fields (packages/shared, updated
+ * separately); extending here accepts them either way.
+ */
+const updateReportBodySchema = updateReportSchema.extend({
+  /** A page of this report (id or exact title), or null for the Overview. */
+  pinnedPageId: z.string().trim().min(1).max(100).nullable().optional(),
+});
+const updateReportPageBodySchema = updateReportPageSchema.extend({
+  isPublic: z.boolean().optional(),
+});
+
 function requireOwnerSession(c: Context<ReportBindings>) {
   if (!c.get("actor").isOwnerSession) {
     throw new HttpError(403, "Only the owner account, signed in to Orbit, can do this.");
@@ -120,7 +133,7 @@ function requireOwnerSession(c: Context<ReportBindings>) {
 }
 
 /** Serves a stored screenshot with the same safe headers as note attachments. */
-export async function serveReportFile(bucket: R2Bucket, id: string, rawName: string, cacheControl: string): Promise<Response> {
+export async function serveReportFile(bucket: FileStore, id: string, rawName: string, cacheControl: string): Promise<Response> {
   const notFound = () => Response.json({ error: "Not found" }, { status: 404 });
   if (!/^[0-9a-f-]{36}$/i.test(id)) return notFound();
   let name: string;
@@ -131,7 +144,7 @@ export async function serveReportFile(bucket: R2Bucket, id: string, rawName: str
   }
   const object = await bucket.get(`reports/${id}/${name}`);
   if (!object) return notFound();
-  const contentType = object.httpMetadata?.contentType ?? "application/octet-stream";
+  const contentType = object.contentType ?? "application/octet-stream";
   const inline = contentType in FILE_TYPES;
   const headers = new Headers({
     "Content-Type": contentType,
@@ -142,7 +155,7 @@ export async function serveReportFile(bucket: R2Bucket, id: string, rawName: str
     // User content served from the app's origin: never let it run script.
     "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'",
   });
-  if (object.httpEtag) headers.set("ETag", object.httpEtag);
+  if (object.etag) headers.set("ETag", object.etag);
   return new Response(object.body, { headers });
 }
 
@@ -229,7 +242,7 @@ reportRoutes.delete("/projects/:id", async (c) => {
 /** Multipart `file`, or JSON { filename, contentType, dataBase64 } (easier for an AI). */
 reportRoutes.post("/files", async (c) => {
   const bucket = c.env.FILES;
-  if (!bucket) return c.json({ error: "Screenshots need an R2 bucket bound as FILES." }, 501);
+  if (!bucket) return c.json({ error: "Screenshots need file storage (set S3_BUCKET)." }, 501);
 
   // Refuse oversized bodies before reading them (base64 is a third bigger, plus form overhead).
   const declared = Number(c.req.header("Content-Length") ?? 0);
@@ -269,8 +282,8 @@ reportRoutes.post("/files", async (c) => {
   const safeName = safeFileName(name);
   const id = crypto.randomUUID();
   await bucket.put(`reports/${id}/${safeName}`, bytes, {
-    httpMetadata: { contentType },
-    customMetadata: { name: safeName, uploadedBy: c.get("actor").name, uploadedAt: new Date().toISOString() },
+    contentType,
+    metadata: { name: safeName, uploadedBy: c.get("actor").name, uploadedAt: new Date().toISOString() },
   });
   // Parentheses encoded too, so the URL can't end a markdown link early.
   const url = `${PRIVATE_FILE_PATH}${id}/${encodeURIComponent(safeName).replace(/\(/g, "%28").replace(/\)/g, "%29")}`;
@@ -302,24 +315,24 @@ reportRoutes.post("/", zValidator("json", createReportSchema, onInvalid), async 
     actor: actor.name,
     source: actor.defaultSource,
   });
-  sendReportEvents(c.executionCtx, c.env, events, actor.name);
+  sendReportEvents(c.env, events, actor.name);
   return c.json({ report }, 201);
 });
 
 reportRoutes.get("/:ref", async (c) => c.json({ report: await new ReportService(c.env).get(c.req.param("ref")) }));
 
-reportRoutes.patch("/:ref", zValidator("json", updateReportSchema, onInvalid), async (c) => {
+reportRoutes.patch("/:ref", zValidator("json", updateReportBodySchema, onInvalid), async (c) => {
   const actor = c.get("actor");
   const { report, events } = await new ReportService(c.env).update(c.req.param("ref") ?? "", c.req.valid("json"), {
     byPerson: actor.defaultSource === "orbit",
   });
-  sendReportEvents(c.executionCtx, c.env, events, c.get("actor").name);
+  sendReportEvents(c.env, events, c.get("actor").name);
   return c.json({ report });
 });
 
 reportRoutes.delete("/:ref", async (c) => {
   const { events } = await new ReportService(c.env).remove(c.req.param("ref"));
-  sendReportEvents(c.executionCtx, c.env, events, c.get("actor").name);
+  sendReportEvents(c.env, events, c.get("actor").name);
   return c.body(null, 204);
 });
 
@@ -328,19 +341,22 @@ reportRoutes.delete("/:ref", async (c) => {
 reportRoutes.post("/:ref/pages", zValidator("json", createReportPageSchema, onInvalid), async (c) => {
   const actor = c.get("actor").name;
   const { page, events } = await new ReportService(c.env).addPage(c.req.param("ref") ?? "", c.req.valid("json"), actor);
-  sendReportEvents(c.executionCtx, c.env, events, actor);
+  sendReportEvents(c.env, events, actor);
   return c.json({ page }, 201);
 });
 
-reportRoutes.patch("/:ref/pages/:pageId", zValidator("json", updateReportPageSchema, onInvalid), async (c) => {
+reportRoutes.patch("/:ref/pages/:pageId", zValidator("json", updateReportPageBodySchema, onInvalid), async (c) => {
   const svc = new ReportService(c.env);
-  const { page, events } = await svc.updatePage(c.req.param("ref") ?? "", c.req.param("pageId") ?? "", c.req.valid("json"));
-  sendReportEvents(c.executionCtx, c.env, events, c.get("actor").name);
+  // Making a page public is a person's call: tokens get 403 (making one private is fine).
+  const { page, events } = await svc.updatePage(c.req.param("ref") ?? "", c.req.param("pageId") ?? "", c.req.valid("json"), {
+    byPerson: c.get("actor").defaultSource === "orbit",
+  });
+  sendReportEvents(c.env, events, c.get("actor").name);
   return c.json({ page });
 });
 
 reportRoutes.delete("/:ref/pages/:pageId", async (c) => {
   const { events } = await new ReportService(c.env).deletePage(c.req.param("ref"), c.req.param("pageId"));
-  sendReportEvents(c.executionCtx, c.env, events, c.get("actor").name);
+  sendReportEvents(c.env, events, c.get("actor").name);
   return c.body(null, 204);
 });

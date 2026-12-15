@@ -1,5 +1,7 @@
+import WebSocket from "ws";
+
 /**
- * Live transcription relay: browser <-> this worker <-> OpenAI realtime.
+ * Live transcription relay: browser <-> this server <-> OpenAI realtime.
  *
  * The browser streams PCM16 audio over a WebSocket to us; we forward it to
  * OpenAI's transcription session and pass the transcript events back. The API
@@ -8,7 +10,9 @@
  * prompt, vocabulary) is set here and can't be changed from the client.
  */
 
-const UPSTREAM_URL = "https://api.openai.com/v1/realtime?intent=transcription";
+const UPSTREAM_URL = "wss://api.openai.com/v1/realtime?intent=transcription";
+/** How long the upstream handshake, and then the browser's, may take. */
+const CONNECT_TIMEOUT_MS = 10_000;
 /** One recording is capped at 60 s in the app; leave room, then cut it off. */
 const MAX_SESSION_MS = 2 * 60 * 1000;
 /** 2 min of 24 kHz PCM16 is ~5.8 MB, ~7.7 MB as base64. */
@@ -58,39 +62,77 @@ export function liveSessionUpdate(options: LiveOptions) {
 
 export class LiveUpstreamError extends Error {}
 
+/** A WebSocket frame's text, or null for a binary frame (never used by this protocol). */
+function frameText(data: WebSocket.RawData, isBinary: boolean): string | null {
+  if (isBinary) return null;
+  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+  return Buffer.from(data as ArrayBuffer).toString("utf8");
+}
+
 /**
- * Opens the upstream session and returns the 101 response for the browser.
+ * Opens the upstream session (session settings already sent).
  * Throws LiveUpstreamError if OpenAI won't open a session.
  */
-export async function openLiveRelay(apiKey: string, options: LiveOptions): Promise<Response> {
-  const res = await fetch(UPSTREAM_URL, {
-    headers: { Upgrade: "websocket", Authorization: `Bearer ${apiKey}` },
+export function openLiveUpstream(apiKey: string, options: LiveOptions): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const upstream = new WebSocket(UPSTREAM_URL, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      handshakeTimeout: CONNECT_TIMEOUT_MS,
+    });
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      upstream.removeAllListeners();
+      upstream.on("error", () => {});
+      try {
+        upstream.terminate();
+      } catch {}
+      reject(err);
+    };
+    upstream.once("unexpected-response", (_req, res) => {
+      const status = res.statusCode ?? 0;
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("error", () => {});
+      res.on("end", () => {
+        let detail = "";
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { error?: { message?: string } };
+          // A 401's message quotes part of the key, so it is never logged.
+          if (status !== 401) detail = body.error?.message ?? "";
+        } catch {}
+        console.error(`[assistant] live upstream refused (${status})${detail ? `: ${detail}` : ""}`);
+        fail(new LiveUpstreamError(status === 401 ? "The AI provider rejected the API key." : `AI provider error (${status})`));
+      });
+    });
+    upstream.once("error", (err) => {
+      console.error(`[assistant] live upstream failed: ${err.message}`);
+      fail(new LiveUpstreamError("Couldn't reach the AI provider."));
+    });
+    upstream.once("open", () => {
+      if (settled) return;
+      settled = true;
+      upstream.removeAllListeners("unexpected-response");
+      upstream.removeAllListeners("error");
+      upstream.send(JSON.stringify(liveSessionUpdate(options)));
+      resolve(upstream);
+    });
   });
-  const upstream = res.webSocket;
-  if (!upstream) {
-    let detail = "";
-    try {
-      const body = (await res.json()) as { error?: { message?: string } };
-      // A 401's message quotes part of the key, so it is never logged.
-      if (res.status !== 401) detail = body.error?.message ?? "";
-    } catch {}
-    console.error(`[assistant] live upstream refused (${res.status})${detail ? `: ${detail}` : ""}`);
-    throw new LiveUpstreamError(res.status === 401 ? "The AI provider rejected the API key." : `AI provider error (${res.status})`);
-  }
-  upstream.accept();
-  upstream.send(JSON.stringify(liveSessionUpdate(options)));
+}
 
-  const pair = new WebSocketPair();
-  const [client, server] = [pair[0], pair[1]];
-  server.accept();
-
+/**
+ * Relays between the browser's socket and the upstream one until either side
+ * closes, the session runs too long, or the browser sends too much.
+ */
+export function relayLive(client: WebSocket, upstream: WebSocket): void {
   let closed = false;
   let clientBytes = 0;
   const closeBoth = (code: number, reason: string) => {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
-    for (const ws of [server, upstream]) {
+    for (const ws of [client, upstream]) {
       try {
         ws.close(code, reason);
       } catch {}
@@ -100,42 +142,48 @@ export async function openLiveRelay(apiKey: string, options: LiveOptions): Promi
   const toClient = (event: unknown) => {
     if (closed) return;
     try {
-      server.send(JSON.stringify(event));
+      client.send(JSON.stringify(event));
     } catch {
       closeBoth(4001, "client gone");
     }
   };
+  const toUpstream = (event: unknown) => {
+    if (closed || upstream.readyState !== WebSocket.OPEN) return;
+    upstream.send(JSON.stringify(event));
+  };
 
   // Browser -> OpenAI: only audio buffer events, rebuilt field by field.
-  server.addEventListener("message", (e) => {
-    if (closed || typeof e.data !== "string") return;
-    clientBytes += e.data.length;
-    if (e.data.length > MAX_MESSAGE_BYTES || clientBytes > MAX_CLIENT_BYTES) {
+  client.on("message", (data, isBinary) => {
+    const text = frameText(data, isBinary);
+    if (closed || text === null) return;
+    clientBytes += text.length;
+    if (text.length > MAX_MESSAGE_BYTES || clientBytes > MAX_CLIENT_BYTES) {
       toClient({ type: "error", error: { message: "Too much audio for one recording." } });
       closeBoth(4009, "too much audio");
       return;
     }
     let msg: { type?: unknown; audio?: unknown };
     try {
-      msg = JSON.parse(e.data);
+      msg = JSON.parse(text);
     } catch {
       return;
     }
     if (typeof msg.type !== "string" || !CLIENT_TYPES.has(msg.type)) return;
     if (msg.type === "input_audio_buffer.append") {
       if (typeof msg.audio !== "string" || !msg.audio) return;
-      upstream.send(JSON.stringify({ type: msg.type, audio: msg.audio }));
+      toUpstream({ type: msg.type, audio: msg.audio });
     } else {
-      upstream.send(JSON.stringify({ type: msg.type }));
+      toUpstream({ type: msg.type });
     }
   });
 
   // OpenAI -> browser: transcript events only; errors reduced to their message.
-  upstream.addEventListener("message", (e) => {
-    if (typeof e.data !== "string") return;
+  upstream.on("message", (data, isBinary) => {
+    const text = frameText(data, isBinary);
+    if (text === null) return;
     let event: { type?: string; error?: { message?: string; code?: string } };
     try {
-      event = JSON.parse(e.data);
+      event = JSON.parse(text);
     } catch {
       return;
     }
@@ -150,10 +198,18 @@ export async function openLiveRelay(apiKey: string, options: LiveOptions): Promi
     }
   });
 
-  server.addEventListener("close", () => closeBoth(1000, "client closed"));
-  server.addEventListener("error", () => closeBoth(4001, "client error"));
-  upstream.addEventListener("close", (e) => closeBoth(e.code === 1000 ? 1000 : 4002, "upstream closed"));
-  upstream.addEventListener("error", () => closeBoth(4002, "upstream error"));
+  client.on("close", () => closeBoth(1000, "client closed"));
+  client.on("error", () => closeBoth(4001, "client error"));
+  upstream.on("close", (code) => closeBoth(code === 1000 ? 1000 : 4002, "upstream closed"));
+  upstream.on("error", () => closeBoth(4002, "upstream error"));
+}
 
-  return new Response(null, { status: 101, webSocket: client });
+/** Closes an upstream session nobody connected to (the browser's handshake never finished). */
+export function abandonAfter(upstream: WebSocket, ms = CONNECT_TIMEOUT_MS): () => void {
+  const timer = setTimeout(() => {
+    try {
+      upstream.close(1000, "client never connected");
+    } catch {}
+  }, ms);
+  return () => clearTimeout(timer);
 }

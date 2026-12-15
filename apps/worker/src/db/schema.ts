@@ -1,6 +1,11 @@
-import { index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
+import { index, integer, pgTable, primaryKey, text, unique } from "drizzle-orm/pg-core";
 
 /**
+ * Postgres tables (the DDL is migrations-pg/; this file only types queries).
+ * Timestamps are ISO-8601 UTC text and flags are 0/1 integers, as they were
+ * on D1, and every text column uses COLLATE "C" (byte order, like SQLite), so
+ * fractional sort_order keys and ISO strings compare the same way.
+ *
  * Every table here holds one account's data and carries `user_id` (see
  * src/accounts.ts for the id). It is NOT NULL with no default in this schema,
  * so an insert that forgets it doesn't compile; reads and writes go through
@@ -8,7 +13,7 @@ import { index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-o
  */
 const userId = () => text("user_id").notNull();
 
-export const projects = sqliteTable("projects", {
+export const projects = pgTable("projects", {
   id: text("id").primaryKey(),
   userId: userId(),
   name: text("name").notNull(),
@@ -20,7 +25,7 @@ export const projects = sqliteTable("projects", {
   updatedAt: text("updated_at").notNull(),
 });
 
-export const sections = sqliteTable(
+export const sections = pgTable(
   "sections",
   {
     id: text("id").primaryKey(),
@@ -37,8 +42,8 @@ export const sections = sqliteTable(
   })
 );
 
-/** One per task, for sorting and filtering (see migrations/0004_categories.sql). */
-export const categories = sqliteTable(
+/** One per task, for sorting and filtering . */
+export const categories = pgTable(
   "categories",
   {
     id: text("id").primaryKey(),
@@ -54,7 +59,7 @@ export const categories = sqliteTable(
   })
 );
 
-export const tasks = sqliteTable(
+export const tasks = pgTable(
   "tasks",
   {
     id: text("id").primaryKey(),
@@ -94,7 +99,7 @@ export const tasks = sqliteTable(
   })
 );
 
-export const labels = sqliteTable(
+export const labels = pgTable(
   "labels",
   {
     id: text("id").primaryKey(),
@@ -108,7 +113,7 @@ export const labels = sqliteTable(
   })
 );
 
-export const taskLabels = sqliteTable(
+export const taskLabels = pgTable(
   "task_labels",
   {
     taskId: text("task_id")
@@ -124,7 +129,7 @@ export const taskLabels = sqliteTable(
   })
 );
 
-export const savedViews = sqliteTable("saved_views", {
+export const savedViews = pgTable("saved_views", {
   id: text("id").primaryKey(),
   userId: userId(),
   name: text("name").notNull(),
@@ -137,7 +142,7 @@ export const savedViews = sqliteTable("saved_views", {
   updatedAt: text("updated_at").notNull(),
 });
 
-export const apiTokens = sqliteTable("api_tokens", {
+export const apiTokens = pgTable("api_tokens", {
   id: text("id").primaryKey(),
   userId: userId(),
   name: text("name").notNull(),
@@ -149,7 +154,7 @@ export const apiTokens = sqliteTable("api_tokens", {
   createdAt: text("created_at").notNull(),
 });
 
-export const activityLog = sqliteTable("activity_log", {
+export const activityLog = pgTable("activity_log", {
   id: text("id").primaryKey(),
   userId: userId(),
   entityType: text("entity_type").notNull(),
@@ -161,7 +166,7 @@ export const activityLog = sqliteTable("activity_log", {
   createdAt: text("created_at").notNull(),
 });
 
-export const idempotencyKeys = sqliteTable(
+export const idempotencyKeys = pgTable(
   "idempotency_keys",
   {
     userId: userId(),
@@ -177,7 +182,7 @@ export const idempotencyKeys = sqliteTable(
   })
 );
 
-export const pushSubscriptions = sqliteTable(
+export const pushSubscriptions = pgTable(
   "push_subscriptions",
   {
     id: text("id").primaryKey(),
@@ -193,7 +198,7 @@ export const pushSubscriptions = sqliteTable(
   })
 );
 
-export const reminders = sqliteTable("reminders", {
+export const reminders = pgTable("reminders", {
   id: text("id").primaryKey(),
   userId: userId(),
   taskId: text("task_id")
@@ -205,16 +210,16 @@ export const reminders = sqliteTable("reminders", {
 });
 
 /*
- * Bug reports and feature requests (migrations/0005_reports.sql). The one
+ * Bug reports and feature requests (see migrations-pg/0001_baseline.sql). The one
  * exception to the rule above: a single board shared by every allowlisted
  * user, so no user_id. AccountDb can't take these tables (its type needs
- * userId); ReportService reaches them with drizzle(DB) directly.
+ * userId); ReportService reaches them through the shared Drizzle handle.
  */
 
-export const reportProjects = sqliteTable("report_projects", {
+export const reportProjects = pgTable("report_projects", {
   id: text("id").primaryKey(),
-  /** Unique ignoring case (COLLATE NOCASE in the migration). */
-  name: text("name").notNull().unique(),
+  /** Unique ignoring ASCII case (a unique index on lower(name) in the migration). */
+  name: text("name").notNull(),
   color: text("color").notNull().default("#8E8E93"),
   isPublic: integer("is_public").notNull().default(0),
   sortOrder: text("sort_order").notNull(),
@@ -222,7 +227,7 @@ export const reportProjects = sqliteTable("report_projects", {
   updatedAt: text("updated_at").notNull(),
 });
 
-export const reports = sqliteTable(
+export const reports = pgTable(
   "reports",
   {
     id: text("id").primaryKey(),
@@ -236,6 +241,8 @@ export const reports = sqliteTable(
     reporter: text("reporter"),
     source: text("source"),
     hiddenFromPublic: integer("hidden_from_public").notNull().default(0),
+    /** The readme page (a report_pages id, ON DELETE SET NULL); null: the body. */
+    pinnedPageId: text("pinned_page_id"),
     sortOrder: text("sort_order").notNull(),
     createdBy: text("created_by").notNull(),
     createdAt: text("created_at").notNull(),
@@ -248,7 +255,7 @@ export const reports = sqliteTable(
   })
 );
 
-export const reportOwners = sqliteTable(
+export const reportOwners = pgTable(
   "report_owners",
   {
     reportId: text("report_id")
@@ -263,13 +270,13 @@ export const reportOwners = sqliteTable(
 );
 
 /** Key/value: webhook_url, webhook_secret, last_report_number. */
-export const reportSettings = sqliteTable("report_settings", {
+export const reportSettings = pgTable("report_settings", {
   key: text("key").primaryKey(),
   value: text("value"),
 });
 
-/** Extra markdown tabs on a report (migrations/0006_report_pages.sql). Never public. */
-export const reportPages = sqliteTable(
+/** Extra markdown tabs on a report. Private unless a signed-in person makes one public. */
+export const reportPages = pgTable(
   "report_pages",
   {
     id: text("id").primaryKey(),
@@ -278,6 +285,7 @@ export const reportPages = sqliteTable(
       .references(() => reports.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     body: text("body").notNull().default(""),
+    isPublic: integer("is_public").notNull().default(0),
     sortOrder: text("sort_order").notNull(),
     createdBy: text("created_by").notNull(),
     createdAt: text("created_at").notNull(),
@@ -285,5 +293,21 @@ export const reportPages = sqliteTable(
   },
   (table) => ({
     reportIdx: index("idx_report_pages_report").on(table.reportId, table.sortOrder),
+  })
+);
+
+/** Every status a report has been in, with when: the report's timeline (oldest first). */
+export const reportStatusEvents = pgTable(
+  "report_status_events",
+  {
+    id: text("id").primaryKey(),
+    reportId: text("report_id")
+      .notNull()
+      .references(() => reports.id, { onDelete: "cascade" }),
+    status: text("status").notNull(),
+    at: text("at").notNull(),
+  },
+  (table) => ({
+    reportAtIdx: index("idx_report_status_events_report").on(table.reportId, table.at),
   })
 );

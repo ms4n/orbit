@@ -1,5 +1,4 @@
 import { and, asc, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
 import type { ZodError } from "zod";
 import {
   REPORT_STATUSES,
@@ -24,25 +23,62 @@ import {
 } from "@orbit/shared";
 import type { Env } from "../env";
 import { allowedEmails, devBypassAccounts, isDevBypass } from "../accounts";
-import { reportOwners, reportPages, reportProjects, reportSettings, reports } from "../db/schema";
+import { reportOwners, reportPages, reportProjects, reportSettings, reportStatusEvents, reports } from "../db/schema";
+import { isUniqueViolation, READ_SNAPSHOT, type Db, type Executor } from "../db/client";
 import { HttpError, nextSortOrder } from "./task-service";
 import { CATEGORY_COLORS } from "./category-service";
 
 type ReportRow = typeof reports.$inferSelect;
 type ProjectRow = typeof reportProjects.$inferSelect;
 type PageRow = typeof reportPages.$inferSelect;
+type EventRow = typeof reportStatusEvents.$inferSelect;
+
+/** One step of a report's history: it entered `status` at `at` (ISO-8601 UTC). */
+export interface ReportTimelineEntry {
+  status: ReportStatus;
+  at: string;
+}
+/*
+ * Fields the shared report types are gaining (packages/shared/src/reports.ts
+ * is being updated separately); spelled out here until they land, then these
+ * intersections simply restate them.
+ */
+/** A page as the API returns it: private unless a signed-in person made it public. */
+export type ReportPageOut = ReportPage & { isPublic: boolean };
+/** A public page on the public board (masked like the report body). */
+export interface PublicReportPage {
+  id: string;
+  title: string;
+  body: string;
+}
+export type UpdateReportPageFields = UpdateReportPageInput & { isPublic?: boolean };
+export type UpdateReportFields = UpdateReportInput & { pinnedPageId?: string | null };
+
+/** Every report the API returns: its pages (with isPublic), readme page and timeline, oldest first. */
+export type TimelinedReport = Omit<Report, "pages"> & {
+  pages: ReportPageOut[];
+  /** The page shown first as the readme; null: the body (Overview). */
+  pinnedPageId: string | null;
+  timeline: ReportTimelineEntry[];
+};
+export type TimelinedPublicReport = PublicReport & {
+  /** Only a public page; null otherwise (the Overview is the readme). */
+  pinnedPageId: string | null;
+  pages: PublicReportPage[];
+  timeline: ReportTimelineEntry[];
+};
 type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL">;
 
 /** A webhook event before the sender adds actor, url and sentAt. */
 export type ReportEventDraft = Pick<ReportWebhookEvent, "event" | "report" | "previous">;
 export interface ReportChange {
-  report: Report;
+  report: TimelinedReport;
   events: ReportEventDraft[];
 }
 
 /** A page change: the page, plus its report (pages included) for the response and webhook. */
 export interface ReportPageChange extends ReportChange {
-  page: ReportPage;
+  page: ReportPageOut;
 }
 
 export interface ReportFilters {
@@ -74,11 +110,12 @@ export function toReportProject(row: ProjectRow): ReportProject {
   };
 }
 
-function toReportPage(row: PageRow): ReportPage {
+function toReportPage(row: PageRow): ReportPageOut {
   return {
     id: row.id,
     title: row.title,
     body: row.body,
+    isPublic: row.isPublic === 1,
     sortOrder: row.sortOrder,
     createdBy: row.createdBy,
     createdAt: row.createdAt,
@@ -86,8 +123,12 @@ function toReportPage(row: PageRow): ReportPage {
   };
 }
 
-/** Pages come in sorted by sort_order (callers query them that way). */
-function toReport(row: ReportRow, owners: string[], pages: PageRow[]): Report {
+function toTimeline(events: EventRow[]): ReportTimelineEntry[] {
+  return events.map((e) => ({ status: e.status as ReportStatus, at: e.at }));
+}
+
+/** Pages and events come in sorted (callers query them that way). */
+function toReport(row: ReportRow, owners: string[], pages: PageRow[], events: EventRow[]): TimelinedReport {
   return {
     id: row.id,
     number: row.number,
@@ -101,12 +142,14 @@ function toReport(row: ReportRow, owners: string[], pages: PageRow[]): Report {
     reporter: row.reporter,
     source: row.source,
     hiddenFromPublic: row.hiddenFromPublic === 1,
+    pinnedPageId: row.pinnedPageId,
     sortOrder: row.sortOrder,
     createdBy: row.createdBy,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     statusChangedAt: row.statusChangedAt,
     pages: pages.map(toReportPage),
+    timeline: toTimeline(events),
   };
 }
 
@@ -147,11 +190,6 @@ export function zodMessage(error: ZodError): string {
   return error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ");
 }
 
-function isUniqueViolation(err: unknown): boolean {
-  const text = (e: unknown): string => (e instanceof Error ? `${e.message} ${text(e.cause)}` : "");
-  return /UNIQUE constraint failed/i.test(text(err));
-}
-
 function randomHex(bytes: number): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -163,10 +201,10 @@ function randomHex(bytes: number): string {
  * who may do what (see routes/reports.ts); this class trusts them.
  */
 export class ReportService {
-  readonly #db;
+  readonly #db: Db;
 
   constructor(private env: ReportEnv) {
-    this.#db = drizzle(env.DB);
+    this.#db = env.DB;
   }
 
   users(): ReportUser[] {
@@ -212,7 +250,7 @@ export class ReportService {
     try {
       await this.#db.insert(reportProjects).values({ ...project, isPublic: project.isPublic ? 1 : 0 });
     } catch (err) {
-      // Two people adding the same name at once: the NOCASE unique index keeps one.
+      // Two people adding the same name at once: the unique index on lower(name) keeps one.
       if (isUniqueViolation(err)) throw new HttpError(409, `There's already a project called "${input.name}"`);
       throw err;
     }
@@ -256,15 +294,15 @@ export class ReportService {
     await this.getProject(id);
     // reports.project_id is ON DELETE SET NULL too; clearing it first doesn't depend on that.
     const now = new Date().toISOString();
-    await this.#db.batch([
-      this.#db.update(reports).set({ projectId: null, updatedAt: now }).where(eq(reports.projectId, id)),
-      this.#db.delete(reportProjects).where(eq(reportProjects.id, id)),
-    ]);
+    await this.#db.transaction(async (tx) => {
+      await tx.update(reports).set({ projectId: null, updatedAt: now }).where(eq(reports.projectId, id));
+      await tx.delete(reportProjects).where(eq(reportProjects.id, id));
+    });
   }
 
   // Reports
 
-  async list(filters: ReportFilters = {}): Promise<Report[]> {
+  async list(filters: ReportFilters = {}): Promise<TimelinedReport[]> {
     const conds: SQL[] = [];
     if (filters.type) {
       if (!(REPORT_TYPES as readonly string[]).includes(filters.type)) {
@@ -289,24 +327,35 @@ export class ReportService {
       conds.push(inArray(reports.id, owned));
     }
     // One shared board, small enough to read the owner table whole.
-    const [rows, ownerRows, pageRows] = await this.#db.batch([
-      this.#db
-        .select()
-        .from(reports)
-        .where(and(...conds))
-        .orderBy(asc(reports.sortOrder), desc(reports.number)),
-      this.#db.select().from(reportOwners),
-      this.#db.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
-    ]);
-    const owners = new Map<string, string[]>();
-    for (const o of ownerRows) owners.set(o.reportId, [...(owners.get(o.reportId) ?? []), o.email]);
-    const pages = new Map<string, PageRow[]>();
-    for (const p of pageRows) pages.set(p.reportId, [...(pages.get(p.reportId) ?? []), p]);
-    return rows.map((r) => toReport(r, owners.get(r.id) ?? [], pages.get(r.id) ?? []));
+    const [rows, ownerRows, pageRows, eventRows] = await this.#db.transaction(
+      async (tx) =>
+        [
+          await tx
+            .select()
+            .from(reports)
+            .where(and(...conds))
+            .orderBy(asc(reports.sortOrder), desc(reports.number)),
+          await tx.select().from(reportOwners),
+          await tx.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
+          await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.id)),
+        ] as const,
+      READ_SNAPSHOT
+    );
+    const owners = groupBy(ownerRows, (o) => o.reportId);
+    const pages = groupBy(pageRows, (p) => p.reportId);
+    const events = groupBy(eventRows, (e) => e.reportId);
+    return rows.map((r) =>
+      toReport(
+        r,
+        (owners.get(r.id) ?? []).map((o) => o.email),
+        pages.get(r.id) ?? [],
+        events.get(r.id) ?? []
+      )
+    );
   }
 
   /** By id, or by number ("12" or "#12"). */
-  async get(ref: string): Promise<Report> {
+  async get(ref: string): Promise<TimelinedReport> {
     const row = await this.#findRow(ref);
     if (!row) throw new HttpError(404, `Report ${ref} not found`);
     return this.#withDetails(row);
@@ -320,13 +369,13 @@ export class ReportService {
     const status = input.status ?? "new";
     const sortOrder = await this.#topOfColumn(input.type, status);
 
-    // One D1 batch is one transaction: the counter bump and the insert that
-    // reads it can't interleave with another create.
-    await this.#db.batch([
-      this.#allocateNumber(),
-      this.#db.insert(reports).values({
+    // One transaction: the counter bump locks its row until the insert that
+    // uses the number commits, so concurrent creates get consecutive numbers.
+    await this.#db.transaction(async (tx) => {
+      const number = await this.#allocateNumber(tx);
+      await tx.insert(reports).values({
         id,
-        number: sql`(SELECT CAST(${reportSettings.value} AS INTEGER) FROM ${reportSettings} WHERE ${reportSettings.key} = ${NUMBER_KEY})`,
+        number,
         type: input.type,
         title: input.title,
         body: input.body ?? "",
@@ -341,9 +390,10 @@ export class ReportService {
         createdAt: now,
         updatedAt: now,
         statusChangedAt: now,
-      }),
-      ...(owners.length > 0 ? [this.#db.insert(reportOwners).values(owners.map((email) => ({ reportId: id, email })))] : []),
-    ]);
+      });
+      await tx.insert(reportStatusEvents).values({ id: crypto.randomUUID(), reportId: id, status, at: now });
+      if (owners.length > 0) await tx.insert(reportOwners).values(owners.map((email) => ({ reportId: id, email })));
+    });
 
     const report = await this.get(id);
     return { report, events: [{ event: "report.created", report }] };
@@ -355,7 +405,7 @@ export class ReportService {
    * un-hide one, and one they move into a public project arrives hidden, so
    * a person decides whether it shows.
    */
-  async update(ref: string, input: UpdateReportInput, opts: { byPerson: boolean }): Promise<ReportChange> {
+  async update(ref: string, input: UpdateReportFields, opts: { byPerson: boolean }): Promise<ReportChange> {
     const row = await this.#findRow(ref);
     if (!row) throw new HttpError(404, `Report ${ref} not found`);
     if (!opts.byPerson && input.hiddenFromPublic === false && row.hiddenFromPublic === 1) {
@@ -376,6 +426,24 @@ export class ReportService {
       set.projectId = project?.id ?? null;
       if (!opts.byPerson && project?.isPublic && project.id !== row.projectId) set.hiddenFromPublic = 1;
     }
+    if (input.pinnedPageId !== undefined) {
+      // A page of this report (by id, or exact title ignoring case), or null for the Overview.
+      if (input.pinnedPageId === null) set.pinnedPageId = null;
+      else {
+        const wanted = input.pinnedPageId.trim();
+        const page =
+          before.pages.find((p) => p.id === wanted) ??
+          before.pages.find((p) => p.title.toLowerCase() === wanted.toLowerCase());
+        if (!page) {
+          const titles = before.pages.map((p) => `"${p.title}"`).join(", ");
+          throw new HttpError(
+            400,
+            `pinnedPageId: report #${before.number} has no page "${wanted}".${titles ? ` Its pages: ${titles}.` : " It has no pages."}`
+          );
+        }
+        set.pinnedPageId = page.id;
+      }
+    }
     if (input.status !== undefined && input.status !== row.status) {
       set.status = input.status;
       set.statusChangedAt = now;
@@ -386,13 +454,17 @@ export class ReportService {
     else if (type !== row.type || status !== row.status) set.sortOrder = await this.#topOfColumn(type, status, row.id);
 
     const owners = input.owners !== undefined ? this.#checkOwners(input.owners) : undefined;
-    await this.#db.batch([
-      this.#db.update(reports).set(set).where(eq(reports.id, row.id)),
-      ...(owners !== undefined ? [this.#db.delete(reportOwners).where(eq(reportOwners.reportId, row.id))] : []),
-      ...(owners && owners.length > 0
-        ? [this.#db.insert(reportOwners).values(owners.map((email) => ({ reportId: row.id, email })))]
-        : []),
-    ]);
+    await this.#db.transaction(async (tx) => {
+      await tx.update(reports).set(set).where(eq(reports.id, row.id));
+      // Every real status change goes on the timeline, moves back included.
+      if (set.status !== undefined) {
+        await tx.insert(reportStatusEvents).values({ id: crypto.randomUUID(), reportId: row.id, status: set.status, at: now });
+      }
+      if (owners !== undefined) await tx.delete(reportOwners).where(eq(reportOwners.reportId, row.id));
+      if (owners && owners.length > 0) {
+        await tx.insert(reportOwners).values(owners.map((email) => ({ reportId: row.id, email })));
+      }
+    });
 
     const report = await this.get(row.id);
     const events: ReportEventDraft[] = [];
@@ -403,18 +475,19 @@ export class ReportService {
       events.push({ event: "report.owners_changed", report, previous: { owners: before.owners } });
     }
     // Reordering within a column (sortOrder alone) is not news for a webhook.
-    const fields = ["type", "title", "body", "priority", "projectId", "reporter", "hiddenFromPublic"] as const;
+    const fields = ["type", "title", "body", "priority", "projectId", "reporter", "hiddenFromPublic", "pinnedPageId"] as const;
     if (fields.some((f) => report[f] !== before[f])) events.push({ event: "report.updated", report });
     return { report, events };
   }
 
   async remove(ref: string): Promise<ReportChange> {
     const report = await this.get(ref);
-    await this.#db.batch([
-      this.#db.delete(reportOwners).where(eq(reportOwners.reportId, report.id)),
-      this.#db.delete(reportPages).where(eq(reportPages.reportId, report.id)),
-      this.#db.delete(reports).where(eq(reports.id, report.id)),
-    ]);
+    await this.#db.transaction(async (tx) => {
+      await tx.delete(reportOwners).where(eq(reportOwners.reportId, report.id));
+      await tx.delete(reportPages).where(eq(reportPages.reportId, report.id));
+      await tx.delete(reportStatusEvents).where(eq(reportStatusEvents.reportId, report.id));
+      await tx.delete(reports).where(eq(reports.id, report.id));
+    });
     return { report, events: [{ event: "report.deleted", report }] };
   }
 
@@ -427,8 +500,8 @@ export class ReportService {
     const id = crypto.randomUUID();
     // New pages go after the last one.
     const last = before.pages.at(-1)?.sortOrder ?? null;
-    await this.#db.batch([
-      this.#db.insert(reportPages).values({
+    await this.#db.transaction(async (tx) => {
+      await tx.insert(reportPages).values({
         id,
         reportId: before.id,
         title: input.title,
@@ -437,28 +510,41 @@ export class ReportService {
         createdBy: actor,
         createdAt: now,
         updatedAt: now,
-      }),
-      this.#db.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id)),
-    ]);
+      });
+      await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id));
+    });
     return this.#pageChange(before.id, id);
   }
 
-  async updatePage(ref: string, pageRef: string, input: UpdateReportPageInput): Promise<ReportPageChange> {
+  /**
+   * `byPerson`: a signed-in Orbit user. Only a person can put a page on the
+   * public board; tokens and MCP may only make one private again.
+   */
+  async updatePage(
+    ref: string,
+    pageRef: string,
+    input: UpdateReportPageFields,
+    opts: { byPerson: boolean }
+  ): Promise<ReportPageChange> {
+    if (input.isPublic === true && !opts.byPerson) {
+      throw new HttpError(403, "Only a person signed in to Orbit can make a report page public.");
+    }
     const before = await this.get(ref);
     const page = this.#findPage(before, pageRef);
     const now = new Date().toISOString();
-    await this.#db.batch([
-      this.#db
+    await this.#db.transaction(async (tx) => {
+      await tx
         .update(reportPages)
         .set({
           title: input.title ?? page.title,
           body: input.body ?? page.body,
+          isPublic: (input.isPublic ?? page.isPublic) ? 1 : 0,
           sortOrder: input.sortOrder ?? page.sortOrder,
           updatedAt: now,
         })
-        .where(and(eq(reportPages.id, page.id), eq(reportPages.reportId, before.id))),
-      this.#db.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id)),
-    ]);
+        .where(and(eq(reportPages.id, page.id), eq(reportPages.reportId, before.id)));
+      await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id));
+    });
     return this.#pageChange(before.id, page.id);
   }
 
@@ -466,10 +552,10 @@ export class ReportService {
     const before = await this.get(ref);
     const page = this.#findPage(before, pageRef);
     const now = new Date().toISOString();
-    await this.#db.batch([
-      this.#db.delete(reportPages).where(and(eq(reportPages.id, page.id), eq(reportPages.reportId, before.id))),
-      this.#db.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id)),
-    ]);
+    await this.#db.transaction(async (tx) => {
+      await tx.delete(reportPages).where(and(eq(reportPages.id, page.id), eq(reportPages.reportId, before.id)));
+      await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id));
+    });
     const report = await this.get(before.id);
     return { report, events: [{ event: "report.updated", report }] };
   }
@@ -496,15 +582,18 @@ export class ReportService {
     const webhookUrl = input.webhookUrl === undefined ? current.webhookUrl : input.webhookUrl;
     // A webhook is never sent unsigned: setting a URL makes a secret if there is none.
     const webhookSecret = input.rotateSecret || (webhookUrl && !current.webhookSecret) ? randomHex(32) : current.webhookSecret;
-    const upsert = (key: string, value: string | null) =>
-      this.#db.insert(reportSettings).values({ key, value }).onConflictDoUpdate({ target: reportSettings.key, set: { value } });
-    await this.#db.batch([upsert(WEBHOOK_URL_KEY, webhookUrl), upsert(WEBHOOK_SECRET_KEY, webhookSecret)]);
+    const upsert = (tx: Executor, key: string, value: string | null) =>
+      tx.insert(reportSettings).values({ key, value }).onConflictDoUpdate({ target: reportSettings.key, set: { value } });
+    await this.#db.transaction(async (tx) => {
+      await upsert(tx, WEBHOOK_URL_KEY, webhookUrl);
+      await upsert(tx, WEBHOOK_SECRET_KEY, webhookSecret);
+    });
     return { webhookUrl, webhookSecret };
   }
 
   // Public notice board
 
-  async publicBoard(): Promise<{ reports: PublicReport[]; projects: { name: string; color: string }[] }> {
+  async publicBoard(): Promise<{ reports: TimelinedPublicReport[]; projects: { name: string; color: string }[] }> {
     const projects = (await this.listProjects()).filter((p) => p.isPublic);
     if (projects.length === 0) return { reports: [], projects: [] };
     const rows = await this.#db
@@ -513,6 +602,11 @@ export class ReportService {
       .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
       .where(and(eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0)))
       .orderBy(asc(reports.sortOrder), desc(reports.number));
+    const ids = rows.map((r) => r.report.id);
+    // Statuses and times only: safe for the public board.
+    const events = groupBy(await this.#events(ids), (e) => e.reportId);
+    // Public pages only, masked like the body.
+    const pages = groupBy(await this.#publicPages(ids), (p) => p.reportId);
     return {
       reports: rows.map(({ report: r, project }) => ({
         number: r.number,
@@ -524,21 +618,33 @@ export class ReportService {
         project,
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
+        pinnedPageId: r.pinnedPageId && (pages.get(r.id) ?? []).some((p) => p.id === r.pinnedPageId) ? r.pinnedPageId : null,
+        pages: (pages.get(r.id) ?? []).map((p) => ({ id: p.id, title: maskEmails(p.title), body: publicReportBody(p.body) })),
+        timeline: toTimeline(events.get(r.id) ?? []),
       })),
       projects: projects.map((p) => ({ name: p.name, color: p.color })),
     };
   }
 
-  /** Whether some report now on the public board links to this uploaded file. */
+  /** Whether some report on the public board, or a public page of one, links to this uploaded file. */
   async isPublicFile(fileId: string): Promise<boolean> {
     const needle = `${PRIVATE_FILE_PATH}${fileId}/`;
-    const [hit] = await this.#db
+    const visible = and(eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0));
+    const [inBody] = await this.#db
       .select({ id: reports.id })
       .from(reports)
       .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
-      .where(and(eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0), sql`instr(${reports.body}, ${needle}) > 0`))
+      .where(and(visible, sql`strpos(${reports.body}, ${needle}) > 0`))
       .limit(1);
-    return Boolean(hit);
+    if (inBody) return true;
+    const [inPage] = await this.#db
+      .select({ id: reportPages.id })
+      .from(reportPages)
+      .innerJoin(reports, eq(reportPages.reportId, reports.id))
+      .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
+      .where(and(visible, eq(reportPages.isPublic, 1), sql`strpos(${reportPages.body}, ${needle}) > 0`))
+      .limit(1);
+    return Boolean(inPage);
   }
 
   // Helpers
@@ -550,20 +656,56 @@ export class ReportService {
     return row;
   }
 
-  async #withDetails(row: ReportRow): Promise<Report> {
-    const [owners, pages] = await this.#db.batch([
-      this.#db.select().from(reportOwners).where(eq(reportOwners.reportId, row.id)),
-      this.#db.select().from(reportPages).where(eq(reportPages.reportId, row.id)).orderBy(asc(reportPages.sortOrder)),
-    ]);
+  async #withDetails(row: ReportRow): Promise<TimelinedReport> {
+    const [owners, pages, events] = await this.#db.transaction(
+      async (tx) =>
+        [
+          await tx.select().from(reportOwners).where(eq(reportOwners.reportId, row.id)),
+          await tx.select().from(reportPages).where(eq(reportPages.reportId, row.id)).orderBy(asc(reportPages.sortOrder)),
+          await this.#events([row.id], tx),
+        ] as const,
+      READ_SNAPSHOT
+    );
     return toReport(
       row,
       owners.map((o) => o.email),
-      pages
+      pages,
+      events
     );
   }
 
+  /** The public pages of these reports, in tab order (one query, in chunks for long lists). */
+  async #publicPages(reportIds: string[]): Promise<PageRow[]> {
+    const rows: PageRow[] = [];
+    for (let i = 0; i < reportIds.length; i += 500) {
+      rows.push(
+        ...(await this.#db
+          .select()
+          .from(reportPages)
+          .where(and(inArray(reportPages.reportId, reportIds.slice(i, i + 500)), eq(reportPages.isPublic, 1)))
+          .orderBy(asc(reportPages.sortOrder)))
+      );
+    }
+    return rows;
+  }
+
+  /** Status events of these reports, oldest first (one query, in chunks for long lists). */
+  async #events(reportIds: string[], db: Executor = this.#db): Promise<EventRow[]> {
+    const rows: EventRow[] = [];
+    for (let i = 0; i < reportIds.length; i += 500) {
+      rows.push(
+        ...(await db
+          .select()
+          .from(reportStatusEvents)
+          .where(inArray(reportStatusEvents.reportId, reportIds.slice(i, i + 500)))
+          .orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.id)))
+      );
+    }
+    return rows;
+  }
+
   /** A report's page by id, or by exact title ignoring case (handy for an AI: "Proof"). */
-  #findPage(report: Report, pageRef: string): ReportPage {
+  #findPage(report: TimelinedReport, pageRef: string): ReportPageOut {
     const wanted = pageRef.trim();
     const page =
       report.pages.find((p) => p.id === wanted) ?? report.pages.find((p) => p.title.toLowerCase() === wanted.toLowerCase());
@@ -595,17 +737,35 @@ export class ReportService {
   }
 
   /**
-   * Bumps the running number. Never below the highest number in use, so it
-   * survives a missing or reset counter row; never reuses a deleted one.
+   * Bumps the running number and returns it. Never below the highest number
+   * in use, so it survives a missing or reset counter row; never reuses a
+   * deleted one. The upsert locks the counter row until `tx` ends, so a
+   * concurrent create waits, then reads the bumped value: numbers are unique
+   * and consecutive (reports.number is UNIQUE as a backstop).
    */
-  #allocateNumber() {
+  async #allocateNumber(tx: Executor): Promise<number> {
     const highest = sql`(SELECT COALESCE(MAX(${reports.number}), 0) FROM ${reports})`;
-    return this.#db
+    const [row] = await tx
       .insert(reportSettings)
-      .values({ key: NUMBER_KEY, value: sql`${highest} + 1` })
+      .values({ key: NUMBER_KEY, value: sql`(${highest} + 1)::text` })
       .onConflictDoUpdate({
         target: reportSettings.key,
-        set: { value: sql`MAX(CAST(${reportSettings.value} AS INTEGER), ${highest}) + 1` },
-      });
+        set: { value: sql`(GREATEST(CAST(${reportSettings.value} AS INTEGER), ${highest}) + 1)::text` },
+      })
+      .returning({ value: reportSettings.value });
+    const number = Number(row?.value);
+    if (!Number.isInteger(number) || number < 1) throw new Error("Report number allocation failed");
+    return number;
   }
+}
+
+function groupBy<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const row of rows) {
+    const k = key(row);
+    const list = map.get(k);
+    if (list) list.push(row);
+    else map.set(k, [row]);
+  }
+  return map;
 }
