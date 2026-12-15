@@ -499,8 +499,8 @@ export function ReportBoardView({
             <button
               type="button"
               onClick={() => openExternal(`${window.location.origin}/board`)}
-              title="Open the public notice board"
-              aria-label="Open the public notice board"
+              title="Open In the Works, the public board"
+              aria-label="Open In the Works, the public board"
               className="w-8 h-8 inline-flex items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               <Globe className="w-4 h-4" strokeWidth={1.5} />

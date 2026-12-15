@@ -75,7 +75,7 @@ function ReportBody({ report, onClose, sheet }: { report: PublicReport; onClose:
 }
 
 /**
- * The public notice board (/board): bug reports and feature requests from the
+ * In the Works, the public board (/board): bug reports and feature requests from the
  * projects marked public, read-only, for anyone with the link.
  */
 export function PublicBoardPage() {
@@ -100,7 +100,7 @@ export function PublicBoardPage() {
   }, [type, openNumber]);
 
   useEffect(() => {
-    document.title = "Orbit notice board";
+    document.title = "In the Works · Orbit";
   }, []);
 
   const ofType = reports.filter((r) => r.type === type);
@@ -119,7 +119,7 @@ export function PublicBoardPage() {
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 flex items-center gap-2.5">
                 <img src="/icons/orbit-logo-64.png" alt="" width={22} height={22} className="w-[22px] h-[22px] shrink-0" draggable={false} />
-                <h1 className="orbit-view-title truncate">Notice board</h1>
+                <h1 className="orbit-view-title truncate">In the Works</h1>
               </div>
             </div>
             <div className="mt-2.5 -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">

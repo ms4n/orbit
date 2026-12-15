@@ -88,7 +88,7 @@ export function ReportsSettings() {
         <div>
           <div className="orbit-section-header text-[var(--text-tertiary)]">Projects</div>
           <p className="orbit-meta text-[var(--text-tertiary)] mt-0.5">
-            What reports can belong to. Separate from your own task projects. Public ones show on the notice board.
+            What reports can belong to. Separate from your own task projects. Public ones show on In the Works, your public board.
           </p>
         </div>
         <div className="space-y-1.5">
@@ -104,7 +104,7 @@ export function ReportsSettings() {
                 <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{count}</span>
                 <label
                   className={`inline-flex items-center gap-1.5 orbit-meta select-none ${isOwner ? "cursor-pointer text-[var(--text-secondary)]" : "text-[var(--text-tertiary)]"}`}
-                  title={isOwner ? "Show this project's reports on the public notice board" : "Only the Orbit owner can change this"}
+                  title={isOwner ? "Show this project's reports on In the Works, your public board" : "Only the Orbit owner can change this"}
                 >
                   <Globe className="w-3.5 h-3.5" strokeWidth={1.5} />
                   Public
@@ -153,7 +153,7 @@ export function ReportsSettings() {
 
       {/* Public board */}
       <section className="space-y-2">
-        <div className="orbit-section-header text-[var(--text-tertiary)]">Public notice board</div>
+        <div className="orbit-section-header text-[var(--text-tertiary)]">In the Works (public board)</div>
         <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[8px] bg-[var(--bg-hover)]">
           <span className="font-mono text-[11.5px] text-[var(--text-secondary)] truncate">{publicUrl}</span>
           <span className="flex items-center gap-1 shrink-0">

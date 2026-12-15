@@ -359,7 +359,7 @@ export class ReportService {
     const row = await this.#findRow(ref);
     if (!row) throw new HttpError(404, `Report ${ref} not found`);
     if (!opts.byPerson && input.hiddenFromPublic === false && row.hiddenFromPublic === 1) {
-      throw new HttpError(403, "Only a person signed in to Orbit can show a report on the public board.");
+      throw new HttpError(403, "Only a person signed in to Orbit can show a report on In the Works, the public board.");
     }
     const before = await this.#withDetails(row);
     const now = new Date().toISOString();

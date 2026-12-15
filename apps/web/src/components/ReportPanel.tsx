@@ -827,7 +827,7 @@ export function ReportPanel({
           <label className="flex items-center gap-2 px-3 py-2 rounded-[10px] bg-[var(--bg-hover)] text-[12.5px] text-[var(--text-secondary)] cursor-pointer select-none">
             <Globe className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
             <span className="flex-1">
-              {report.hiddenFromPublic ? "Hidden from the public board" : "Shown on the public board"}
+              {report.hiddenFromPublic ? "Hidden from In the Works" : "Shown on In the Works"}
               <span className="text-[var(--text-tertiary)]"> (owners and emails stay private)</span>
             </span>
             <input
@@ -835,7 +835,7 @@ export function ReportPanel({
               className="accent-[var(--accent-primary)] w-4 h-4 cursor-pointer"
               checked={!report.hiddenFromPublic}
               onChange={(e) => update({ hiddenFromPublic: !e.target.checked })}
-              aria-label="Show on the public board"
+              aria-label="Show on In the Works"
             />
           </label>
         )}
