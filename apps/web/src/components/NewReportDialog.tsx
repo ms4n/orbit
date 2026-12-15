@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { REPORT_TYPE_LABELS, type ReportProject, type ReportType } from "@orbit/shared";
 import { Button, Kbd, Popover, PopoverContent, PopoverTrigger, ProjectDot, SpotlightDialog } from "./ui";
-import { Check, ChevronDown } from "./ui/Icon";
+import { Check, ChevronDown, Loader2, Mic, Square } from "./ui/Icon";
 import { PublicToggle } from "./ReportPanel";
 import { haptic } from "../lib/haptics";
+import { reportsApi } from "../lib/reportsApi";
+import { firstLine, setTidyNote, tidyKey, tidyUp, type TidyNote } from "../lib/reportTidy";
+import { useRecorder } from "../features/assistant/useRecorder";
+import { classifyMicError, micSettingsSteps } from "../features/assistant/micPermission";
 
 interface NewReportDialogProps {
   type: ReportType | null;
@@ -19,7 +23,24 @@ interface NewReportDialogProps {
   onClose: () => void;
 }
 
-/** A quick way to file a report by hand, laid out like Quick Capture. */
+/** Longer text than this is saved as written: it's past what the tidy-up takes. */
+const COMPOSE_MAX_CHARS = 20_000;
+/** Dictation stops itself here (well under the server's 10 MB audio limit). */
+const MAX_DICTATION_SECONDS = 180;
+
+const MIC_MESSAGES = {
+  ask: "Allow the microphone to dictate.",
+  missing: "No microphone found on this device.",
+  busy: "Another app is using the microphone.",
+  insecure: "Voice needs a secure (https) connection.",
+} as const;
+
+const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+
+/**
+ * A quick way to file a report by hand, laid out like Quick Capture. Type or
+ * dictate; on save the AI tidies the text into a report (Undo in the sheet).
+ */
 export function NewReportDialog({ type, projects, onCreate, onClose }: NewReportDialogProps) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -28,31 +49,123 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
   const [isPublic, setIsPublic] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [tidying, setTidying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+
+  // ---- Voice: tap to record, tap to stop; the words go into the description ----
+  const recorder = useRecorder(MAX_DICTATION_SECONDS + 5);
+  const [transcribing, setTranscribing] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const transcribeAbort = useRef<AbortController | null>(null);
+  const stopVoice = () => {
+    recorder.cancel();
+    transcribeAbort.current?.abort();
+    transcribeAbort.current = null;
+    setTranscribing(false);
+  };
 
   useEffect(() => {
-    if (!type) return;
+    if (!type) {
+      stopVoice();
+      return;
+    }
     setTitle("");
     setBody("");
     setError(null);
+    setVoiceError(null);
     setSaving(false);
+    setTidying(false);
     setIsPublic(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [type]);
 
+  /** Set while the mic is starting or stopping, so a quick second tap waits. */
+  const micBusy = useRef(false);
+  const toggleVoice = async () => {
+    if (transcribing || micBusy.current) return;
+    setVoiceError(null);
+    if (!recorder.recording) {
+      haptic("medium");
+      micBusy.current = true;
+      try {
+        await recorder.start();
+      } catch (err) {
+        const problem = await classifyMicError(err);
+        setVoiceError(problem === "denied" ? `Microphone is off for Orbit. ${micSettingsSteps()}` : MIC_MESSAGES[problem]);
+      } finally {
+        micBusy.current = false;
+      }
+      return;
+    }
+    haptic("light");
+    micBusy.current = true;
+    const audio = await recorder.stop().finally(() => {
+      micBusy.current = false;
+    });
+    if (!audio) {
+      setVoiceError("Didn't catch that. Try again.");
+      return;
+    }
+    const ctrl = new AbortController();
+    transcribeAbort.current = ctrl;
+    setTranscribing(true);
+    try {
+      const text = (await reportsApi.transcribe(audio, ctrl.signal)).trim();
+      if (ctrl.signal.aborted) return;
+      if (!text) setVoiceError("Didn't catch that. Try again.");
+      else {
+        setBody((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text));
+        bodyRef.current?.focus();
+      }
+    } catch (e) {
+      if (!ctrl.signal.aborted) setVoiceError(e instanceof Error ? e.message : "Couldn't transcribe that. Try again.");
+    } finally {
+      if (transcribeAbort.current === ctrl) {
+        transcribeAbort.current = null;
+        setTranscribing(false);
+      }
+    }
+  };
+
+  // Stops at the limit itself, keeping the audio (the recorder's own cutoff would drop it).
+  useEffect(() => {
+    if (recorder.recording && recorder.elapsed >= MAX_DICTATION_SECONDS) void toggleVoice();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recorder.recording, recorder.elapsed]);
+
   const project = projects.find((p) => p.id === projectId) ?? null;
+  const canSave = !!(title.trim() || body.trim()) && !saving && !recorder.recording && !transcribing;
   const submit = async () => {
-    if (!type || !title.trim() || saving) return;
+    if (!type || !canSave) return;
+    const raw = { title: title.trim(), body: body.trim() };
+    // Untitled: the description's first line stands in until (or unless) the AI names it.
+    const asWritten = { title: raw.title || firstLine(raw.body, 120), body: raw.body };
     setSaving(true);
     setError(null);
+    let draft = asWritten;
+    let note: TidyNote | null = null;
+    // Nothing to tidy without a description; never block saving on the AI.
+    if (raw.body && raw.body.length <= COMPOSE_MAX_CHARS) {
+      setTidying(true);
+      const tidied = await tidyUp({ kind: "report", type, ...(raw.title ? { title: raw.title } : {}), text: raw.body });
+      setTidying(false);
+      if (!tidied) note = { kind: "raw" };
+      else {
+        draft = { title: tidied.title.slice(0, 300), body: tidied.body };
+        if (tidied.changed) note = { kind: "tidied", raw: asWritten, tidied: draft };
+      }
+    }
     try {
-      await onCreate({
+      const id = await onCreate({
         type,
-        title: title.trim(),
-        body: body.trim(),
+        title: draft.title,
+        body: draft.body,
         project: projectId,
         hiddenFromPublic: !(project?.isPublic && isPublic),
       });
+      if (note) setTidyNote(tidyKey.report(id), note);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't save it. Try again.");
@@ -81,6 +194,7 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
           className="w-full bg-transparent text-[15px] leading-[22px] max-md:text-[16px] max-md:leading-[24px] max-md:py-1 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
         />
         <textarea
+          ref={bodyRef}
           value={body}
           onChange={(e) => setBody(e.target.value)}
           onKeyDown={(e) => {
@@ -93,6 +207,16 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
           placeholder="Details in markdown (optional). You can add screenshots after saving."
           className="w-full resize-none bg-transparent text-[13.5px] leading-[20px] max-md:text-[16px] max-md:leading-[23px] text-[var(--text-secondary)] placeholder:text-[var(--text-tertiary)] outline-none"
         />
+        {(recorder.recording || transcribing) && (
+          <p aria-live="polite" className="orbit-meta text-[var(--text-tertiary)] tabular-nums">
+            {recorder.recording ? `Listening ${clock(recorder.elapsed)}. Tap stop when you're done.` : "Transcribing..."}
+          </p>
+        )}
+        {voiceError && (
+          <p role="alert" className="orbit-meta text-[var(--p1-urgent)]">
+            {voiceError}
+          </p>
+        )}
         {error && (
           <p role="alert" className="orbit-meta text-[var(--p1-urgent)]">
             {error}
@@ -157,15 +281,35 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
             <Kbd>↵</Kbd> Save
           </span>
         </div>
-        <Button
-          variant="primary"
-          size="sm"
-          className="shrink-0 max-md:h-9 max-md:px-4 max-md:text-[13.5px] max-md:rounded-full"
-          onClick={() => void submit()}
-          disabled={!title.trim() || saving}
-        >
-          Add {label}
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5 max-md:gap-2">
+          <Button
+            variant={recorder.recording ? "subtle" : "ghost"}
+            size="icon"
+            className="max-md:h-9 max-md:w-9 max-md:rounded-full"
+            onClick={() => void toggleVoice()}
+            disabled={transcribing || saving}
+            aria-pressed={recorder.recording}
+            aria-label={recorder.recording ? "Stop dictating" : "Dictate the description"}
+            title={recorder.recording ? "Stop dictating" : "Dictate the description"}
+          >
+            {transcribing ? (
+              <Loader2 className="w-3.5 h-3.5 max-md:w-4 max-md:h-4 animate-spin" strokeWidth={1.75} />
+            ) : recorder.recording ? (
+              <Square className="w-3.5 h-3.5 max-md:w-4 max-md:h-4 text-[var(--p1-urgent)]" strokeWidth={1.75} />
+            ) : (
+              <Mic className="w-3.5 h-3.5 max-md:w-4 max-md:h-4" strokeWidth={1.75} />
+            )}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            className="max-md:h-9 max-md:px-4 max-md:text-[13.5px] max-md:rounded-full"
+            onClick={() => void submit()}
+            disabled={!canSave}
+          >
+            {tidying ? "Tidying up..." : `Add ${label}`}
+          </Button>
+        </div>
       </div>
     </SpotlightDialog>
   );

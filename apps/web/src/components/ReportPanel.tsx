@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import {
   REPORT_PRIORITIES,
   REPORT_STATUSES,
@@ -37,6 +37,7 @@ import { OwnerStack, initials } from "../views/ReportBoardView";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
 import { publicReportUrl, reportsApi } from "../lib/reportsApi";
+import { clearRawNotesExcept, clearTidyNote, firstLine, getTidyNote, setTidyNote, tidyKey, tidyUp, useTidyNote, type TidyNote } from "../lib/reportTidy";
 import { ReportTimeline } from "./ReportTimeline";
 
 interface ReportPanelProps {
@@ -52,7 +53,7 @@ interface ReportPanelProps {
   pinned?: boolean;
   onTogglePin?: () => void;
   /** Extra markdown tabs: add (resolves with the new page id), edit, delete. */
-  onAddPage: (reportId: string, title: string) => Promise<string>;
+  onAddPage: (reportId: string, title: string, body?: string) => Promise<string>;
   onUpdatePage: (reportId: string, pageId: string, data: { title?: string; body?: string }) => void;
   onDeletePage: (reportId: string, pageId: string) => void;
   /** Pins a page as the readme (null: Overview again); rejects with the server's message. */
@@ -81,6 +82,9 @@ const pill =
 /** A pill without the picker's chevron, for on/off toggles. */
 const pillToggle = pill.replace("pr-1.5", "pr-2").replace("max-md:pr-2.5", "max-md:pr-3");
 const pillOn = "!text-[var(--accent-primary)] !bg-[var(--accent-soft)] !border-transparent";
+const notesField =
+  "w-full resize-none px-2 py-1.5 max-md:px-3 max-md:py-2 rounded-[7px] max-md:rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12.5px] leading-[18px] max-md:text-[16px] max-md:leading-[22px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none disabled:opacity-60";
+const NOTES_PLACEHOLDER = "Notes (optional). AI tidies them into the tab.";
 const option =
   "w-full flex items-center gap-2 px-2.5 py-1.5 max-md:px-3 max-md:min-h-[42px] max-md:gap-2.5 rounded-[8px] text-[13px] max-md:text-[14.5px] text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation";
 
@@ -177,7 +181,8 @@ interface PageTabsProps {
   /** The report itself is kept off In the Works. */
   reportHidden: boolean;
   onSelect: (id: string) => void;
-  onAdd: (title: string) => Promise<void>;
+  /** A name, notes, or both; notes are tidied by the AI before saving. */
+  onAdd: (title: string, notes: string) => Promise<void>;
   onRename: (pageId: string, title: string) => void;
   onDelete: (pageId: string) => void;
   /** null pins Overview again. */
@@ -275,6 +280,8 @@ function PageDropdown({
 }: PageTabsProps) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
   const [rename, setRename] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -290,14 +297,18 @@ function PageDropdown({
   };
   const add = async (title: string) => {
     const next = title.trim();
-    if (!next) return;
+    if ((!next && !notes.trim()) || busy) return;
+    setBusy(true);
     try {
-      await onAdd(next);
+      await onAdd(next, notes);
       setName("");
+      setNotes("");
       setError(null);
       setOpen(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't add the tab.");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -416,6 +427,7 @@ function PageDropdown({
               placeholder="New tab"
               aria-label="New tab name"
               enterKeyHint="done"
+              disabled={busy}
               onChange={(e) => {
                 setName(e.target.value);
                 setError(null);
@@ -429,11 +441,33 @@ function PageDropdown({
               className="flex-1 min-w-0 bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
             />
           </div>
+          <div className="px-1">
+            <textarea
+              value={notes}
+              rows={3}
+              disabled={busy}
+              aria-label="New tab notes"
+              placeholder={NOTES_PLACEHOLDER}
+              onChange={(e) => {
+                setNotes(e.target.value);
+                setError(null);
+              }}
+              className={notesField}
+            />
+          </div>
+          {(name.trim() || notes.trim()) && (
+            <div className="flex justify-end px-1">
+              <Button variant="primary" className="h-9 px-4 text-[13.5px] rounded-full" disabled={busy} onClick={() => void add(name)}>
+                {busy ? (notes.trim() ? "Tidying up..." : "Adding...") : "Add tab"}
+              </Button>
+            </div>
+          )}
           <div className="flex flex-wrap gap-1.5 px-2.5 pb-1">
             {PAGE_SUGGESTIONS.filter((x) => !used.has(x.toLowerCase())).map((x) => (
               <button
                 key={x}
                 type="button"
+                disabled={busy}
                 onClick={() => void add(x)}
                 className="inline-flex items-center h-8 px-2.5 rounded-full text-[13px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
               >
@@ -464,22 +498,42 @@ function PageTabRow({
 }: PageTabsProps) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [rename, setRename] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const addArea = useRef<HTMLDivElement>(null);
 
   const add = async (title: string) => {
     const next = title.trim();
-    if (!next) return;
+    if ((!next && !notes.trim()) || busy) return;
+    setBusy(true);
     try {
-      await onAdd(next);
+      await onAdd(next, notes);
       setAdding(false);
       setName("");
+      setNotes("");
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't add the tab.");
+    } finally {
+      setBusy(false);
     }
+  };
+  const cancelAdd = () => {
+    setAdding(false);
+    setName("");
+    setNotes("");
+    setError(null);
+  };
+  // Closes the empty add form once focus leaves both the name and the notes.
+  const blurAdd = (e: FocusEvent) => {
+    const to = e.relatedTarget as Node | null;
+    if (to && (to === nameRef.current || addArea.current?.contains(to))) return;
+    if (!name.trim() && !notes.trim() && !busy) setAdding(false);
   };
   const tabs = orderTabs(pages, pinnedId);
   const used = new Set(pages.map((p) => p.title.toLowerCase()));
@@ -599,9 +653,11 @@ function PageTabRow({
         })}
         {adding ? (
           <input
+            ref={nameRef}
             autoFocus
             value={name}
             maxLength={60}
+            disabled={busy}
             aria-label="New tab name"
             placeholder="Tab name"
             onChange={(e) => {
@@ -615,10 +671,10 @@ function PageTabRow({
               }
               if (e.key === "Escape") {
                 e.stopPropagation();
-                setAdding(false);
+                cancelAdd();
               }
             }}
-            onBlur={() => !name.trim() && setAdding(false)}
+            onBlur={blurAdd}
             className="h-7 max-md:h-9 w-[140px] max-md:w-[168px] px-2 max-md:px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
           />
         ) : (
@@ -628,19 +684,55 @@ function PageTabRow({
         )}
       </div>
       {adding && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {PAGE_SUGGESTIONS.filter((s) => !used.has(s.toLowerCase())).map((s) => (
-            <button
-              key={s}
-              type="button"
-              // Keeps the name field focused, so it doesn't close first.
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => void add(s)}
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] text-[12px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
-            >
-              {s}
-            </button>
-          ))}
+        <div ref={addArea} className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {PAGE_SUGGESTIONS.filter((s) => !used.has(s.toLowerCase())).map((s) => (
+              <button
+                key={s}
+                type="button"
+                disabled={busy}
+                // Keeps the name field focused, so it doesn't close first.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void add(s)}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] text-[12px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+          <textarea
+            value={notes}
+            rows={3}
+            disabled={busy}
+            aria-label="New tab notes"
+            placeholder={NOTES_PLACEHOLDER}
+            onChange={(e) => {
+              setNotes(e.target.value);
+              setError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void add(name);
+              }
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                cancelAdd();
+              }
+            }}
+            onBlur={blurAdd}
+            className={notesField}
+          />
+          {(name.trim() || notes.trim()) && (
+            <div className="flex justify-end gap-1.5">
+              <Button size="sm" variant="ghost" disabled={busy} onClick={cancelAdd}>
+                Cancel
+              </Button>
+              <Button size="sm" variant="primary" disabled={busy} onClick={() => void add(name)}>
+                {busy ? (notes.trim() ? "Tidying up..." : "Adding...") : "Add tab"}
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {error && <p className="orbit-meta text-[var(--p1-urgent)]">{error}</p>}
@@ -771,6 +863,30 @@ function userLabel(users: ReportUser[], email: string) {
  * rendered in Orbit's notes style and editable in place, plus its stage,
  * priority, project and owners.
  */
+/** "Tidied by AI · Undo" under a report or tab the AI just wrote, or a note that it couldn't. */
+function TidyLine({ note, onUndo }: { note: TidyNote | undefined; onUndo: () => void }) {
+  if (!note) return null;
+  return (
+    <p aria-live="polite" className="flex items-center gap-1.5 orbit-meta text-[var(--text-tertiary)]">
+      <Sparkles className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+      {note.kind === "tidied" ? (
+        <>
+          Tidied by AI ·
+          <button
+            type="button"
+            onClick={onUndo}
+            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline-offset-2 hover:underline cursor-pointer touch-manipulation max-md:py-1"
+          >
+            Undo
+          </button>
+        </>
+      ) : (
+        "Saved as written. AI tidy-up isn't available right now."
+      )}
+    </p>
+  );
+}
+
 export function ReportPanel({
   variant = "panel",
   report,
@@ -858,6 +974,47 @@ export function ReportPanel({
   useEffect(() => {
     if (tab !== OVERVIEW && !pages.some((p) => p.id === tab)) setTab(pinnedId ?? OVERVIEW);
   }, [tab, pages, pinnedId]);
+
+  // ---- AI tidy-up: a quiet line with Undo, this session only (lib/reportTidy) ----
+  const tidyNoteKey = page ? tidyKey.page(report.id, page.id) : tidyKey.report(report.id);
+  const tidyNote = useTidyNote(tidyNoteKey);
+  /** The user's own edit hides the line; a body that still matches the AI's (the editor echoing it) doesn't. */
+  const forgetTidy = (key: string, body?: string) => {
+    const note = getTidyNote(key);
+    if (!note) return;
+    // The editor rewrites Markdown spacing and bullet marks on load, so compare without them.
+    const loose = (s: string) => s.replace(/[\s*+\-_]+/g, "");
+    if (note.kind === "tidied" && body !== undefined && loose(body) === loose(note.tidied.body)) return;
+    clearTidyNote(key);
+  };
+  const undoTidy = () => {
+    const note = getTidyNote(tidyNoteKey);
+    if (note?.kind !== "tidied") return;
+    haptic("light");
+    clearTidyNote(tidyNoteKey);
+    if (page) onUpdatePage(report.id, page.id, { title: note.raw.title, body: note.raw.body });
+    else onUpdate(report.id, { title: note.raw.title, body: note.raw.body });
+  };
+  // "Saved as written" is said once: it goes when another report opens.
+  useEffect(() => clearRawNotesExcept(report.id), [report.id]);
+  /** A new tab: its notes are tidied first; on any failure they're saved as written. */
+  const addTab = async (name: string, notes: string) => {
+    const raw = { title: name.trim(), body: notes.trim() };
+    const asWritten = { title: raw.title || firstLine(raw.body, 60), body: raw.body };
+    let draft = asWritten;
+    let note: TidyNote | null = null;
+    if (raw.body && raw.body.length <= 20_000) {
+      const tidied = await tidyUp({ kind: "page", ...(raw.title ? { title: raw.title } : {}), text: raw.body });
+      if (!tidied) note = { kind: "raw" };
+      else {
+        draft = { title: tidied.title.slice(0, 60).trim() || asWritten.title, body: tidied.body };
+        if (tidied.changed) note = { kind: "tidied", raw: asWritten, tidied: draft };
+      }
+    }
+    const pageId = await onAddPage(report.id, draft.title, draft.body);
+    if (note) setTidyNote(tidyKey.page(report.id, pageId), note);
+    setTab(pageId);
+  };
 
   const copy = async () => {
     const text = page ? `# ${report.title}: ${page.title}\n\n${page.body}` : `# ${report.title}\n\n${report.body}`;
@@ -1001,6 +1158,7 @@ export function ReportPanel({
           value={title}
           rows={1}
           onChange={(e) => {
+            forgetTidy(tidyKey.report(report.id));
             setTitle(e.target.value);
             draft.current.title = e.target.value;
             if (timer.current) window.clearTimeout(timer.current);
@@ -1217,8 +1375,11 @@ export function ReportPanel({
             canPublish={!!project?.isPublic}
             reportHidden={report.hiddenFromPublic}
             onSelect={setTab}
-            onAdd={async (title) => setTab(await onAddPage(report.id, title))}
-            onRename={(pageId, title) => onUpdatePage(report.id, pageId, { title })}
+            onAdd={addTab}
+            onRename={(pageId, title) => {
+              forgetTidy(tidyKey.page(report.id, pageId));
+              onUpdatePage(report.id, pageId, { title });
+            }}
             onDelete={(pageId) => {
               setTab(pinnedId && pinnedId !== pageId ? pinnedId : OVERVIEW);
               onDeletePage(report.id, pageId);
@@ -1232,11 +1393,15 @@ export function ReportPanel({
               return onSetPagePublic(report.id, pageId, isPublic);
             }}
           />
+          <TidyLine note={tidyNote} onUndo={undoTidy} />
           {page ? (
             <NotesEditor
               key={`${report.id}:${page.id}`}
               value={page.body}
-              onChange={(body) => onUpdatePage(report.id, page.id, { body })}
+              onChange={(body) => {
+                forgetTidy(tidyKey.page(report.id, page.id), body);
+                onUpdatePage(report.id, page.id, { body });
+              }}
               upload={reportsApi.uploadFile}
               autoHeight
               placeholder="Write it down: what was fixed, how it was tested, screenshots as proof…"
@@ -1246,7 +1411,10 @@ export function ReportPanel({
             <NotesEditor
               key={report.id}
               value={report.body}
-              onChange={(body) => onUpdate(report.id, { body })}
+              onChange={(body) => {
+                forgetTidy(tidyKey.report(report.id), body);
+                onUpdate(report.id, { body });
+              }}
               upload={reportsApi.uploadFile}
               autoHeight
               placeholder="Describe it in markdown: steps, expected, actual, screenshots…"

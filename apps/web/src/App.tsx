@@ -380,7 +380,9 @@ export function App() {
           onMakeTask={makeTaskFromReport}
           pinned={isDesktop ? reportPinned : undefined}
           onTogglePin={isDesktop ? toggleReportPin : undefined}
-          onAddPage={async (reportId, title) => (await reportsData.addPage.mutateAsync({ reportId, title })).page.id}
+          onAddPage={async (reportId, title, body) =>
+            (await reportsData.addPage.mutateAsync({ reportId, title, body })).page.id
+          }
           onUpdatePage={(reportId, pageId, data) => reportsData.updatePage.mutate({ reportId, pageId, data })}
           onDeletePage={(reportId, pageId) => reportsData.deletePage.mutate({ reportId, pageId })}
           onPinPage={async (id, pageId) => {
