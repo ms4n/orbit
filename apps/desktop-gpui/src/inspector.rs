@@ -3,6 +3,7 @@
 pub(crate) mod attachments;
 mod details;
 mod notes;
+mod pages;
 
 use crate::*;
 use gpui_component::{
@@ -21,6 +22,7 @@ pub(crate) struct InspectorState {
     fields: Option<Fields>,
     menu: Option<&'static str>,
     details: bool,
+    pages: pages::PagesState,
 }
 
 struct Fields {
@@ -359,7 +361,8 @@ impl Orbit {
     }
 
     pub(crate) fn inspector_editing(&self, window: &Window, cx: &App) -> bool {
-        self.inspector_state.fields.as_ref().is_some_and(|f| {
+        self.page_editing(window, cx)
+            || self.inspector_state.fields.as_ref().is_some_and(|f| {
             f.editor.focus_handle(cx).is_focused(window)
                 || [&f.title, &f.url, &f.estimate, &f.label, &f.link, &f.subtask]
                     .into_iter()
@@ -372,6 +375,7 @@ impl Orbit {
 
     pub(crate) fn flush_inspector(&mut self, cx: &mut Context<Self>) {
         self.save_notes(cx);
+        self.flush_page(cx);
         if let Some(f) = self.inspector_state.fields.as_ref()
             && let Some(t) = self.task(&f.id)
         {
@@ -597,10 +601,19 @@ impl Orbit {
         self.sync_fields(&t, window, cx);
         let p = self.palette(cx);
         notes::install_typography(p, cx);
+        // Right under the title, like the report sheet: Notes, then any extra
+        // tabs, and the open tab's text; the rest of the task below it.
+        let tabs = self
+            .has_pages(&t)
+            .then(|| self.page_tabs(&t, p, window, cx));
         let f = self.inspector_state.fields.as_ref().unwrap();
         let project = items(&self.data, "projects")
             .iter()
             .find(|v| v["id"] == t["projectId"]);
+        let (tab_row, page_view) = match tabs {
+            Some((row, view)) => (Some(row), view),
+            None => (None, None),
+        };
         let form = column()
             .id(format!("inspector-form-{}", f.id))
             .flex_1()
@@ -618,12 +631,16 @@ impl Orbit {
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(self.labels_projects(&t, project, f, p, cx)),
+                    .children(tab_row),
             )
+            .child(match page_view {
+                Some(view) => view,
+                None => self.notes(f, p, window, cx).into_any_element(),
+            })
+            .child(self.labels_projects(&t, project, f, p, cx))
             .when(t["parentTaskId"].is_null(), |v| {
                 v.child(self.subtasks(&t, f, p, cx))
             })
-            .child(self.notes(f, p, window, cx))
             .child(self.details(&t, f, p, cx));
         column()
             .id("task-inspector")

@@ -285,3 +285,75 @@ fn removed_account_cannot_replay_pending_edits_against_another_workspace() -> Re
     fs::remove_dir_all(path)?;
     Ok(())
 }
+
+fn with_pages(pages: Value) -> Value {
+    let mut data = bootstrap("Task");
+    data["tasks"][0]["pages"] = pages;
+    data
+}
+
+#[test]
+fn tab_writes_change_the_tab_list_only() {
+    let mut data = with_pages(json!([{"id":"a","title":"Plan","sortOrder":0}]));
+    let path = "/api/v1/tasks/t/pages";
+    project_page(&mut data, "POST", path, &json!({"title":"Proof"}), &Value::Null, Some("local-1".into()));
+    project_page(&mut data, "PATCH", "/api/v1/tasks/t/pages/a", &json!({"title":"Plan B","body":"text"}), &Value::Null, None);
+    let task = &data["tasks"][0];
+    assert_eq!(task["title"], "Task");
+    assert_eq!(task["version"], 1);
+    assert_eq!(task["pages"][0]["title"], "Plan B");
+    assert!(task["pages"][0]["body"].is_null(), "lists carry no tab text");
+    assert_eq!(task["pages"][1]["id"], "local-1");
+    assert_eq!(task["pages"][1]["sortOrder"], 1);
+    // Deleting a tab never deletes the task.
+    project_page(&mut data, "DELETE", "/api/v1/tasks/t/pages/a", &Value::Null, &Value::Null, None);
+    assert_eq!(data["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(data["tasks"][0]["pages"].as_array().unwrap().len(), 1);
+    assert_eq!(page_target("/api/v1/tasks/t/pages/a"), Some(("t", Some("a"))));
+    assert_eq!(page_target("/api/v1/tasks/t"), None);
+    assert_eq!(page_target("/api/v1/tasks/t/complete?today=2026-12-16"), None);
+}
+
+#[test]
+fn offline_tab_writes_queue_and_follow_the_new_id() -> Result<()> {
+    let path = root();
+    let page = json!({"id":"p1","title":"Proof","sortOrder":0,"createdAt":"x","updatedAt":"x","body":""});
+    let (url, server) = server(vec![
+        (200, SESSION, with_pages(json!([]))),
+        (200, "", json!({"task":{"id":"t","title":"Task","version":1,"pages":[]}})),
+        (503, "", Value::Null),
+        (503, "", Value::Null),
+        (503, "", Value::Null),
+        (503, "", Value::Null),
+        (200, "", with_pages(json!([]))),
+        (201, "", json!({"page":page})),
+        (200, "", json!({"page":{"id":"p1","title":"Proof","sortOrder":0,"body":"Checked"}})),
+        (200, "", with_pages(json!([{"id":"p1","title":"Proof","sortOrder":0}]))),
+    ]);
+    let api = Api::connect(&url, path.clone())?;
+    api.bootstrap()?;
+    api.task_detail("t")?;
+    let queued = api.request("POST", "/api/v1/tasks/t/pages", json!({"title":"Proof"}))?;
+    assert_eq!(queued["queued"], true);
+    let offline = api.bootstrap()?;
+    assert_eq!(offline["_offline"], true);
+    assert_eq!(offline["tasks"][0]["title"], "Task");
+    let local = offline["tasks"][0]["pages"][0]["id"].as_str().unwrap().to_owned();
+    assert!(local.starts_with("local-"));
+    assert_eq!(offline["tasks"][0]["pages"][0]["title"], "Proof");
+    // The saved copy, with the new tab on it, while offline.
+    let detail = api.task_detail("t")?;
+    assert_eq!(detail["pages"][0]["id"], local.as_str());
+    assert_eq!(detail["pages"][0]["body"], "");
+    let edit = format!("/api/v1/tasks/t/pages/{local}");
+    api.request("PATCH", &edit, json!({"body":"Checked"}))?;
+    let synced = api.bootstrap()?;
+    assert_eq!(synced["_queued"], 0);
+    assert_eq!(synced["tasks"][0]["pages"][0]["id"], "p1");
+    let requests = server.join().unwrap();
+    assert!(requests[7].starts_with("POST /api/v1/tasks/t/pages "));
+    assert!(requests[8].starts_with("PATCH /api/v1/tasks/t/pages/p1 "), "{}", requests[8]);
+    assert!(requests[8].contains("\"body\":\"Checked\""));
+    fs::remove_dir_all(path)?;
+    Ok(())
+}

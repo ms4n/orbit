@@ -5,6 +5,8 @@ mod auth;
 mod store;
 mod sync;
 
+pub(crate) use sync::{page_target, project_page};
+
 use anyhow::{Context, Result, ensure};
 use reqwest::{
     Method, Url,

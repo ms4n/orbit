@@ -190,7 +190,11 @@ impl Orbit {
             self.flush_inspector(cx);
             self.auth_pending = true;
         }
-        if let Some(id) = path.strip_prefix("/api/v1/tasks/") {
+        if crate::data::page_target(path).is_some() {
+            // A tab write: the task's tab list changes, never the task row.
+            let local = (method == "POST").then(|| "pending".to_string());
+            crate::data::project_page(&mut self.data, method, path, &body, &Value::Null, local);
+        } else if let Some(id) = path.strip_prefix("/api/v1/tasks/") {
             if method == "PATCH" {
                 if let Some(t) = self.data["tasks"]
                     .as_array_mut()

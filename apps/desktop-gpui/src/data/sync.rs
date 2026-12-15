@@ -29,10 +29,15 @@ impl Mutation {
 
     // Offline task creation can be followed by edits, subtasks and bulk actions.
     // Rewrite only structural references, never note text or task titles.
+    // Tabs created offline are rewritten the same way in their own paths.
     fn replace_id(&mut self, local: &str, assigned: &str) {
-        if self.task_id() == local {
-            self.path = self.path.replacen(local, assigned, 1);
-        }
+        let (route, query) = self.path.split_once('?').unwrap_or((&self.path, ""));
+        let route = route
+            .split('/')
+            .map(|part| if part == local { assigned } else { part })
+            .collect::<Vec<_>>()
+            .join("/");
+        self.path = if query.is_empty() { route } else { format!("{route}?{query}") };
         if self.body["parentTaskId"] == local {
             self.body["parentTaskId"] = json!(assigned);
         }
@@ -46,6 +51,12 @@ impl Mutation {
     // Apply the pending intent over the last known server snapshot. The actual
     // row returned by the Worker takes precedence once a mutation has landed.
     fn project(&self, data: &mut Value, response: &Value) {
+        // A tab write changes the task's tab list only: never the task row.
+        if page_target(&self.path).is_some() {
+            let local = (self.method == "POST").then(|| self.local_id());
+            project_page(data, &self.method, &self.path, &self.body, response, local);
+            return;
+        }
         let labels = data["labels"].as_array().cloned().unwrap_or_default();
         let Some(tasks) = data["tasks"].as_array_mut() else {
             return;
@@ -106,6 +117,113 @@ impl Mutation {
     }
 }
 
+/// The task and tab of a tab write: Some((task, None)) for a new tab,
+/// Some((task, Some(tab))) for one tab, None for anything else.
+pub(crate) fn page_target(path: &str) -> Option<(&str, Option<&str>)> {
+    let rest = path.split('?').next()?.strip_prefix("/api/v1/tasks/")?;
+    let mut parts = rest.split('/');
+    let task = parts.next()?;
+    (parts.next()? == "pages").then_some(())?;
+    match (parts.next(), parts.next()) {
+        (None, _) => Some((task, None)),
+        (Some(page), None) if !page.is_empty() => Some((task, Some(page))),
+        _ => None,
+    }
+}
+
+/// Applies a tab write to the task's tab titles (lists carry no tab text).
+/// `local` is the id a new tab goes by until the server gives it one.
+pub(crate) fn project_page(
+    data: &mut Value,
+    method: &str,
+    path: &str,
+    body: &Value,
+    response: &Value,
+    local: Option<String>,
+) {
+    let Some((task_id, page)) = page_target(path) else {
+        return;
+    };
+    let Some(task) = data["tasks"]
+        .as_array_mut()
+        .and_then(|ts| ts.iter_mut().find(|t| t["id"] == task_id))
+    else {
+        return;
+    };
+    if !task["pages"].is_array() {
+        task["pages"] = json!([]);
+    }
+    let pages = task["pages"].as_array_mut().unwrap();
+    let summary = |page: &Value| {
+        let mut page = page.clone();
+        if let Some(map) = page.as_object_mut() {
+            map.remove("body");
+        }
+        page
+    };
+    match (method, page) {
+        ("POST", None) => {
+            let row = if response["page"].is_object() {
+                summary(&response["page"])
+            } else {
+                let next = pages.iter().filter_map(|p| p["sortOrder"].as_i64()).max().map_or(0, |n| n + 1);
+                json!({
+                    "id": local.unwrap_or_default(), "title": body["title"], "sortOrder": next,
+                    "createdAt": "", "updatedAt": "",
+                })
+            };
+            pages.retain(|p| p["id"] != row["id"]);
+            pages.push(row);
+        }
+        ("PATCH", Some(id)) => {
+            if let Some(row) = pages.iter_mut().find(|p| p["id"] == id) {
+                if response["page"].is_object() {
+                    *row = summary(&response["page"]);
+                } else {
+                    for key in ["title", "sortOrder"] {
+                        if !body[key].is_null() {
+                            row[key] = body[key].clone()
+                        }
+                    }
+                }
+            }
+        }
+        ("DELETE", Some(id)) => pages.retain(|p| p["id"] != id),
+        _ => {}
+    }
+    pages.sort_by(|a, b| {
+        (a["sortOrder"].as_i64(), s_of(a, "createdAt")).cmp(&(b["sortOrder"].as_i64(), s_of(b, "createdAt")))
+    });
+}
+
+/// A tab write still waiting to go out, over a task's full tabs.
+fn overlay_page(task: &mut Value, m: &Mutation) {
+    let Some((task_id, page)) = page_target(&m.path) else {
+        return;
+    };
+    if task["id"] != task_id {
+        return;
+    }
+    let mut data = json!({"tasks":[task.take()]});
+    project_page(&mut data, &m.method, &m.path, &m.body, &Value::Null, Some(m.local_id()));
+    *task = data["tasks"][0].take();
+    let id = page.map(str::to_owned).unwrap_or_else(|| m.local_id());
+    if let Some(row) = task["pages"]
+        .as_array_mut()
+        .and_then(|ps| ps.iter_mut().find(|p| p["id"] == id.as_str()))
+    {
+        if m.body["body"].is_string() {
+            row["body"] = m.body["body"].clone()
+        } else if row["body"].is_null() {
+            row["body"] = json!("")
+        }
+    }
+}
+
+fn s_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+
 fn patch(task: &mut Value, body: &Value, labels: &[Value]) {
     if let Some(changes) = body.as_object() {
         for (field, value) in changes {
@@ -164,7 +282,9 @@ impl Queue {
         for mutation in &self.pending {
             let id = mutation.task_id();
             let path = mutation.path.split('?').next().unwrap_or_default();
-            if let Some(tasks) = data["tasks"].as_array_mut() {
+            if page_target(path).is_none()
+                && let Some(tasks) = data["tasks"].as_array_mut()
+            {
                 if (mutation.method == "DELETE" || path.ends_with("/complete"))
                     && let Some(row) = tasks.iter().find(|row| row["id"] == id)
                 {
@@ -264,6 +384,18 @@ impl Api {
             // The editor can still be debouncing a draft on the UI thread.
             // Move it and publish its new id together, outside all network I/O.
             let assigning = done.path == "/api/v1/tasks" && direct != Some(&done.key);
+            // A tab made offline: later edits to it go to the id it was given.
+            if done.method == "POST"
+                && matches!(page_target(&done.path), Some((_, None)))
+                && let Some(assigned) = response["page"]["id"].as_str()
+            {
+                let local = done.local_id();
+                for next in &mut queue.pending {
+                    next.replace_id(&local, assigned);
+                }
+                queue.assigned.push_front((local, assigned.to_owned()));
+                queue.assigned.truncate(256);
+            }
             let draft_lock = assigning.then(|| self.shared.drafts.lock().unwrap());
             if assigning && let Some(assigned) = response["task"]["id"].as_str() {
                 let local = done.local_id();
@@ -288,6 +420,32 @@ impl Api {
             return Ok(json!({"conflict":true,"queued":true}));
         }
         Ok(last)
+    }
+
+    /// One task with its tabs' text (GET /api/v1/tasks/:id), kept on this
+    /// device for offline use, with tab writes still in the outbox applied
+    /// over it. Offline with no saved copy: Ok(Null).
+    pub fn task_detail(&self, id: &str) -> Result<Value> {
+        let email = self.active()?;
+        ensure!(!email.is_empty(), "No active account");
+        let name = format!("detail-{}-{}", hash(&email), hash(id));
+        let store = &self.shared.store;
+        let mut task = match self.json("GET", &format!("/api/v1/tasks/{id}"), &Value::Null, "") {
+            Ok(data) => {
+                store.save(&name, &data["task"])?;
+                data["task"].clone()
+            }
+            Err(e) if transient(&e) => store.read(&name)?,
+            Err(e) => return Err(e),
+        };
+        if task.is_null() {
+            return Ok(task);
+        }
+        let queue: Queue = store.read(&Queue::name(&email))?;
+        for m in &queue.pending {
+            overlay_page(&mut task, m);
+        }
+        Ok(task)
     }
 
     pub fn bootstrap(&self) -> Result<Value> {
