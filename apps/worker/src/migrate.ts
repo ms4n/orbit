@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { pgConnection } from "./db/pg-config";
@@ -65,7 +65,32 @@ export async function runMigrations(databaseUrl: string, dir = DEFAULT_DIR, log 
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+/**
+ * True when this file is the script node was asked to run. argv[1] is as
+ * typed (relative, through a symlink, without .js), so it is resolved and
+ * real-pathed first; anything that can't be resolved is not this file.
+ */
+function isCliEntry(): boolean {
+  const arg = process.argv[1];
+  if (!arg) return false;
+  let self: string;
+  try {
+    self = realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+  const resolved = resolve(arg);
+  for (const candidate of [resolved, `${resolved}.js`]) {
+    try {
+      if (realpathSync(candidate) === self) return true;
+    } catch {
+      // Not there under this name: try the next.
+    }
+  }
+  return false;
+}
+
+if (isCliEntry()) {
   const url = process.env.DATABASE_URL;
   if (!url) {
     console.error("[migrate] DATABASE_URL is not set");
