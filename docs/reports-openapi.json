@@ -45,6 +45,10 @@
     {
       "name": "Docs",
       "description": "This spec."
+    },
+    {
+      "name": "Writing",
+      "description": "Signed-in Orbit app only: tidy up and transcribe report text. Service keys get 403."
     }
   ],
   "paths": {
@@ -964,6 +968,193 @@
         }
       }
     },
+    "/api/v1/reports/compose": {
+      "post": {
+        "operationId": "composeReport",
+        "tags": [
+          "Writing"
+        ],
+        "summary": "Tidy up report text (signed-in app only)",
+        "description": "Turns raw typed or spoken text into a concise Markdown body and a title: grammar and spelling fixed, bullets and line breaks, nothing added. Saves nothing; the app then creates or updates the report or tab. Signed-in Orbit sessions only: service keys, MCP and API clients get 403, so their reports are never reformatted. Times out after 20 s.",
+        "security": [
+          {
+            "appSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComposeReportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The tidied title and body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComposeReportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "A service key or other Bearer token: `{\"error\":\"Only a person signed in to Orbit can use this.\"}`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "502": {
+            "description": "The AI provider failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No AI provider on this server: `{\"error\":\"AI formatting isn't set up on this server.\"}`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The AI provider took longer than 20 s.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/transcribe": {
+      "post": {
+        "operationId": "transcribeReport",
+        "tags": [
+          "Writing"
+        ],
+        "summary": "Speech to text for a report (signed-in app only)",
+        "description": "Transcribes a recording (webm, mp4, ogg or wav, up to 10 MB, the same as the assistant's voice input) and returns the text. Runs no command and saves nothing. Signed-in Orbit sessions only.",
+        "security": [
+          {
+            "appSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "audio"
+                ],
+                "properties": {
+                  "audio": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The transcript.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscribeReportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "A service key or other Bearer token: `{\"error\":\"Only a person signed in to Orbit can use this.\"}`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "422": {
+            "description": "Nothing could be heard in the recording.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The speech to text provider failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Speech to text isn't set up on this server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/public/reports": {
       "get": {
         "operationId": "getPublicBoard",
@@ -1124,6 +1315,12 @@
         "scheme": "bearer",
         "bearerFormat": "orb_<32 hex>",
         "description": "A service key from Settings > Reports > API key (scopes reports:read and reports:write)."
+      },
+      "appSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "orbit_session",
+        "description": "A person signed in to the Orbit app. Not available to service keys, MCP or other API clients."
       }
     },
     "parameters": {
@@ -2135,6 +2332,72 @@
           "sentAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "ComposeReportRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "report",
+              "page"
+            ],
+            "description": "`report` for a new bug report or feature request, `page` for a tab on one."
+          },
+          "type": {
+            "$ref": "#/components/schemas/ReportType",
+            "description": "Required when kind is `report`."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "The title the person typed, if any."
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000,
+            "description": "Raw typed or spoken text."
+          }
+        }
+      },
+      "ComposeReportResult": {
+        "type": "object",
+        "required": [
+          "title",
+          "body",
+          "changed"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Report title (at most 120 characters, sentence case) or tab title (at most 60; the given one or a short suggestion)."
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown."
+          },
+          "changed": {
+            "type": "boolean",
+            "description": "False when the text comes back as sent: nothing to tidy, or the result dropped too much and was refused."
+          }
+        }
+      },
+      "TranscribeReportResult": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
           }
         }
       }

@@ -164,6 +164,8 @@ export ORBIT_KEY=orb_your_key_here
 | `GET` | `/api/v1/reports/users` | read | [List users](#list-users) |
 | `POST` | `/api/v1/reports/files` | write | [Upload a screenshot](#upload-a-screenshot) |
 | `GET` | `/api/v1/reports/files/{id}/{name}` | read | Download an uploaded file |
+| `POST` | `/api/v1/reports/compose` | app only | [Tidy up report text](#app-only-tidy-up-and-transcribe) |
+| `POST` | `/api/v1/reports/transcribe` | app only | [Speech to text](#app-only-tidy-up-and-transcribe) |
 | `GET` | `/api/public/reports` | none | [Public board](#public-endpoints) |
 | `GET` | `/api/public/report-files/{id}/{name}` | none | [Public screenshot](#public-endpoints) |
 
@@ -434,6 +436,27 @@ curl -s -X POST "$ORBIT_URL/api/v1/reports/files" \
 ```
 
 A JSON upload is a third larger than the file because of base64. A screenshot linked from a report is public only while that report (or a public tab that links to it) is on In the Works.
+
+### App only: tidy up and transcribe
+
+These two power smart report writing in the Orbit app (web, phone and desktop). They need a person signed in to Orbit; every service key or other `Bearer` token gets `403` with `{"error":"Only a person signed in to Orbit can use this."}`. Reports filed through this API, MCP or a service key are never reformatted. Neither endpoint saves anything.
+
+`POST /api/v1/reports/compose` takes raw typed or spoken text and returns a concise Markdown version: grammar and spelling fixed, short lines and bullets, headings only when the text has distinct parts, code and errors in fenced blocks. It keeps every fact, number, name, link and error message and adds nothing.
+
+```json
+{ "kind": "report", "type": "bug", "title": "", "text": "so um when i click export on the invoices page nothing happens, chrome 131" }
+```
+
+| Field | Rules |
+| --- | --- |
+| `kind` | `report` (a new bug report or feature request) or `page` (a tab on one) |
+| `type` | `bug` or `feature`; required when `kind` is `report` |
+| `title` | Optional, up to 300 characters |
+| `text` | 1 to 20,000 characters (body up to 64 KB) |
+
+`200` answers `{ "title", "body", "changed" }`. A report title is at most 120 characters, sentence case and specific; a tab title at most 60 (the one given, or a short suggestion). `changed` is `false` when the text comes back as sent: for a long input whose tidied body lost more than 60% of it, the server refuses the result. Errors: `400` for an invalid body, `503` `{"error":"AI formatting isn't set up on this server."}` with no AI provider, `502` when the provider fails and `504` after 20 s.
+
+`POST /api/v1/reports/transcribe` takes multipart field `audio` (webm, mp4, ogg or wav, up to 10 MB, as for the assistant's voice input) and answers `{ "text": "..." }`. It runs no assistant command. `503` when speech to text isn't configured.
 
 ### Public endpoints
 
