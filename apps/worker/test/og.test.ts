@@ -54,7 +54,13 @@ describe("link preview helpers", () => {
 });
 
 describe("link preview routes", { skip: !process.env.TEST_DATABASE_URL && "TEST_DATABASE_URL is not set" }, () => {
-  const url = process.env.TEST_DATABASE_URL ?? "postgres://unused";
+  // Its own database: this suite truncates the report tables, which would
+  // wipe rows other test files are using while they run in parallel.
+  const baseUrl = process.env.TEST_DATABASE_URL ?? "postgres://unused";
+  const target = new URL(baseUrl);
+  const ogDbName = `${target.pathname.slice(1) || "orbit_test"}_og`;
+  target.pathname = `/${ogDbName}`;
+  const url = target.toString();
   const pool = createPool(url);
   const db = createDb(pool);
   const staticDir = mkdtempSync(join(tmpdir(), "orbit-og-"));
@@ -72,6 +78,14 @@ describe("link preview routes", { skip: !process.env.TEST_DATABASE_URL && "TEST_
   const now = "2026-12-15T13:58:00.000Z";
 
   before(async () => {
+    const admin = createPool(baseUrl);
+    try {
+      await admin.query(`CREATE DATABASE "${ogDbName}"`);
+    } catch (err) {
+      if ((err as { code?: string }).code !== "42P04") throw err; // already exists
+    } finally {
+      await admin.end();
+    }
     await runMigrations(url, undefined, () => {});
     await db.execute(sql`TRUNCATE report_projects, reports, report_pages CASCADE`);
     await db.execute(sql`INSERT INTO report_projects (id, name, color, is_public, sort_order, created_at, updated_at) VALUES
