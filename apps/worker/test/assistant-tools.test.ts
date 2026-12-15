@@ -1,0 +1,380 @@
+/**
+ * The assistant's newer tools (task-tools-extra.ts, the extended create_task,
+ * update_task and list_tasks, and the report tool additions) against a real
+ * Postgres, plus the agent wiring with a scripted chat provider.
+ *
+ *   TEST_DATABASE_URL=postgres://... node --import tsx --test test/assistant-tools.test.ts
+ */
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { createDb, createPool } from "../src/db/client";
+import { AccountDb } from "../src/db/account-db";
+import type { Env } from "../src/env";
+import { runMigrations } from "../src/migrate";
+import { ProjectService } from "../src/services/project-service";
+import { TaskService } from "../src/services/task-service";
+import { ReportService } from "../src/services/report-service";
+import { createToolExecutor } from "../src/assistant/tools";
+import { EXTRA_TASK_TOOL_NAMES, createExtraTaskToolExecutor, localDate, localTimeToUtc, recurrenceFromArg } from "../src/assistant/task-tools-extra";
+import { createReportToolExecutor } from "../src/assistant/report-tools";
+import { runAssistant } from "../src/assistant/agent";
+import type { AssistantAction, ChatProvider, ToolCall, ToolLoopInput, ToolResult } from "../src/assistant/types";
+
+const DATABASE_URL = process.env.TEST_DATABASE_URL;
+const skip = !DATABASE_URL && "TEST_DATABASE_URL is not set";
+
+const TODAY = "2026-12-16";
+const TZ = "Asia/Kolkata";
+
+describe("localTimeToUtc", () => {
+  test("converts local wall time in the user's zone, DST included", () => {
+    assert.equal(localTimeToUtc("2026-12-16T17:00", "Asia/Kolkata")?.toISOString(), "2026-12-16T11:30:00.000Z");
+    assert.equal(localTimeToUtc("2026-01-15T09:00", "America/New_York")?.toISOString(), "2026-01-15T14:00:00.000Z");
+    assert.equal(localTimeToUtc("2026-07-01T09:00", "America/New_York")?.toISOString(), "2026-07-01T13:00:00.000Z");
+    assert.equal(localTimeToUtc("2026-07-01T09:00Z", "America/New_York")?.toISOString(), "2026-07-01T09:00:00.000Z");
+    assert.equal(localTimeToUtc("2026-07-01T09:00", "Not/AZone")?.toISOString(), "2026-07-01T09:00:00.000Z");
+    assert.equal(localTimeToUtc("5pm", "UTC"), null);
+  });
+
+  test("recurrenceFromArg stores the app's rule format", () => {
+    assert.equal(recurrenceFromArg(undefined), undefined);
+    assert.equal(recurrenceFromArg(null), null);
+    assert.deepEqual(JSON.parse(recurrenceFromArg({ freq: "weekly" })!), { freq: "weekly", interval: 1, mode: "scheduled" });
+    assert.throws(() => recurrenceFromArg({ freq: "yearly" }), /recurrence/);
+  });
+});
+
+describe("assistant task and report tools", { skip }, () => {
+  const pool = createPool(DATABASE_URL ?? "postgres://unused");
+  const DB = createDb(pool);
+  const run = Date.now().toString(36);
+  const OWNER = `assist-owner-${run}@example.com`;
+  const SECOND = `assist-second-${run}@example.com`;
+  const env = {
+    DB,
+    APP_URL: "https://orbit.test",
+    OWNER_EMAIL: OWNER,
+    ALLOWED_EMAILS: SECOND,
+  } as unknown as Env;
+  const dbA = new AccountDb(DB, `acct-a-${run}`);
+  const dbB = new AccountDb(DB, `acct-b-${run}`);
+
+  /** One command's executors for account `db`, sharing its action list (like runAssistant). */
+  async function tools(db: AccountDb) {
+    const projSvc = new ProjectService(db);
+    const projects = await projSvc.listProjects();
+    const basic = createToolExecutor(db, projects, TODAY, [], TZ);
+    // One action list for both, as runAssistant does.
+    const extra = createExtraTaskToolExecutor(db, { today: TODAY, timezone: TZ, projects, categories: [], actions: basic.actions });
+    const call = async (name: string, args: Record<string, unknown>): Promise<ToolResult> =>
+      EXTRA_TASK_TOOL_NAMES.has(name) ? extra.execute({ name, args }) : basic.execute({ name, args });
+    return { call, actions: basic.actions };
+  }
+  const out = (r: ToolResult) => r.output as Record<string, unknown>;
+
+  before(async () => {
+    await runMigrations(DATABASE_URL!, undefined, () => {});
+  });
+
+  after(async () => {
+    await pool.end();
+  });
+
+  test("create_task: subtask, repeat, time, reminder, labels and section", async () => {
+    const projSvc = new ProjectService(dbA);
+    const project = await projSvc.createProject({ name: "Home", color: "#8E8E93" });
+    await projSvc.createSection({ projectId: project.id, name: "Garden" });
+    const { call, actions } = await tools(dbA);
+
+    const parent = await call("create_task", { title: "plan the party", projectName: "Home" });
+    assert.equal(parent.ok, true, JSON.stringify(parent.output));
+    const parentId = String(out(parent).id);
+
+    const child = await call("create_task", {
+      title: "water the plants",
+      projectName: "Home",
+      section: "Garden",
+      parentTaskId: parentId,
+      scheduledDate: "2099-01-05",
+      scheduledTime: "17:00",
+      recurrence: { freq: "weekly", interval: 2 },
+      remindAt: "2099-01-05T17:00",
+      labels: ["outdoor"],
+    });
+    assert.equal(child.ok, true, JSON.stringify(child.output));
+    assert.equal(out(child).remindAt, "2099-01-05T11:30:00.000Z");
+
+    const task = (await new TaskService(dbA).getTaskById(String(out(child).id)))!;
+    assert.equal(task.parentTaskId, parentId);
+    assert.equal(task.scheduledTime, "17:00");
+    assert.deepEqual(JSON.parse(task.recurrenceRule!), { freq: "weekly", interval: 2, mode: "scheduled" });
+    assert.deepEqual(task.labels.map((l) => l.name), ["outdoor"]);
+    assert.ok(task.sectionId);
+    const reminders = await projSvc.listPendingReminders(task.id);
+    assert.equal(reminders.length, 1);
+
+    const types = actions.map((a) => a.type);
+    assert.deepEqual(types, ["created", "created", "reminder_set"]);
+    assert.equal((actions[1] as { parentTaskId?: string }).parentTaskId, parentId);
+
+    // A reminder in the past: the task still lands, the model hears why.
+    const late = await call("create_task", { title: "too late", remindAt: "2020-01-01T09:00" });
+    assert.equal(late.ok, true);
+    assert.match(String(out(late).reminderError), /already passed/);
+
+    // An unknown section is a clear error that lists the real ones.
+    const bad = await call("create_task", { title: "x", projectName: "Home", section: "Attic" });
+    assert.equal(bad.ok, false);
+    assert.match(JSON.stringify(bad.output), /Garden/);
+  });
+
+  test("update_task: appendNotes, labels, repeat off, parent, and undo info", async () => {
+    const { call, actions } = await tools(dbA);
+    const created = await call("create_task", {
+      title: "renew passport",
+      notes: "bring photos",
+      scheduledDate: "2026-12-20",
+      recurrence: { freq: "monthly" },
+      labels: ["admin", "errands"],
+    });
+    const id = String(out(created).id);
+    const updated = await call("update_task", {
+      taskId: id,
+      appendNotes: "and the old passport",
+      scheduledDate: "2026-12-22",
+      recurrence: null,
+      addLabels: ["urgent"],
+      removeLabels: ["errands"],
+    });
+    assert.equal(updated.ok, true, JSON.stringify(updated.output));
+    const task = (await new TaskService(dbA).getTaskById(id))!;
+    assert.equal(task.description, "bring photos\n\nand the old passport");
+    assert.equal(task.recurrenceRule, null);
+    assert.deepEqual(task.labels.map((l) => l.name).sort(), ["admin", "urgent"]);
+    const last = actions.at(-1) as { type: string; previous?: Record<string, unknown> };
+    assert.equal(last.type, "updated");
+    assert.deepEqual(last.previous, { scheduledDate: "2026-12-20" });
+
+    const self = await call("update_task", { taskId: id, parentTaskId: id });
+    assert.equal(self.ok, false);
+  });
+
+  test("list_tasks: agenda, overdue, upcoming, subtasks, completed by day, trash, saved view", async () => {
+    const db = new AccountDb(DB, `acct-list-${run}`);
+    const { call } = await tools(db);
+    const mk = async (args: Record<string, unknown>) => String(out(await call("create_task", args)).id);
+    const overdue = await mk({ title: "overdue one", scheduledDate: "2026-12-10" });
+    await mk({ title: "today one", scheduledDate: TODAY, priority: 1 });
+    await mk({ title: "due soon", deadline: "2026-12-18" });
+    await mk({ title: "later one", scheduledDate: "2026-12-30" });
+    await mk({ title: "waiting one", status: "waiting" });
+    const parent = await mk({ title: "parent" });
+    await mk({ title: "child a", parentTaskId: parent });
+    const done = await mk({ title: "finished thing" });
+    await call("complete_task", { taskId: done });
+    const trashed = await mk({ title: "binned" });
+    await call("delete_task", { taskId: trashed });
+
+    const agenda = out(await call("list_tasks", { view: "agenda" })) as Record<string, Array<{ title: string }>>;
+    assert.deepEqual(agenda.overdue!.map((t) => t.title), ["overdue one"]);
+    assert.deepEqual(agenda.scheduledToday!.map((t) => t.title), ["today one"]);
+    assert.deepEqual(agenda.dueSoon!.map((t) => t.title), ["due soon"]);
+    assert.deepEqual(agenda.waiting!.map((t) => t.title), ["waiting one"]);
+
+    const titles = async (args: Record<string, unknown>) =>
+      ((await call("list_tasks", args)).output as Array<{ title: string }>).map((t) => t.title);
+    assert.deepEqual(await titles({ view: "overdue" }), ["overdue one"]);
+    assert.deepEqual(await titles({ view: "upcoming" }), ["later one"]);
+    assert.deepEqual(await titles({ view: "today", parentTaskId: parent }), ["child a"]);
+    assert.deepEqual(await titles({ view: "trash" }), ["binned"]);
+
+    const day = localDate(new Date().toISOString(), TZ);
+    assert.deepEqual(await titles({ view: "completed", completedFrom: day, completedTo: day }), ["finished thing"]);
+    assert.deepEqual(await titles({ view: "completed", completedFrom: "2000-01-01", completedTo: "2000-01-02" }), []);
+
+    await new ProjectService(db).createSavedView({
+      name: "Urgent",
+      filterAst: { kind: "group", version: 1, logic: "AND", children: [{ kind: "condition", field: "priority", op: "eq", value: 1 }] },
+    });
+    assert.deepEqual(await titles({ view: "today", savedView: "urgent" }), ["today one"]);
+    const missing = await call("list_tasks", { view: "today", savedView: "nope" });
+    assert.equal(missing.ok, false);
+    assert.match(JSON.stringify(missing.output), /Urgent/);
+    void overdue;
+  });
+
+  test("reopen_task and restore_task, scoped to the account", async () => {
+    const { call, actions } = await tools(dbA);
+    const id = String(out(await call("create_task", { title: "file taxes" })).id);
+    await call("complete_task", { taskId: id });
+    const reopened = await call("reopen_task", { taskId: id });
+    assert.equal(reopened.ok, true);
+    assert.equal(out(reopened).status, "open");
+
+    await call("delete_task", { taskId: id });
+    const restored = await call("restore_task", { taskId: id });
+    assert.equal(restored.ok, true);
+    assert.equal((await new TaskService(dbA).getTaskById(id))?.deletedAt, null);
+    assert.deepEqual(actions.slice(-4).map((a) => a.type), ["completed", "reopened", "deleted", "restored"]);
+
+    // Account B can't see or touch it.
+    const other = await tools(dbB);
+    assert.equal((await other.call("reopen_task", { taskId: id })).ok, false);
+    assert.equal((await other.call("restore_task", { taskId: id })).ok, false);
+    assert.equal(other.actions.length, 0);
+  });
+
+  test("bulk_update_tasks: moves everything overdue, records undo, never crosses accounts", async () => {
+    const db = new AccountDb(DB, `acct-bulk-${run}`);
+    const { call, actions } = await tools(db);
+    const a = String(out(await call("create_task", { title: "late a", scheduledDate: "2026-12-01" })).id);
+    const b = String(out(await call("create_task", { title: "late b", scheduledDate: "2026-12-14", priority: 2 })).id);
+    const fine = String(out(await call("create_task", { title: "on time", scheduledDate: "2026-12-20" })).id);
+    const otherAccountTask = (await new TaskService(dbB).createTask({ title: "b's task", status: "open", priority: 3, scheduledDate: "2026-12-01" })).id;
+
+    const res = await call("bulk_update_tasks", { selection: "overdue", set: { scheduledDate: "2026-12-17" } });
+    assert.equal(res.ok, true, JSON.stringify(res.output));
+    assert.equal(out(res).count, 2);
+    const svc = new TaskService(db);
+    assert.equal((await svc.getTaskById(a))?.scheduledDate, "2026-12-17");
+    assert.equal((await svc.getTaskById(b))?.scheduledDate, "2026-12-17");
+    assert.equal((await svc.getTaskById(fine))?.scheduledDate, "2026-12-20");
+    assert.equal((await new TaskService(dbB).getTaskById(otherAccountTask))?.scheduledDate, "2026-12-01");
+
+    const bulk = actions.at(-1) as Extract<AssistantAction, { type: "bulk_updated" }>;
+    assert.equal(bulk.type, "bulk_updated");
+    assert.equal(bulk.count, 2);
+    assert.deepEqual(
+      bulk.previous.sort((x, y) => x.taskId.localeCompare(y.taskId)),
+      [
+        { taskId: a, scheduledDate: "2026-12-01" },
+        { taskId: b, scheduledDate: "2026-12-14" },
+      ].sort((x, y) => x.taskId.localeCompare(y.taskId))
+    );
+
+    // Ids from another account are ignored, not changed.
+    const ids = await call("bulk_update_tasks", { taskIds: [otherAccountTask, fine], set: { priority: 1 } });
+    assert.equal(out(ids).count, 1);
+    assert.equal((await new TaskService(dbB).getTaskById(otherAccountTask))?.priority, 3);
+
+    assert.equal((await call("bulk_update_tasks", { selection: "overdue", set: {} })).ok, false);
+    assert.equal((await call("bulk_update_tasks", { set: { priority: 1 } })).ok, false);
+    const none = await call("bulk_update_tasks", { selection: "overdue", set: { scheduledDate: "2026-12-18" } });
+    assert.equal(out(none).count, 0);
+  });
+
+  test("set_reminder adds and clears; manage_project renames, adds a section, archives", async () => {
+    const db = new AccountDb(DB, `acct-misc-${run}`);
+    const projSvc = new ProjectService(db);
+    await projSvc.createProject({ name: "Work", color: "#8E8E93" });
+    const { call, actions } = await tools(db);
+    const id = String(out(await call("create_task", { title: "call mom" })).id);
+    const set = await call("set_reminder", { taskId: id, at: "2099-03-01T09:30" });
+    assert.equal(set.ok, true, JSON.stringify(set.output));
+    assert.equal(out(set).remindAt, "2099-03-01T04:00:00.000Z");
+    assert.equal((await projSvc.listPendingReminders(id)).length, 1);
+    const cleared = await call("set_reminder", { taskId: id, clear: true });
+    assert.equal(out(cleared).removed, 1);
+    assert.equal((await projSvc.listPendingReminders(id)).length, 0);
+    assert.equal((await call("set_reminder", { taskId: id, at: "tomorrow" })).ok, false);
+
+    const renamed = await call("manage_project", { project: "work", rename: "Day Job", addSection: "Meetings" });
+    assert.equal(renamed.ok, true, JSON.stringify(renamed.output));
+    const [p] = await projSvc.listProjects();
+    assert.equal(p?.name, "Day Job");
+    assert.deepEqual((await projSvc.listSections(p!.id)).map((s) => s.name), ["Meetings"]);
+    const archived = await call("manage_project", { project: "Day Job", archive: true });
+    assert.equal(archived.ok, true);
+    assert.equal((await projSvc.listProjects()).length, 0);
+    assert.ok(actions.some((a) => a.type === "project_updated" && "archived" in a && a.archived));
+
+    const activity = await call("get_activity", { source: "assistant", limit: 5 });
+    const entries = activity.output as Array<{ source: string; summary: string }>;
+    assert.ok(entries.length > 0);
+    assert.ok(entries.every((e) => e.source === "assistant"));
+    assert.ok(entries.some((e) => e.summary.includes("call mom")));
+  });
+
+  test("report tools: owners, private only, timeline, owner filter", async () => {
+    const actions: AssistantAction[] = [];
+    const { execute } = createReportToolExecutor(env, `assistant:${OWNER}`, actions, () => {});
+    const created = await execute({ name: "create_report", args: { type: "bug", title: `Export button broken ${run}` } });
+    assert.equal(created.ok, true, JSON.stringify(created.output));
+    const number = String(out(created).number);
+    const svc = new ReportService(env);
+    assert.equal((await svc.get(number)).hiddenFromPublic, true);
+
+    const owned = await execute({ name: "update_report", args: { ref: number, owners: [SECOND], status: "in_progress" } });
+    assert.equal(owned.ok, true, JSON.stringify(owned.output));
+    assert.deepEqual((await svc.get(number)).owners, [SECOND]);
+    const unknown = await execute({ name: "update_report", args: { ref: number, owners: ["nobody@example.com"] } });
+    assert.equal(unknown.ok, false);
+
+    const found = await execute({ name: "find_reports", args: { owner: SECOND } });
+    assert.ok((found.output as Array<{ number: number }>).some((r) => String(r.number) === number));
+
+    const full = out(await execute({ name: "get_report", args: { ref: number } }));
+    assert.deepEqual(full.owners, [SECOND]);
+    const timeline = full.timeline as Array<{ status: string }>;
+    assert.deepEqual(timeline.map((e) => e.status).slice(-1), ["in_progress"]);
+
+    // Never public: false is refused before anything is written.
+    const pub = await execute({ name: "update_report", args: { ref: number, private: false } });
+    assert.equal(pub.ok, false);
+    assert.match(JSON.stringify(pub.output), /can't make a report public/);
+
+    // A person made it public; the assistant may make it private again.
+    await svc.update(number, { hiddenFromPublic: false }, { byPerson: true });
+    const priv = await execute({ name: "update_report", args: { ref: number, private: true } });
+    assert.equal(priv.ok, true, JSON.stringify(priv.output));
+    assert.equal((await svc.get(number)).hiddenFromPublic, true);
+
+    // Tabs: same rule.
+    await execute({ name: "add_report_page", args: { ref: number, title: "Notes", body: "hi" } });
+    const report = await svc.get(number);
+    await svc.updatePage(report.id, "Notes", { isPublic: true }, { byPerson: true });
+    const tabPub = await execute({ name: "update_report_page", args: { ref: number, page: "Notes", private: false } });
+    assert.equal(tabPub.ok, false);
+    const tabPriv = await execute({ name: "update_report_page", args: { ref: number, page: "Notes", private: true } });
+    assert.equal(tabPriv.ok, true, JSON.stringify(tabPriv.output));
+    assert.equal((await svc.get(number)).pages[0]?.isPublic, false);
+  });
+
+  test("runAssistant offers the new tools and routes them; prompt carries the routing rules", async () => {
+    const db = new AccountDb(DB, `acct-agent-${run}`);
+    await new TaskService(db).createTask({ title: "old thing", status: "open", priority: 3, scheduledDate: "2026-12-01" });
+    let seen: ToolLoopInput | null = null;
+    const results: ToolResult[] = [];
+    const script: ToolCall[] = [
+      { name: "bulk_update_tasks", args: { selection: "overdue", set: { scheduledDate: "2026-12-17" } } },
+      { name: "list_tasks", args: { view: "agenda" } },
+    ];
+    const chat: ChatProvider = {
+      id: "fake",
+      model: "fake-1",
+      async runToolLoop(input) {
+        seen = input;
+        for (const c of script) results.push(await input.execute(c));
+        return { reply: "moved 1 task to thu, dec 17" };
+      },
+    };
+    const res = await runAssistant(db, chat, {
+      text: "move everything overdue to tomorrow",
+      today: TODAY,
+      timezone: TZ,
+      reports: { env: env as never, userEmail: OWNER },
+    });
+    const input = seen as unknown as ToolLoopInput;
+    const names = input.tools.map((t) => t.name);
+    for (const n of ["bulk_update_tasks", "reopen_task", "restore_task", "set_reminder", "manage_project", "get_activity", "find_similar_reports"]) {
+      assert.ok(names.includes(n), `missing tool ${n}`);
+    }
+    assert.equal(new Set(names).size, names.length, "tool names are unique");
+    assert.match(input.system, /what free text is/);
+    assert.match(input.system, /find_similar_reports first/);
+    assert.ok(results.every((r) => r.ok), JSON.stringify(results));
+    assert.deepEqual(res.actions.map((a) => a.type), ["bulk_updated"]);
+    const agenda = results[1]!.output as { overdue: unknown[]; scheduledToday: unknown[] };
+    assert.equal(agenda.overdue.length, 0);
+  });
+});
