@@ -20,7 +20,7 @@ export default defineConfig({
       workbox: {
         // Server routes must reach the worker: the offline fallback would
         // answer them with the app shell (sign-in would just reload the page).
-        navigateFallbackDenylist: [/^\/auth\//, /^\/api\//, /^\/mcp/, /^\/\.well-known\//],
+        navigateFallbackDenylist: [/^\/auth\//, /^\/api\//, /^\/mcp/, /^\/\.well-known\//, /^\/docs\//, /^\/llms\.txt$/],
       },
       includeAssets: ["orbit-icon.png", "apple-touch-icon.png", "icons/*.png"],
       manifest: {
@@ -50,6 +50,8 @@ export default defineConfig({
       "/auth": API_URL,
       "/mcp": API_URL,
       "/.well-known": API_URL,
+      "/docs": API_URL,
+      "/llms.txt": API_URL,
     },
   },
 });

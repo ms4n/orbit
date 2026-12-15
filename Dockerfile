@@ -35,6 +35,8 @@ COPY --from=build /out/package.json apps/worker/package.json
 COPY --from=build /app/apps/worker/dist apps/worker/dist
 COPY --from=build /app/apps/web/dist apps/web/dist
 COPY migrations-pg migrations-pg
+# Served as /docs/*.md, /llms.txt and /api/v1/reports/openapi.json.
+COPY docs docs
 USER node
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
