@@ -1,4 +1,6 @@
 import type { AccountDb } from "./db/account-db";
+import type { Db } from "./db/client";
+import type { FileStore } from "./storage";
 
 export interface SessionUser {
   email: string;
@@ -6,11 +8,15 @@ export interface SessionUser {
   picture?: string;
 }
 
+/**
+ * What every request sees as `c.env`: settings read from process.env once at
+ * startup (src/config.ts), plus the database and file store built from them.
+ */
 export interface Env {
-  DB: D1Database;
-  /** Note attachments (optional: uploads return 501 without it). */
-  FILES?: R2Bucket;
-  ASSETS?: Fetcher;
+  /** Drizzle on the Postgres pool (DATABASE_URL). */
+  DB: Db;
+  /** Note attachments and report screenshots in S3 (S3_BUCKET; uploads return 501 without it). */
+  FILES?: FileStore;
   APP_URL: string;
   OWNER_EMAIL: string;
   /** More Google accounts allowed to sign in, comma or space separated. Each has its own separate data. */
@@ -18,6 +24,11 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   SESSION_SECRET: string;
+  /**
+   * Passkeys' relying party id: APP_URL's host or a parent domain of it
+   * (production: orbit.liwip.com). Unset: passkeys are off.
+   */
+  PASSKEY_RP_ID?: string;
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   DEV_BYPASS_AUTH?: string;
@@ -42,6 +53,8 @@ export interface AppVariables {
   accountId: string;
   /** Database handle bound to the active account: use it for all data access. */
   db: AccountDb;
+  /** Set when an API token (not a browser session) made the request: idempotency keys are kept per token. */
+  apiTokenId?: string;
 }
 
 export type AppBindings = {

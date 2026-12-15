@@ -1,0 +1,298 @@
+import { z } from "zod";
+
+/**
+ * Bug reports and feature requests: one board shared by everyone who can
+ * sign in to Orbit (not per account, unlike tasks). Bodies are markdown,
+ * usually written by a teammate's AI and sent in through the API or MCP.
+ *
+ * Projects can be marked public: their reports (minus owners, reporter and
+ * any email addresses) show on the public notice board at /board.
+ */
+
+export const REPORT_TYPES = ["bug", "feature"] as const;
+export const REPORT_STATUSES = ["new", "in_progress", "done"] as const;
+export const REPORT_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
+
+export type ReportType = (typeof REPORT_TYPES)[number];
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+export type ReportPriority = (typeof REPORT_PRIORITIES)[number];
+
+export const REPORT_STATUS_LABELS: Record<ReportStatus, string> = {
+  new: "New",
+  in_progress: "In progress",
+  done: "Done",
+};
+
+export const REPORT_TYPE_LABELS: Record<ReportType, { one: string; many: string }> = {
+  bug: { one: "Bug report", many: "Bug Reports" },
+  feature: { one: "Feature request", many: "Feature Requests" },
+};
+
+export const REPORT_TARGET_PRESETS = ["This week", "Next week", "This month", "Later"] as const;
+
+/** Days a report can sit untouched in New before showing a quiet stale cue. */
+export const REPORT_STALE_DAYS = 7;
+
+export function isReportStale(
+  r: { status: ReportStatus; needsInfo?: boolean; updatedAt: string },
+  nowMs = Date.now()
+): boolean {
+  if (r.status !== "new" || r.needsInfo) return false;
+  const updatedMs = Date.parse(r.updatedAt);
+  if (!Number.isFinite(updatedMs)) return false;
+  return nowMs - updatedMs >= REPORT_STALE_DAYS * 24 * 60 * 60 * 1000;
+}
+
+export interface ReportProject {
+  id: string;
+  name: string;
+  color: string;
+  /** Its reports appear on the public notice board. */
+  isPublic: boolean;
+  sortOrder: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * An extra markdown tab on a report, after its main body ("Overview"):
+ * fix notes, proof, test results, follow-ups. Private unless switched on
+ * with isPublic (and the report itself shows on In the Works).
+ */
+export interface ReportPage {
+  id: string;
+  title: string;
+  /** Markdown. */
+  body: string;
+  sortOrder: string;
+  /**
+   * Shown on In the Works with the report. Off by default; only people in
+   * Orbit can switch it on (not AI or API keys). Older servers leave it out:
+   * treat missing as false.
+   */
+  isPublic: boolean;
+  /** An Orbit user's email, or "api:<key name>". */
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One stage change: when a report entered a stage. */
+export interface ReportStatusEvent {
+  status: ReportStatus;
+  /** ISO-8601, UTC. Shown in IST. */
+  at: string;
+}
+
+export interface Report {
+  id: string;
+  /** Short running number shown as #12; never reused. */
+  number: number;
+  type: ReportType;
+  title: string;
+  /** Markdown. */
+  body: string;
+  status: ReportStatus;
+  priority: ReportPriority | null;
+  projectId: string | null;
+  /** Lowercased emails of Orbit users who own it. */
+  owners: string[];
+  /** Who reported it (free text, e.g. a teammate's name). Never shown publicly. */
+  reporter: string | null;
+  /** Where it came from, e.g. "chatgpt", "claude", "orbit". Never shown publicly. */
+  source: string | null;
+  /** In a public project, keeps this one report off the public board. */
+  hiddenFromPublic: boolean;
+  /** Quiet flag: waiting on more information from the reporter. */
+  needsInfo?: boolean;
+  /** Optional target pickup window or ETA (e.g. "This week", "Next week"). Set by Orbit users only. */
+  target?: string | null;
+  /** Order within its column (same scheme as tasks: midpointOrder). */
+  sortOrder: string;
+  /** Who created it: an Orbit user's email, or "api:<key name>". */
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  /** When it last changed stage (or was created). */
+  statusChangedAt: string;
+  /** Extra tabs after the main body, in order. Private unless a page's isPublic is on. */
+  pages: ReportPage[];
+  /**
+   * The tab pinned as the readme: shown first and opened first. null means
+   * Overview (the main body). Older servers leave it out: treat missing as null.
+   */
+  pinnedPageId: string | null;
+  /** Every stage it entered, oldest first: reported, then each move (moves back included). */
+  timeline?: ReportStatusEvent[];
+}
+
+/** What the public notice board shows: no owners, reporter, source or emails. */
+export interface PublicReport {
+  number: number;
+  type: ReportType;
+  title: string;
+  /** Markdown with email addresses masked and screenshot links made public. */
+  body: string;
+  status: ReportStatus;
+  priority: ReportPriority | null;
+  project: { name: string; color: string } | null;
+  /** True when engineering is waiting on details from the reporter. */
+  needsInfo?: boolean;
+  /** Optional target window set by engineering (e.g. "This week"). */
+  target?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Same as Report.timeline: stages and times only. */
+  timeline?: ReportStatusEvent[];
+  /** The pinned tab's id (one of pages), or null for Overview. Missing means null. */
+  pinnedPageId?: string | null;
+  /** Only the tabs switched public, in order, masked like body. Missing means none. */
+  pages?: PublicReportPage[];
+}
+
+/** A public tab on In the Works. */
+export interface PublicReportPage {
+  id: string;
+  title: string;
+  /** Markdown, masked like PublicReport.body. */
+  body: string;
+}
+
+/**
+ * A report's timeline, oldest first. Servers from before the timeline existed
+ * don't send one: rebuild what is known (reported, and the current stage).
+ */
+export function reportTimeline(r: {
+  status: ReportStatus;
+  createdAt: string;
+  statusChangedAt?: string;
+  timeline?: ReportStatusEvent[];
+}): ReportStatusEvent[] {
+  if (r.timeline && r.timeline.length > 0) return r.timeline;
+  const events: ReportStatusEvent[] = [{ status: "new", at: r.createdAt }];
+  // Only when the time is known: better a missing step than a wrong time.
+  if (r.status !== "new" && r.statusChangedAt) events.push({ status: r.status, at: r.statusChangedAt });
+  return events;
+}
+
+/** An Orbit user that reports can be assigned to. */
+export interface ReportUser {
+  email: string;
+  name?: string;
+}
+
+export interface ReportsPayload {
+  reports: Report[];
+  projects: ReportProject[];
+  users: ReportUser[];
+}
+
+export interface SimilarReportMatch {
+  report: Report;
+  /** Similarity score in [0, 1]. */
+  score: number;
+  matchType: "semantic" | "lexical";
+  /** Public share link (/r/<number>) when visible on In the Works, otherwise null. */
+  publicUrl: string | null;
+}
+
+/** Settings only the owner account can see and change. */
+export interface ReportSettings {
+  /** Called on report.created, report.status_changed, report.owners_changed, report.updated, report.deleted. */
+  webhookUrl: string | null;
+  /** HMAC-SHA256 key for the X-Orbit-Signature header ("sha256=<hex>" of the raw body). */
+  webhookSecret: string | null;
+}
+
+/** Body of every webhook call. */
+export interface ReportWebhookEvent {
+  event: "report.created" | "report.status_changed" | "report.owners_changed" | "report.updated" | "report.deleted";
+  report: Report;
+  /** For status_changed / owners_changed: the values before. */
+  previous?: { status?: ReportStatus; owners?: string[] };
+  /** Who did it: an Orbit user's email, or "api:<key name>". */
+  actor: string;
+  /** Link to open it in Orbit. */
+  url: string;
+  sentAt: string;
+}
+
+const email = z.string().trim().toLowerCase().email().max(254);
+
+export const createReportSchema = z.object({
+  type: z.enum(REPORT_TYPES),
+  title: z.string().trim().min(1).max(300),
+  body: z.string().max(100_000).default(""),
+  status: z.enum(REPORT_STATUSES).default("new"),
+  priority: z.enum(REPORT_PRIORITIES).nullable().optional(),
+  /** A project id, or its exact name (case-insensitive). */
+  project: z.string().trim().min(1).max(120).nullable().optional(),
+  owners: z.array(email).max(20).default([]),
+  reporter: z.string().trim().max(120).nullable().optional(),
+  source: z.string().trim().max(40).nullable().optional(),
+  hiddenFromPublic: z.boolean().optional(),
+  needsInfo: z.boolean().optional(),
+  target: z.string().trim().max(60).nullable().optional(),
+});
+
+export const updateReportSchema = z.object({
+  type: z.enum(REPORT_TYPES).optional(),
+  title: z.string().trim().min(1).max(300).optional(),
+  body: z.string().max(100_000).optional(),
+  status: z.enum(REPORT_STATUSES).optional(),
+  priority: z.enum(REPORT_PRIORITIES).nullable().optional(),
+  /** A project id, or its exact name (case-insensitive); null clears it. */
+  project: z.string().trim().min(1).max(120).nullable().optional(),
+  owners: z.array(email).max(20).optional(),
+  reporter: z.string().trim().max(120).nullable().optional(),
+  hiddenFromPublic: z.boolean().optional(),
+  needsInfo: z.boolean().optional(),
+  target: z.string().trim().max(60).nullable().optional(),
+  sortOrder: z.string().min(1).max(1024).optional(),
+  /** A page id to pin as the readme; null pins Overview again. */
+  pinnedPageId: z.string().nullable().optional(),
+});
+
+export const createReportPageSchema = z.object({
+  title: z.string().trim().min(1).max(60),
+  body: z.string().max(100_000).default(""),
+});
+
+export const updateReportPageSchema = z.object({
+  title: z.string().trim().min(1).max(60).optional(),
+  body: z.string().max(100_000).optional(),
+  sortOrder: z.string().min(1).max(1024).optional(),
+  /** Shows the tab on In the Works. Orbit users only: AI and API keys get an error. */
+  isPublic: z.boolean().optional(),
+});
+
+export const createReportProjectSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  color: z.string().max(32).optional(),
+  isPublic: z.boolean().default(false),
+});
+
+export const updateReportProjectSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  color: z.string().max(32).optional(),
+  isPublic: z.boolean().optional(),
+  sortOrder: z.string().min(1).max(1024).optional(),
+});
+
+export const updateReportSettingsSchema = z.object({
+  /** https only; null turns the webhook off. */
+  webhookUrl: z.string().trim().url().max(2048).startsWith("https://").nullable().optional(),
+  /** true makes a new secret (the old one stops working). */
+  rotateSecret: z.boolean().optional(),
+});
+
+export type CreateReportInput = z.infer<typeof createReportSchema>;
+export type UpdateReportInput = z.infer<typeof updateReportSchema>;
+export type CreateReportPageInput = z.infer<typeof createReportPageSchema>;
+export type UpdateReportPageInput = z.infer<typeof updateReportPageSchema>;
+export type CreateReportProjectInput = z.infer<typeof createReportProjectSchema>;
+export type UpdateReportProjectInput = z.infer<typeof updateReportProjectSchema>;
+export type UpdateReportSettingsInput = z.infer<typeof updateReportSettingsSchema>;
+
+/** Token scopes for the reports API (REST and MCP). */
+export const REPORT_SCOPES = { read: "reports:read", write: "reports:write" } as const;

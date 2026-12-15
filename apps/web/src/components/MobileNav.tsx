@@ -4,6 +4,7 @@ import { Calendar, Clock, Inbox, SunMedium, type IconComponent } from "./ui/Icon
 import type { ActiveRoute } from "./Sidebar";
 import { paletteVar, type PaletteKey } from "../lib/colors";
 import { INDICATOR_SPRING } from "../lib/motion";
+import { haptic } from "../lib/haptics";
 
 interface MobileNavProps {
   route: ActiveRoute;
@@ -81,7 +82,7 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
     x.set(next);
     const nearest = Math.round(next / slot);
     setHoverIndex((prev) => {
-      if (prev !== null && prev !== nearest) navigator.vibrate?.(6);
+      if (prev !== null && prev !== nearest) haptic("light");
       return nearest;
     });
   };
@@ -129,7 +130,10 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
     animate(x, index * slot, INDICATOR_SPRING);
     setSliding(false);
     setHoverIndex(null);
-    if (tab.key !== route.kind) onSelectRoute({ kind: tab.key });
+    if (tab.key !== route.kind) {
+      haptic("light");
+      onSelectRoute({ kind: tab.key });
+    }
   };
 
   const onPointerCancel = () => {
@@ -168,9 +172,13 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
           <motion.button
             key={tab.key}
             type="button"
+            data-haptic
             aria-current={active ? "page" : undefined}
             onClick={() => {
-              if (!sliding && !active) onSelectRoute({ kind: tab.key });
+              if (!sliding && !active) {
+                haptic("light");
+                onSelectRoute({ kind: tab.key });
+              }
             }}
             whileTap={sliding ? undefined : { scale: 0.94 }}
             transition={INDICATOR_SPRING}

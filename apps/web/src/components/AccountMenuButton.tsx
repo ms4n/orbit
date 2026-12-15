@@ -48,10 +48,11 @@ export function AccountMenuButton({ onOpenMenu }: { onOpenMenu?: () => void }) {
     <>
       <Button
         ref={ref}
+        data-haptic
         variant="ghost"
         size="touch"
         onClick={onTap}
-        className="md:hidden -ml-2 shrink-0"
+        className="md:hidden -ml-1 shrink-0"
         aria-label={
           user
             ? `Open menu. Signed in as ${user.email}${accounts.length > 1 ? ". Double-tap to switch account" : ""}`
@@ -59,7 +60,7 @@ export function AccountMenuButton({ onOpenMenu }: { onOpenMenu?: () => void }) {
         }
       >
         {user ? (
-          <Avatar user={user} size={26} />
+          <Avatar user={user} size={36} />
         ) : (
           <MenuGlyph className="w-[22px] h-[22px]" strokeWidth={1.8} />
         )}

@@ -1,12 +1,25 @@
 import { getLocalToday } from "@orbit/shared";
 import { accountHeaders, checkAccountResponse } from "../../lib/account";
 
-export interface AssistantAction {
-  type: "created" | "updated" | "completed" | "deleted" | "project_created";
-  taskId?: string;
-  title: string;
-  scheduledDate?: string | null;
-}
+export type AssistantAction =
+  | {
+      type: "created" | "updated" | "completed" | "deleted" | "project_created";
+      taskId?: string;
+      title: string;
+      scheduledDate?: string | null;
+    }
+  | {
+      /** A bug report or feature request; pageId for a tab change. */
+      type: "report_created" | "report_updated" | "report_page_added" | "report_page_updated";
+      reportId: string;
+      number: number;
+      pageId?: string;
+      title: string;
+    };
+
+/** True for the actions that changed a report rather than a task. */
+export const isReportAction = (a: AssistantAction): a is Extract<AssistantAction, { reportId: string }> =>
+  a.type.startsWith("report_");
 
 export interface AssistantResult {
   transcript: string;
@@ -36,7 +49,9 @@ export async function sendCommand(
   signal?: AbortSignal,
   key?: string,
   /** Account to run it as (a saved clip's own); defaults to the one on screen. */
-  account?: string
+  account?: string,
+  /** The report open on screen, when it's attached to the command. */
+  reportId?: string
 ): Promise<AssistantResult> {
   const res = await fetch("/api/v1/assistant/command", {
     method: "POST",
@@ -46,7 +61,7 @@ export async function sendCommand(
       ...(key ? { "X-Idempotency-Key": key } : {}),
       ...accountHeaders(account),
     },
-    body: JSON.stringify({ text, ...context() }),
+    body: JSON.stringify({ text, ...context(), ...(reportId ? { reportId } : {}) }),
     signal,
   });
   return parse(res);
@@ -61,13 +76,15 @@ export async function sendVoice(
   audio: Blob,
   signal?: AbortSignal,
   key?: string,
-  account?: string
+  account?: string,
+  reportId?: string
 ): Promise<AssistantResult> {
   const form = new FormData();
   form.append("audio", audio, "command");
   const ctx = context();
   form.append("today", ctx.today);
   form.append("timezone", ctx.timezone);
+  if (reportId) form.append("reportId", reportId);
   const res = await fetch("/api/v1/assistant/voice", {
     method: "POST",
     credentials: "include",

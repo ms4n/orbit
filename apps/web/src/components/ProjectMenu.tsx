@@ -5,7 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/Popover";
 import { PALETTE, paletteFor } from "../lib/colors";
 
 interface ProjectMenuProps {
-  project: Project;
+  project: Pick<Project, "name" | "color">;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onUpdate: (data: { name?: string; color?: string }) => void;
@@ -13,6 +13,8 @@ interface ProjectMenuProps {
   /** The trigger element (rendered via Radix `asChild`). */
   children: ReactNode;
   align?: "start" | "center" | "end";
+  /** What deleting does, shown before confirming. */
+  deleteNote?: string;
 }
 
 /** Rename, recolor or delete a project. */
@@ -24,6 +26,7 @@ export function ProjectMenu({
   onDelete,
   children,
   align = "start",
+  deleteNote = "Its tasks move to the Inbox.",
 }: ProjectMenuProps) {
   const [name, setName] = useState(project.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -100,7 +103,7 @@ export function ProjectMenu({
           {confirmDelete ? (
             <div className="space-y-1.5">
               <p className="px-1 orbit-meta text-[var(--text-secondary)]">
-                Delete “{project.name}”? Its tasks move to the Inbox.
+                Delete “{project.name}”? {deleteNote}
               </p>
               <div className="flex gap-1.5">
                 <button

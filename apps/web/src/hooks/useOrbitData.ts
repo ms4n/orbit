@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import { haptic, type Haptic } from "../lib/haptics";
 import {
   getLocalToday,
   type BootstrapPayload,
@@ -20,6 +21,12 @@ import {
   loadBootstrapCache,
   saveBootstrapCache,
 } from "../lib/offline-queue";
+import { announceTasksChanged, onTasksChangedElsewhere } from "../lib/sync";
+
+/** While a window is on screen, it also checks for changes made on other devices this often. */
+const BACKGROUND_REFRESH_MS = 60_000;
+/** A new task's category arrives from AI a moment after it is saved; refresh then. */
+const AUTO_SORT_REFRESH_MS = 4_000;
 
 export const BOOTSTRAP_KEY = ["orbit", "bootstrap"] as const;
 /** Recently completed tasks, one list per project plus "all". */
@@ -62,6 +69,12 @@ function removeFromCompleted(qc: QC, id: string) {
 
 function restoreCompleted(qc: QC, snapshot: Array<[readonly unknown[], Task[] | undefined]>) {
   for (const [key, list] of snapshot) qc.setQueryData(key, list);
+}
+
+/** A patch that only changes a task's notes (the editor's autosave). */
+function isNotesOnly(data: UpdateTaskInput): boolean {
+  const keys = Object.keys(data).filter((k) => data[k as keyof UpdateTaskInput] !== undefined);
+  return keys.length > 0 && keys.every((k) => k === "description");
 }
 
 export interface UndoAction {
@@ -137,11 +150,26 @@ export function useOrbitData() {
       qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
     };
     const onOffline = () => setIsOffline(true);
+    // Another window (the desktop quick-add, another tab) saved something.
+    const stopListening = onTasksChangedElsewhere(() => {
+      qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      qc.invalidateQueries({ queryKey: COMPLETED_KEY });
+    });
+    // A window left open (say, on a second screen) still picks up changes
+    // from the phone. focusManager would pause a TanStack interval whenever
+    // the window is not focused, so this one only checks that it is on screen.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      }
+    }, BACKGROUND_REFRESH_MS);
 
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     return () => {
+      stopListening();
+      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
@@ -157,6 +185,7 @@ export function useOrbitData() {
 
   const triggerUndo = useCallback(async () => {
     if (!undoToast) return;
+    haptic("light");
     const action = undoToast;
     setUndoToast(null);
     await action.undo();
@@ -177,6 +206,7 @@ export function useOrbitData() {
           status: input.status ?? "open",
           priority: input.priority ?? 3,
           projectId: input.projectId ?? null,
+          categoryId: input.categoryId ?? null,
           sectionId: input.sectionId ?? null,
           parentTaskId: input.parentTaskId ?? null,
           scheduledDate: input.scheduledDate ?? null,
@@ -201,6 +231,17 @@ export function useOrbitData() {
       }
       return { prev };
     },
+    onSuccess: (_res, input) => {
+      announceTasksChanged();
+      // AI picks the category in the background: look again once it has.
+      const hasCategories = (qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY)?.categories ?? []).length > 0;
+      if (input.categoryId === undefined && hasCategories) {
+        window.setTimeout(() => {
+          qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+          announceTasksChanged();
+        }, AUTO_SORT_REFRESH_MS);
+      }
+    },
     onError: (_err, _vars, ctx) => {
       if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
     },
@@ -213,6 +254,9 @@ export function useOrbitData() {
   const updateTask = useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateTaskInput }) => api.updateTask(id, data),
     onMutate: async ({ id, data }) => {
+      // Notes autosave while typing: nothing on screen but the editor shows
+      // them, so skip the optimistic redraw and the full refetch (see onSuccess).
+      if (isNotesOnly(data)) return { prev: undefined, oldTask: undefined, notesOnly: true };
       await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
       const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
       const oldTask = prev?.tasks.find((t) => t.id === id);
@@ -224,9 +268,24 @@ export function useOrbitData() {
           ),
         });
       }
-      return { prev, oldTask };
+      return { prev, oldTask, notesOnly: false };
     },
-    onSuccess: (_res, vars, ctx) => {
+    onSuccess: (res, vars, ctx) => {
+      if (ctx?.notesOnly) {
+        // One task changes in the cache (its notes and new version), nothing else.
+        const saved = (res as { task?: Task } | undefined)?.task;
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, (prev) =>
+          prev
+            ? {
+                ...prev,
+                tasks: prev.tasks.map((t) =>
+                  t.id === vars.id ? (saved ? { ...saved, labels: saved.labels ?? t.labels } : { ...t, ...vars.data }) : t
+                ),
+              }
+            : prev
+        );
+        return;
+      }
       if (vars.data.scheduledDate !== undefined && ctx?.oldTask) {
         const previousDate = ctx.oldTask.scheduledDate;
         setUndoToast({
@@ -242,9 +301,9 @@ export function useOrbitData() {
       if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
       if (err instanceof ConflictError) setConflict(err);
     },
-    onSettled: async () => {
+    onSettled: async (_res, err, _vars, ctx) => {
       setQueuedCount(await countQueuedForActive());
-      if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      if (navigator.onLine && (!ctx?.notesOnly || err)) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
     },
   });
 
@@ -465,6 +524,67 @@ export function useOrbitData() {
     onSettled: () => qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY }),
   });
 
+  /** Changes made through categories: refresh, and tell the other windows. */
+  const afterCategoryChange = () => {
+    qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    announceTasksChanged();
+  };
+
+  const createCategory = useMutation({
+    mutationFn: (name: string) => api.createCategory(name),
+    onSettled: afterCategoryChange,
+  });
+
+  const updateCategory = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: { name?: string; color?: string; sortOrder?: string } }) =>
+      api.updateCategory(id, patch),
+    onMutate: async ({ id, patch }) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          categories: (prev.categories ?? []).map((c) => (c.id === id ? { ...c, ...patch } : c)),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: afterCategoryChange,
+  });
+
+  /** Deletes a category; its tasks become uncategorized. */
+  const deleteCategory = useMutation({
+    mutationFn: (id: string) => api.deleteCategory(id),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, {
+          ...prev,
+          categories: (prev.categories ?? []).filter((c) => c.id !== id),
+          tasks: prev.tasks.map((t) => (t.categoryId === id ? { ...t, categoryId: null } : t)),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: afterCategoryChange,
+  });
+
+  /** AI: proposes categories when there are none, otherwise sorts uncategorized tasks. */
+  const sortWithAI = useMutation({
+    mutationFn: async (hasCategories: boolean) => {
+      if (hasCategories) return { sorted: (await api.sortCategories()).sorted };
+      return { sorted: (await api.suggestCategories()).sorted };
+    },
+    onSettled: afterCategoryChange,
+  });
+
   const createReminder = useMutation({
     mutationFn: ({ taskId, remindAt }: { taskId: string; remindAt: string }) =>
       api.createReminder(taskId, remindAt),
@@ -495,12 +615,12 @@ export function useOrbitData() {
     undoToast,
     dismissUndo: () => setUndoToast(null),
     triggerUndo,
-    createTask,
+    createTask: withHaptic(createTask, "light"),
     updateTask,
     bulkUpdateTasks,
-    completeTask,
-    reopenTask,
-    deleteTask,
+    completeTask: withHaptic(completeTask, "medium"),
+    reopenTask: withHaptic(reopenTask, "light"),
+    deleteTask: withHaptic(deleteTask, "medium"),
     createProject,
     updateProject,
     deleteProject,
@@ -509,7 +629,32 @@ export function useOrbitData() {
     deleteSection,
     createSavedView,
     deleteSavedView,
+    createCategory,
+    updateCategory,
+    deleteCategory,
+    sortWithAI,
     createReminder,
     deleteReminder,
   };
+}
+
+/**
+ * The same mutation, with a haptic played the moment it is called: while the
+ * tap is still being handled, which iOS needs for its tick.
+ */
+function withHaptic<TData, TError, TVars, TCtx>(
+  m: UseMutationResult<TData, TError, TVars, TCtx>,
+  kind: Haptic
+): UseMutationResult<TData, TError, TVars, TCtx> {
+  return {
+    ...m,
+    mutate: ((...args: Parameters<typeof m.mutate>) => {
+      haptic(kind);
+      m.mutate(...args);
+    }) as typeof m.mutate,
+    mutateAsync: ((...args: Parameters<typeof m.mutateAsync>) => {
+      haptic(kind);
+      return m.mutateAsync(...args);
+    }) as typeof m.mutateAsync,
+  } as UseMutationResult<TData, TError, TVars, TCtx>;
 }

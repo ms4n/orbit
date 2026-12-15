@@ -23,6 +23,7 @@ import { deleteBootstrapCache, loadBootstrapCache, saveBootstrapCache } from "..
 import { PANEL_SPRING } from "../lib/motion";
 import { Avatar } from "../components/ProfileMenu";
 import { BOOTSTRAP_KEY } from "./useOrbitData";
+import { haptic } from "../lib/haptics";
 
 interface AccountsContextValue {
   /** The account on screen (from the same payload as the tasks shown). */
@@ -127,6 +128,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     (email: string) =>
       run(async () => {
         if (email.toLowerCase() === getActiveAccount()) return;
+        haptic("medium");
         try {
           const res = await api.switchAccount(email);
           await adopt(res.user.email, true);

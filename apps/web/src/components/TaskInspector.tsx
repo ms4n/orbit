@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Bell, ChevronRight, ExternalLink, GitBranch, Plus, Trash2, X } from "./ui/Icon";
 import {
@@ -9,6 +9,7 @@ import {
   parseRecurrenceRule,
   type CreateTaskInput,
   type Label,
+  type Category,
   type Project,
   type Reminder,
   type Section,
@@ -35,6 +36,7 @@ interface TaskInspectorProps {
   projects: Project[];
   sections: Section[];
   allLabels: Label[];
+  categories?: Category[];
   onClose: () => void;
   onUpdate: (id: string, data: UpdateTaskInput) => void;
   onCreateLabel: (name: string) => Promise<Label>;
@@ -47,6 +49,9 @@ interface TaskInspectorProps {
   onDelete: (id: string) => void;
 }
 
+/** How long after the last keystroke the title saves itself. */
+const TITLE_SAVE_DELAY_MS = 700;
+
 export function TaskInspector({
   variant = "panel",
   task,
@@ -56,6 +61,7 @@ export function TaskInspector({
   projects,
   sections,
   allLabels,
+  categories = [],
   onClose,
   onUpdate,
   onCreateLabel,
@@ -73,13 +79,72 @@ export function TaskInspector({
   const [newSubtask, setNewSubtask] = useState("");
   const [remindInput, setRemindInput] = useState("");
 
+  // ---- Title autosave ------------------------------------------------------
+  // The title saves itself shortly after typing stops, and at once when the
+  // field loses focus, the panel closes, another task opens or the app is put
+  // away, so an edit is never lost for want of pressing Enter. Like the notes,
+  // it is last-write-wins (no version check): saving while typing would
+  // otherwise trip the conflict check against our own previous save.
+  const titleDraft = useRef<{ id: string; title: string; saved: string } | null>(null);
+  const titleTimer = useRef<number | null>(null);
+  const onUpdateRef = useRef(onUpdate);
+  onUpdateRef.current = onUpdate;
+
+  const saveTitle = () => {
+    if (titleTimer.current) {
+      window.clearTimeout(titleTimer.current);
+      titleTimer.current = null;
+    }
+    const d = titleDraft.current;
+    if (!d) return;
+    const trimmed = d.title.trim();
+    if (!trimmed || trimmed === d.saved) return;
+    d.saved = trimmed;
+    onUpdateRef.current(d.id, { title: trimmed });
+  };
+
+  const editTitle = (next: string) => {
+    setTitle(next);
+    if (titleDraft.current) titleDraft.current.title = next;
+    if (titleTimer.current) window.clearTimeout(titleTimer.current);
+    titleTimer.current = window.setTimeout(saveTitle, TITLE_SAVE_DELAY_MS);
+  };
+
   useEffect(() => {
     setDetailsOpen(false);
     if (task) {
       setTitle(task.title);
       setExternalUrl(task.externalUrl ?? "");
+      titleDraft.current = { id: task.id, title: task.title, saved: task.title };
     }
+    // Switching to another task, or closing: save this one's title first.
+    return saveTitle;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task?.id]);
+
+  // A title changed elsewhere (the assistant, another device) shows up here
+  // unless there is an unsaved edit in progress.
+  useEffect(() => {
+    const d = titleDraft.current;
+    if (!task || !d || d.id !== task.id || titleTimer.current || d.title.trim() !== d.saved) return;
+    if (task.title === d.saved) return;
+    d.title = d.saved = task.title;
+    setTitle(task.title);
+  }, [task?.id, task?.title]);
+
+  // Leaving the app (home screen, app switcher, closing the tab) saves too.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") saveTitle();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", saveTitle);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", saveTitle);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (!task) return null;
 
@@ -89,7 +154,9 @@ export function TaskInspector({
 
   const project = projects.find((p) => p.id === task.projectId);
   const todayIso = getLocalToday();
+  const category = categories.find((c) => c.id === task.categoryId);
   const summary = [
+    category?.name,
     task.scheduledDate && formatFriendlyDate(task.scheduledDate, todayIso),
     task.deadline && `Due ${formatFriendlyDate(task.deadline, todayIso)}`,
     task.status === "waiting" && "Waiting",
@@ -153,17 +220,17 @@ export function TaskInspector({
       </div>
       </div>
 
-      <div className={`flex-1 overflow-y-auto pb-6 space-y-4 ${sheet ? "px-5 overscroll-contain" : "px-4"}`}>
+      <div
+        className={`flex-1 overflow-y-auto space-y-4 ${
+          // On a phone the notes and the Quick Insert row scroll clear of the voice orb and the home indicator.
+          sheet ? "px-5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] overscroll-contain [-webkit-overflow-scrolling:touch]" : "px-4 pb-6"
+        }`}
+      >
         <input
           type="text"
           value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={() => {
-            const trimmed = title.trim();
-            if (trimmed && trimmed !== task.title) {
-              onUpdate(task.id, { title: trimmed, version: task.version });
-            }
-          }}
+          onChange={(e) => editTitle(e.target.value)}
+          onBlur={saveTitle}
           onKeyDown={(e) => {
             if (e.key === "Enter") (e.target as HTMLInputElement).blur();
           }}
@@ -222,7 +289,7 @@ export function TaskInspector({
                 });
                 setNewSubtask("");
               }}
-              className="flex items-center gap-2.5 h-8 -mx-2 px-2 rounded-[8px] focus-within:bg-[var(--bg-hover)]"
+              className="flex items-center gap-2.5 h-8 max-md:h-10 -mx-2 px-2 rounded-[8px] focus-within:bg-[var(--bg-hover)]"
             >
               <Plus className="w-[18px] h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
               <input
@@ -230,7 +297,7 @@ export function TaskInspector({
                 onChange={(e) => setNewSubtask(e.target.value)}
                 placeholder="Add subtask"
                 aria-label="Add subtask"
-                className="flex-1 min-w-0 bg-transparent text-[13px] max-md:!text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[13px] max-md:!text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
               />
             </form>
           </div>
@@ -239,6 +306,8 @@ export function TaskInspector({
         {/* Notes: Apple Notes-style rich text, stored as markdown */}
         <NotesEditor
           key={task.id}
+          // In a phone sheet the notes grow with the text and the sheet scrolls, instead of a box scrolling inside a scroll.
+          autoHeight={sheet}
           value={task.description ?? ""}
           // No version check: the notes text is last-write-wins, so typing never conflicts.
           onChange={(md) => onUpdate(task.id, { description: md || null })}
@@ -250,7 +319,7 @@ export function TaskInspector({
             type="button"
             onClick={() => setDetailsOpen((v) => !v)}
             aria-expanded={detailsOpen}
-            className="w-full flex items-center gap-1.5 h-8 -mx-1 px-1 rounded-[7px] text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="w-full flex items-center gap-1.5 h-8 max-md:h-10 -mx-1 px-1 rounded-[7px] text-left hover:bg-[var(--bg-hover)] cursor-pointer touch-manipulation"
           >
             <motion.span
               className="inline-flex text-[var(--text-tertiary)]"
@@ -371,6 +440,22 @@ export function TaskInspector({
               <option value="monthly">Monthly</option>
             </Select>
           </FieldLabel>
+
+          {categories.length > 0 && (
+            <FieldLabel label="Category">
+              <Select
+                value={task.categoryId ?? ""}
+                onChange={(e) =>
+                  onUpdate(task.id, { categoryId: e.target.value || null, version: task.version })
+                }
+              >
+                <option value="">None</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </Select>
+            </FieldLabel>
+          )}
 
           {projectSections.length > 0 && (
             <FieldLabel label="Section">

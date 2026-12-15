@@ -3,6 +3,7 @@ import type { Label } from "@orbit/shared";
 import { cssColor } from "../lib/colors";
 import { Popover, PopoverContent, PopoverTrigger, cn } from "./ui";
 import { Check, Plus, X } from "./ui/Icon";
+import { haptic } from "../lib/haptics";
 
 interface LabelChipsProps {
   /** Labels on this task. */
@@ -30,6 +31,7 @@ export function LabelChips({ labels, allLabels, onChange, onCreateLabel }: Label
   const exact = allLabels.find((l) => l.name.toLowerCase() === clean.toLowerCase());
 
   const toggle = (id: string) => {
+    haptic("light");
     const next = new Set(attached);
     if (next.has(id)) next.delete(id);
     else next.add(id);
@@ -60,6 +62,7 @@ export function LabelChips({ labels, allLabels, onChange, onCreateLabel }: Label
             {lbl.name}
             <button
               type="button"
+              data-haptic
               onClick={() => toggle(lbl.id)}
               aria-label={`Remove label ${lbl.name}`}
               className="w-4 h-4 inline-flex items-center justify-center rounded-full opacity-45 hover:opacity-100 group-hover:opacity-80 focus-visible:opacity-100 hover:bg-[color-mix(in_srgb,currentColor_15%,transparent)] cursor-pointer"
@@ -80,6 +83,7 @@ export function LabelChips({ labels, allLabels, onChange, onCreateLabel }: Label
         <PopoverTrigger asChild>
           <button
             type="button"
+            data-haptic
             aria-label="Add label"
             title="Add label"
             className={cn(
@@ -115,6 +119,7 @@ export function LabelChips({ labels, allLabels, onChange, onCreateLabel }: Label
               <button
                 key={lbl.id}
                 type="button"
+                data-haptic
                 onClick={() => toggle(lbl.id)}
                 className="w-full flex items-center gap-2 px-2 h-7 rounded-[6px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
@@ -126,6 +131,7 @@ export function LabelChips({ labels, allLabels, onChange, onCreateLabel }: Label
             {clean && !exact && (
               <button
                 type="button"
+                data-haptic
                 onClick={() => void submit()}
                 className="w-full flex items-center gap-2 px-2 h-7 rounded-[6px] text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >

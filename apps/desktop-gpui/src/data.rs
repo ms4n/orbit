@@ -74,7 +74,7 @@ fn check(response: Response) -> Result<Response> {
 impl Api {
     pub fn new() -> Result<Self> {
         let origin = std::env::var("ORBIT_URL")
-            .unwrap_or_else(|_| "https://orbit.sjay.workers.dev".to_owned());
+            .unwrap_or_else(|_| "https://orbit.liwip.com".to_owned());
         let dir = directories::ProjectDirs::from("app", "Orbit", "Orbit")
             .context("Can't locate Orbit's data directory")?;
         Self::connect(&origin, dir.data_local_dir().join("native"))

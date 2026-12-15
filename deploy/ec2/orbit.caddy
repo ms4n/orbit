@@ -1,0 +1,9 @@
+# Owner: orbit (/opt/apps/orbit). Only this app's agent edits this file. See /opt/apps/AGENTS.md.
+orbit.liwip.com {
+	import common
+	# The largest upload is a 25 MB attachment; the server enforces exact limits per route.
+	request_body {
+		max_size 30MB
+	}
+	reverse_proxy 127.0.0.1:18094
+}

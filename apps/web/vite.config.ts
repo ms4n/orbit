@@ -3,16 +3,24 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 
+/** The API server in dev (apps/worker, `pnpm dev:worker`). */
+const API_URL = process.env.ORBIT_API_URL || "http://localhost:8787";
+
 export default defineConfig({
+  define: {
+    __ORBIT_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+  },
   plugins: [
     react(),
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
+      // Registered by src/lib/appUpdate.ts, which also checks for updates on resume.
+      injectRegister: false,
       workbox: {
         // Server routes must reach the worker: the offline fallback would
         // answer them with the app shell (sign-in would just reload the page).
-        navigateFallbackDenylist: [/^\/auth\//, /^\/api\//, /^\/mcp/, /^\/\.well-known\//],
+        navigateFallbackDenylist: [/^\/auth\//, /^\/api\//, /^\/mcp/, /^\/og\//, /^\/\.well-known\//, /^\/docs\//, /^\/llms\.txt$/],
       },
       includeAssets: ["orbit-icon.png", "apple-touch-icon.png", "icons/*.png"],
       manifest: {
@@ -38,8 +46,13 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // ws: live transcription (/api/v1/assistant/live) is a WebSocket.
-      "/api": { target: "http://localhost:8787", ws: true },
-      "/auth": "http://localhost:8787",
+      "/api": { target: API_URL, ws: true },
+      "/auth": API_URL,
+      "/mcp": API_URL,
+      "/og": API_URL,
+      "/.well-known": API_URL,
+      "/docs": API_URL,
+      "/llms.txt": API_URL,
     },
   },
 });

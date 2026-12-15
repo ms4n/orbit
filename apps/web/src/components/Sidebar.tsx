@@ -1,11 +1,13 @@
 import { useState } from "react";
 import {
+  Bug,
   Calendar,
   Clock,
   Filter,
   HelpCircle,
   Inbox,
   Layers,
+  Lightbulb,
   LogOut,
   Monitor,
   Moon,
@@ -18,7 +20,7 @@ import {
   Trash2,
   type IconComponent,
 } from "./ui/Icon";
-import type { Project, SavedView } from "@orbit/shared";
+import type { Project, ReportType, SavedView } from "@orbit/shared";
 import type { ThemePreference } from "../hooks/useTheme";
 import { Button, Input, Kbd, ProjectDot } from "./ui";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
@@ -34,7 +36,14 @@ export type ActiveRoute =
   | { kind: "trash" }
   | { kind: "project"; projectId: string }
   | { kind: "saved-view"; viewId: string }
+  | { kind: "reports"; type: ReportType }
   | { kind: "design-system" };
+
+/** The team's bug report and feature request boards (shared by every Orbit user). */
+export const FEEDBACK_ITEMS: Array<{ type: ReportType; label: string; icon: IconComponent; tint: PaletteKey }> = [
+  { type: "bug", label: "Bug Reports", icon: Bug, tint: "red" },
+  { type: "feature", label: "Feature Requests", icon: Lightbulb, tint: "yellow" },
+];
 
 /** Outlined secondary button, as on the "+ N" quick-capture button. */
 export const OUTLINED_BUTTON =
@@ -47,6 +56,8 @@ interface SidebarProps {
   /** Open top-level task count per project id. */
   projectCounts?: Map<string, number>;
   counts: { inbox: number; today: number; upcoming: number; waiting: number; all: number };
+  /** How many reports are still New on each feedback board. */
+  feedbackCounts?: { bug: number; feature: number };
   themePref: ThemePreference;
   onCycleTheme: () => void;
   onSelectRoute: (route: ActiveRoute) => void;
@@ -68,6 +79,7 @@ export function Sidebar({
   savedViews,
   projectCounts,
   counts,
+  feedbackCounts,
   themePref,
   onCycleTheme,
   onSelectRoute,
@@ -149,6 +161,8 @@ export function Sidebar({
               <button
                 key={item.key}
                 type="button"
+                // A task row dragged here moves to this list (TaskListView).
+                data-task-drop={item.key === "all" ? undefined : item.key}
                 onClick={() => onSelectRoute({ kind: item.key })}
                 style={{
                   backgroundColor: active ? "var(--bg-active)" : undefined,
@@ -173,9 +187,10 @@ export function Sidebar({
         </nav>
 
         <div>
+          {/* The + buttons sit 7px further right (-mr-[7px]) so their icons line up with the counts below. */}
           <div className="flex items-center justify-between px-2.5 mb-1">
             <span className="orbit-section-header text-[var(--text-tertiary)]">Smart Views</span>
-            <Button variant="ghost" size="icon" onClick={onOpenViewBuilder} aria-label="New smart view">
+            <Button variant="ghost" size="icon" className="-mr-[7px]" onClick={onOpenViewBuilder} aria-label="New smart view">
               <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
             </Button>
           </div>
@@ -201,11 +216,47 @@ export function Sidebar({
         </div>
 
         <div>
+          <div className="flex items-center px-2.5 mb-1 min-h-7">
+            <span className="orbit-section-header text-[var(--text-tertiary)]">Feedback</span>
+          </div>
+          <div className="space-y-0.5">
+            {FEEDBACK_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = route.kind === "reports" && route.type === item.type;
+              const count = feedbackCounts?.[item.type] ?? 0;
+              return (
+                <button
+                  key={item.type}
+                  type="button"
+                  onClick={() => onSelectRoute({ kind: "reports", type: item.type })}
+                  style={{
+                    backgroundColor: active ? "var(--bg-active)" : undefined,
+                    color: active ? "var(--accent-primary)" : "var(--text-primary)",
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] orbit-nav-item hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="w-4 h-4" strokeWidth={1.5} style={{ color: paletteVar(item.tint) }} />
+                    {item.label}
+                  </span>
+                  {count > 0 && (
+                    <span className="orbit-meta text-[var(--text-tertiary)]" title={`${count} new`}>
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
           <div className="flex items-center justify-between px-2.5 mb-1">
             <span className="orbit-section-header text-[var(--text-tertiary)]">Projects</span>
             <Button
               variant="ghost"
               size="icon"
+              className="-mr-[7px]"
               onClick={() => setAddingProject((v) => !v)}
               aria-label="New project"
             >
@@ -319,6 +370,7 @@ function ProjectRow({
     >
       <button
         type="button"
+        data-task-drop={`project:${project.id}`}
         onClick={onSelect}
         style={{ backgroundColor: active || menuOpen ? "var(--bg-active)" : undefined }}
         className="w-full flex items-center gap-2.5 pl-2.5 pr-8 py-1.5 rounded-[8px] orbit-nav-item text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"

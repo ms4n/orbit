@@ -1,7 +1,17 @@
-import { Suspense, lazy, useCallback, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { getLocalToday, type Task, type TaskPriority } from "@orbit/shared";
+import {
+  REPORT_TYPE_LABELS,
+  getLocalToday,
+  type Report,
+  type ReportType,
+  type ReportsPayload,
+  type Task,
+  type TaskPriority,
+} from "@orbit/shared";
 import { useOrbitData } from "./hooks/useOrbitData";
+import { REPORTS_KEY, useReports } from "./hooks/useReports";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useTheme } from "./hooks/useTheme";
 import { useAccounts } from "./hooks/useAccounts";
@@ -30,8 +40,15 @@ import { SignInScreen } from "./components/SignInScreen";
 const DesignSystemView = lazy(() => import("./views/DesignSystemView").then((m) => ({ default: m.DesignSystemView })));
 import { TaskListView, buildSections } from "./views/TaskListView";
 import { nextProjectColor } from "./lib/colors";
-import { VoiceDock } from "./features/assistant";
+import { VoiceDock, isReportAction, type AssistantResult, type VoiceDockHandle } from "./features/assistant";
 import { TrashView } from "./views/TrashView";
+import { ReportBoardView } from "./views/ReportBoardView";
+import { ReportPanel } from "./components/ReportPanel";
+import { ReportSheet } from "./components/ReportSheet";
+import { NewReportDialog } from "./components/NewReportDialog";
+import { haptic } from "./lib/haptics";
+import { announceTasksChanged } from "./lib/sync";
+import { PasskeyOffer } from "./components/PasskeySettings";
 
 export function App() {
   const {
@@ -59,6 +76,10 @@ export function App() {
     createSavedView,
     createReminder,
     deleteReminder,
+    createCategory,
+    updateCategory,
+    deleteCategory,
+    sortWithAI,
   } = useOrbitData();
 
   const { preference: themePref, resolved: resolvedTheme, cycleTheme } = useTheme();
@@ -87,10 +108,74 @@ export function App() {
   const todayIso = getLocalToday();
   const closeInspector = useCallback(() => setSelectedTaskId(null), []);
 
+  // ---- Feedback boards (bug reports and feature requests) -------------------
+  const reportsData = useReports(!bootstrapQuery.isLoading && !(bootstrapQuery.error instanceof UnauthorizedError));
+  const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const [newReportType, setNewReportType] = useState<ReportType | null>(null);
+  const [reportPinned, setReportPinned] = useState(() => {
+    try {
+      return localStorage.getItem("orbit_report_pinned") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleReportPin = () =>
+    setReportPinned((on) => {
+      try {
+        localStorage.setItem("orbit_report_pinned", on ? "0" : "1");
+      } catch {
+        /* storage unavailable */
+      }
+      return !on;
+    });
+  const selectedReport = useMemo(
+    () => reportsData.reports.find((r) => r.id === selectedReportId) ?? null,
+    [reportsData.reports, selectedReportId]
+  );
+
+  // ---- The assistant and reports --------------------------------------------
+  const queryClient = useQueryClient();
+  const dockRef = useRef<VoiceDockHandle>(null);
+  /** The desktop report sheet's layer the dock renders into, so it works over the sheet. */
+  const [dockHost, setDockHost] = useState<HTMLDivElement | null>(null);
+  /**
+   * Phones: "Ask AI" closes the sheet (it covers the dock) and keeps the report
+   * attached for the next command only: cleared once a command finishes, when
+   * you leave the reports board, or when you open another report.
+   */
+  const [askReportId, setAskReportId] = useState<string | null>(null);
+  useEffect(() => {
+    if (route.kind !== "reports") setAskReportId(null);
+  }, [route.kind]);
+  useEffect(() => {
+    if (selectedReportId) setAskReportId((cur) => (cur && cur !== selectedReportId ? null : cur));
+  }, [selectedReportId]);
+  /** A tab the assistant just added or edited, for the open report to switch to. */
+  const [focusPage, setFocusPage] = useState<{ reportId: string; pageId: string; seq: number } | null>(null);
+  // It only applies to the report it was for, while that one stays open.
+  useEffect(() => {
+    if (focusPage && focusPage.reportId !== selectedReportId) setFocusPage(null);
+  }, [focusPage, selectedReportId]);
+  // A link from the webhook (/?report=<id>) opens that report on its board.
+  const [linkedReport, setLinkedReport] = useState(() => new URLSearchParams(window.location.search).get("report"));
+  useEffect(() => {
+    if (!linkedReport || reportsData.reports.length === 0) return;
+    const r = reportsData.reports.find((x) => x.id === linkedReport || String(x.number) === linkedReport);
+    if (r) {
+      setRoute({ kind: "reports", type: r.type });
+      setSelectedReportId(r.id);
+    }
+    setLinkedReport(null);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("report");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }, [linkedReport, reportsData.reports]);
+
   const tasks = bootstrapQuery.data?.tasks ?? [];
   const projects = bootstrapQuery.data?.projects ?? [];
   const sections = bootstrapQuery.data?.sections ?? [];
   const labels = bootstrapQuery.data?.labels ?? [];
+  const categories = useMemo(() => bootstrapQuery.data?.categories ?? [], [bootstrapQuery.data?.categories]);
   const savedViews = bootstrapQuery.data?.savedViews ?? [];
   const reminders = bootstrapQuery.data?.reminders ?? [];
 
@@ -129,7 +214,7 @@ export function App() {
   }, [tasks]);
 
   const { sections: viewSections, flatTasks } = useMemo(() => {
-    if (route.kind === "design-system" || route.kind === "trash") {
+    if (route.kind === "design-system" || route.kind === "trash" || route.kind === "reports") {
       return { sections: [], flatTasks: [] };
     }
     if (route.kind === "project") {
@@ -145,8 +230,8 @@ export function App() {
     if (route.kind === "all") {
       return buildSections("all", tasks, todayIso, { projects });
     }
-    return buildSections(route.kind, tasks, todayIso);
-  }, [route, tasks, projects, sections, savedViews, todayIso]);
+    return buildSections(route.kind, tasks, todayIso, { categories });
+  }, [route, tasks, projects, sections, savedViews, todayIso, categories]);
 
   // Calendar shows every dated task (not just the current list), so newly scheduled
   // future tasks appear on their day. Project and smart-view routes stay scoped.
@@ -244,6 +329,9 @@ export function App() {
       else if (settingsOpen) setSettingsOpen(false);
       else if (helpOpen) setHelpOpen(false);
       else if (multiSelectedIds.size > 0) setMultiSelectedIds(new Set());
+      else if (route.kind === "reports" && selectedReportId) {
+        if (!(isDesktop && reportPinned)) setSelectedReportId(null);
+      }
       else if (selectedTaskId) setSelectedTaskId(null);
     },
   });
@@ -268,8 +356,98 @@ export function App() {
 
   const selectedIdsArr = Array.from(multiSelectedIds);
 
+  const makeTaskFromReport = (r: Report) => {
+    const link = `${window.location.origin}/?report=${r.id}`;
+    const head = `${REPORT_TYPE_LABELS[r.type].one} #${r.number}: ${link}\n\n`;
+    createTask.mutate({
+      title: `#${r.number} ${r.title}`.slice(0, 500),
+      description: (head + r.body).slice(0, 10000),
+      externalUrl: link,
+      status: "open",
+      priority: r.priority === "urgent" ? 1 : r.priority === "high" ? 2 : 3,
+    });
+  };
+
+  // Reports open over the board (ReportSheet below), not as a side panel.
+  const reportEl = selectedReport ? (
+    <ReportPanel
+      variant={isDesktop ? "overlay" : "sheet"}
+          report={selectedReport}
+          projects={reportsData.projects}
+          users={reportsData.users}
+          onUpdate={(id, data) => reportsData.updateReport.mutate({ id, data })}
+          onDelete={(id) => reportsData.deleteReport.mutate(id)}
+          onMakeTask={makeTaskFromReport}
+          pinned={isDesktop ? reportPinned : undefined}
+          onTogglePin={isDesktop ? toggleReportPin : undefined}
+          onAddPage={async (reportId, title) => (await reportsData.addPage.mutateAsync({ reportId, title })).page.id}
+          onUpdatePage={(reportId, pageId, data) => reportsData.updatePage.mutate({ reportId, pageId, data })}
+          onDeletePage={(reportId, pageId) => reportsData.deletePage.mutate({ reportId, pageId })}
+          onPinPage={async (id, pageId) => {
+            await reportsData.updateReport.mutateAsync({ id, data: { pinnedPageId: pageId } });
+          }}
+          onSetPagePublic={async (reportId, pageId, isPublic) => {
+            await reportsData.updatePage.mutateAsync({ reportId, pageId, data: { isPublic } });
+          }}
+          onCreateProject={async (name) => {
+            const { project } = await reportsData.createProject.mutateAsync({
+              name,
+              color: nextProjectColor(reportsData.projects.map((p) => p.color)),
+            });
+            return project.id;
+          }}
+          onAskAI={(r) => {
+            if (!isDesktop) {
+              setAskReportId(r.id);
+              setSelectedReportId(null);
+            }
+            requestAnimationFrame(() => dockRef.current?.openTyping());
+          }}
+          focusPage={focusPage}
+          onClose={() => setSelectedReportId(null)}
+        />
+  ) : null;
+
+  // Desktop: the open report goes with each command. Phones: the one "Ask AI" picked.
+  const attachedReportId = (isDesktop && route.kind === "reports" && selectedReportId) || askReportId;
+  const attachedReport = attachedReportId ? reportsData.reports.find((r) => r.id === attachedReportId) : undefined;
+
+  const onAssistantApplied = (result: AssistantResult) => {
+    const reportActions = result.actions.filter(isReportAction);
+    if (reportActions.length < result.actions.length) {
+      void bootstrapQuery.refetch();
+      announceTasksChanged();
+    }
+    if (reportActions.length === 0) return;
+    const refreshed = queryClient.invalidateQueries({ queryKey: REPORTS_KEY });
+    // Desktop, on a board with nothing open: a report filed by voice opens once it's
+    // loaded, ready for screenshots or a target. The dock moves into its sheet, so the reply stays in view.
+    const created = [...reportActions].reverse().find((a) => a.type === "report_created");
+    if (created && isDesktop && route.kind === "reports" && !selectedReportId) {
+      void refreshed.then(() => {
+        const r = queryClient.getQueryData<ReportsPayload>(REPORTS_KEY)?.reports.find((x) => x.id === created.reportId);
+        if (!r) return;
+        setRoute((cur) => (cur.kind === "reports" && cur.type !== r.type ? { kind: "reports", type: r.type } : cur));
+        setSelectedReportId((cur) => cur ?? r.id);
+      });
+    }
+    const target = attachedReportId ?? selectedReportId;
+    const mine = reportActions.filter((a) => a.reportId === target);
+    const pageAction = [...mine].reverse().find((a) => a.pageId);
+    if (pageAction?.pageId) {
+      setFocusPage((cur) => ({ reportId: pageAction.reportId, pageId: pageAction.pageId!, seq: (cur?.seq ?? 0) + 1 }));
+    }
+    // Phones: bring the report back up to show what changed.
+    if (!isDesktop && askReportId && mine.length > 0) {
+      setSelectedReportId(askReportId);
+      setAskReportId(null);
+    }
+  };
+
   const inspectorEl =
-    route.kind !== "design-system" && route.kind !== "trash" && selectedTask ? (
+    route.kind === "reports" && !isDesktop ? (
+      reportEl
+    ) : route.kind !== "design-system" && route.kind !== "reports" && route.kind !== "trash" && selectedTask ? (
         <TaskInspector
           variant={isDesktop ? "panel" : "sheet"}
           task={selectedTask}
@@ -283,6 +461,7 @@ export function App() {
           projects={projects}
           sections={sections}
           allLabels={labels}
+          categories={categories}
           onClose={closeInspector}
           onUpdate={(id, data) => updateTask.mutate({ id, data })}
           onCreateLabel={async (name) => {
@@ -306,7 +485,7 @@ export function App() {
     <SidebarContext.Provider value={sidebar}>
     <MotionConfig reducedMotion="user">
     <div className="h-full flex md:gap-2 md:p-2 md:pt-[calc(var(--titlebar-h)+8px)] surface-z0 overflow-hidden">
-      <div className="titlebar-drag" aria-hidden="true" />
+      <div className="titlebar-drag" aria-hidden="true" data-tauri-drag-region />
       <StatusBanners
         isOffline={isOffline}
         queuedCount={queuedCount}
@@ -335,6 +514,7 @@ export function App() {
         savedViews={savedViews}
         projectCounts={projectCounts}
         counts={counts}
+        feedbackCounts={reportsData.newCounts}
         themePref={themePref}
         onCycleTheme={cycleTheme}
         onSelectRoute={(next) => {
@@ -367,6 +547,7 @@ export function App() {
         savedViews={savedViews}
         counts={counts}
         projectCounts={projectCounts}
+        feedbackCounts={reportsData.newCounts}
         themePref={themePref}
         onClose={() => setMobileMenuOpen(false)}
         onSelectRoute={(next) => {
@@ -385,10 +566,31 @@ export function App() {
         <Suspense fallback={null}>
           <DesignSystemView />
         </Suspense>
+      ) : route.kind === "reports" ? (
+        <ReportBoardView
+          type={route.type}
+          reports={reportsData.reports}
+          projects={reportsData.projects}
+          users={reportsData.users}
+          me={bootstrapQuery.data?.user?.email?.toLowerCase()}
+          loading={reportsData.query.isLoading}
+          error={reportsData.query.error ? "Couldn't load reports. Check your connection and try again." : null}
+          selectedId={selectedReportId}
+          onOpen={(id) => setSelectedReportId((cur) => (cur === id ? null : id))}
+          onCreate={() => setNewReportType(route.type)}
+          onMove={(id, patch) => reportsData.updateReport.mutate({ id, data: patch })}
+          onOpenMobileMenu={() => {
+            haptic("light");
+            setMobileMenuOpen(true);
+          }}
+        />
       ) : route.kind === "trash" ? (
         <TrashView
           onRestored={() => bootstrapQuery.refetch()}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenMobileMenu={() => {
+            haptic("light");
+            setMobileMenuOpen(true);
+          }}
         />
       ) : (
         <TaskListView
@@ -409,7 +611,10 @@ export function App() {
           selectedTaskId={selectedTaskId}
           multiSelectedIds={multiSelectedIds}
           activeProjectId={route.kind === "project" ? route.projectId : undefined}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenMobileMenu={() => {
+            haptic("light");
+            setMobileMenuOpen(true);
+          }}
           onQuickCapture={() => setQuickCaptureOpen(true)}
           projects={projects}
           onUpdateTask={(id, data) => updateTask.mutate({ id, data })}
@@ -449,12 +654,23 @@ export function App() {
           onMoveStatus={(id, status, version) =>
             updateTask.mutate({ id, data: { status, version } })
           }
+          categories={categories}
+          onSortWithAI={() => sortWithAI.mutate(categories.length > 0)}
+          sortingCategories={sortWithAI.isPending}
+          sortCategoriesError={sortWithAI.error instanceof Error ? sortWithAI.error.message : null}
+          onCreateCategory={(name) => createCategory.mutate(name)}
+          onRenameCategory={(id, name) => updateCategory.mutate({ id, patch: { name } })}
+          onDeleteCategory={(id) => deleteCategory.mutate(id)}
         />
       )}
 
       <AnimatePresence initial={false}>
       {inspectorEl && !isDesktop && (
-        <BottomSheet key="inspector-sheet" label="Task details" onClose={closeInspector}>
+        <BottomSheet
+          key="inspector-sheet"
+          label={route.kind === "reports" ? "Report" : "Task details"}
+          onClose={route.kind === "reports" ? () => setSelectedReportId(null) : closeInspector}
+        >
           {inspectorEl}
         </BottomSheet>
       )}
@@ -526,7 +742,21 @@ export function App() {
       />
 
       <VoiceDock
-        onApplied={() => void bootstrapQuery.refetch()}
+        ref={dockRef}
+        onApplied={onAssistantApplied}
+        onSettled={() => setAskReportId(null)}
+        attachedReport={attachedReport ? { id: attachedReport.id, number: attachedReport.number, title: attachedReport.title } : null}
+        placeholder={
+          route.kind !== "reports"
+            ? undefined
+            : attachedReport
+              ? `update #${attachedReport.number}, flag needs info, set a target`
+              : route.type === "bug"
+                ? "file a bug, or ask what needs info"
+                : "request a feature, or ask what needs info"
+        }
+        onDetach={() => setAskReportId(null)}
+        container={isDesktop && route.kind === "reports" && reportEl ? dockHost : null}
         hidden={multiSelectedIds.size > 0 || (!isDesktop && !!selectedTask)}
         shortcutsEnabled={
           !(quickCaptureOpen || commandPaletteOpen || rescheduleOpen || viewBuilderOpen || settingsOpen || helpOpen)
@@ -534,6 +764,31 @@ export function App() {
       />
 
       <UndoToast action={undoToast} onUndo={triggerUndo} onDismiss={dismissUndo} />
+
+      {isDesktop && (
+        <ReportSheet
+          open={route.kind === "reports" && !!reportEl}
+          label={selectedReport ? `#${selectedReport.number} ${selectedReport.title}` : "Report"}
+          pinned={reportPinned}
+          onClose={() => setSelectedReportId(null)}
+          dockHostRef={setDockHost}
+        >
+          {reportEl}
+        </ReportSheet>
+      )}
+
+      <PasskeyOffer email={bootstrapQuery.data?.user?.email} />
+
+      <NewReportDialog
+        type={newReportType}
+        projects={reportsData.projects}
+        onCreate={async (input) => {
+          const { report } = await reportsData.createReport.mutateAsync(input);
+          setSelectedReportId(report.id);
+          return report.id;
+        }}
+        onClose={() => setNewReportType(null)}
+      />
 
       <QuickCaptureModal
         open={quickCaptureOpen}

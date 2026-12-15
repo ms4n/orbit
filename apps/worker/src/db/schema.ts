@@ -1,6 +1,11 @@
-import { index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
+import { bigint, index, integer, jsonb, pgTable, primaryKey, text, unique } from "drizzle-orm/pg-core";
 
 /**
+ * Postgres tables (the DDL is migrations-pg/; this file only types queries).
+ * Timestamps are ISO-8601 UTC text and flags are 0/1 integers, as they were
+ * on D1, and every text column uses COLLATE "C" (byte order, like SQLite), so
+ * fractional sort_order keys and ISO strings compare the same way.
+ *
  * Every table here holds one account's data and carries `user_id` (see
  * src/accounts.ts for the id). It is NOT NULL with no default in this schema,
  * so an insert that forgets it doesn't compile; reads and writes go through
@@ -8,7 +13,7 @@ import { index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-o
  */
 const userId = () => text("user_id").notNull();
 
-export const projects = sqliteTable("projects", {
+export const projects = pgTable("projects", {
   id: text("id").primaryKey(),
   userId: userId(),
   name: text("name").notNull(),
@@ -20,7 +25,7 @@ export const projects = sqliteTable("projects", {
   updatedAt: text("updated_at").notNull(),
 });
 
-export const sections = sqliteTable(
+export const sections = pgTable(
   "sections",
   {
     id: text("id").primaryKey(),
@@ -37,7 +42,24 @@ export const sections = sqliteTable(
   })
 );
 
-export const tasks = sqliteTable(
+/** One per task, for sorting and filtering . */
+export const categories = pgTable(
+  "categories",
+  {
+    id: text("id").primaryKey(),
+    userId: userId(),
+    name: text("name").notNull(),
+    color: text("color").notNull().default("#8E8E93"),
+    sortOrder: text("sort_order").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => ({
+    namePerAccount: unique().on(table.userId, table.name),
+  })
+);
+
+export const tasks = pgTable(
   "tasks",
   {
     id: text("id").primaryKey(),
@@ -47,6 +69,7 @@ export const tasks = sqliteTable(
     status: text("status").notNull().default("open"),
     priority: integer("priority").notNull().default(3),
     projectId: text("project_id").references(() => projects.id, { onDelete: "set null" }),
+    categoryId: text("category_id").references(() => categories.id, { onDelete: "set null" }),
     sectionId: text("section_id"),
     parentTaskId: text("parent_task_id"),
     scheduledDate: text("scheduled_date"),
@@ -76,7 +99,7 @@ export const tasks = sqliteTable(
   })
 );
 
-export const labels = sqliteTable(
+export const labels = pgTable(
   "labels",
   {
     id: text("id").primaryKey(),
@@ -90,7 +113,7 @@ export const labels = sqliteTable(
   })
 );
 
-export const taskLabels = sqliteTable(
+export const taskLabels = pgTable(
   "task_labels",
   {
     taskId: text("task_id")
@@ -106,7 +129,7 @@ export const taskLabels = sqliteTable(
   })
 );
 
-export const savedViews = sqliteTable("saved_views", {
+export const savedViews = pgTable("saved_views", {
   id: text("id").primaryKey(),
   userId: userId(),
   name: text("name").notNull(),
@@ -119,7 +142,7 @@ export const savedViews = sqliteTable("saved_views", {
   updatedAt: text("updated_at").notNull(),
 });
 
-export const apiTokens = sqliteTable("api_tokens", {
+export const apiTokens = pgTable("api_tokens", {
   id: text("id").primaryKey(),
   userId: userId(),
   name: text("name").notNull(),
@@ -131,7 +154,7 @@ export const apiTokens = sqliteTable("api_tokens", {
   createdAt: text("created_at").notNull(),
 });
 
-export const activityLog = sqliteTable("activity_log", {
+export const activityLog = pgTable("activity_log", {
   id: text("id").primaryKey(),
   userId: userId(),
   entityType: text("entity_type").notNull(),
@@ -143,7 +166,7 @@ export const activityLog = sqliteTable("activity_log", {
   createdAt: text("created_at").notNull(),
 });
 
-export const idempotencyKeys = sqliteTable(
+export const idempotencyKeys = pgTable(
   "idempotency_keys",
   {
     userId: userId(),
@@ -159,7 +182,7 @@ export const idempotencyKeys = sqliteTable(
   })
 );
 
-export const pushSubscriptions = sqliteTable(
+export const pushSubscriptions = pgTable(
   "push_subscriptions",
   {
     id: text("id").primaryKey(),
@@ -175,7 +198,7 @@ export const pushSubscriptions = sqliteTable(
   })
 );
 
-export const reminders = sqliteTable("reminders", {
+export const reminders = pgTable("reminders", {
   id: text("id").primaryKey(),
   userId: userId(),
   taskId: text("task_id")
@@ -185,3 +208,173 @@ export const reminders = sqliteTable("reminders", {
   sentAt: text("sent_at"),
   createdAt: text("created_at").notNull(),
 });
+
+/*
+ * Bug reports and feature requests (see migrations-pg/0001_baseline.sql). The one
+ * exception to the rule above: a single board shared by every allowlisted
+ * user, so no user_id. AccountDb can't take these tables (its type needs
+ * userId); ReportService reaches them through the shared Drizzle handle.
+ */
+
+export const reportProjects = pgTable("report_projects", {
+  id: text("id").primaryKey(),
+  /** Unique ignoring ASCII case (a unique index on lower(name) in the migration). */
+  name: text("name").notNull(),
+  color: text("color").notNull().default("#8E8E93"),
+  isPublic: integer("is_public").notNull().default(0),
+  sortOrder: text("sort_order").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const reports = pgTable(
+  "reports",
+  {
+    id: text("id").primaryKey(),
+    number: integer("number").notNull().unique(),
+    type: text("type").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    status: text("status").notNull().default("new"),
+    priority: text("priority"),
+    projectId: text("project_id").references(() => reportProjects.id, { onDelete: "set null" }),
+    reporter: text("reporter"),
+    source: text("source"),
+    hiddenFromPublic: integer("hidden_from_public").notNull().default(0),
+    needsInfo: integer("needs_info").notNull().default(0),
+    target: text("target"),
+    embedding: jsonb("embedding").$type<number[]>(),
+    embeddingModel: text("embedding_model"),
+    /** The readme page (a report_pages id, ON DELETE SET NULL); null: the body. */
+    pinnedPageId: text("pinned_page_id"),
+    sortOrder: text("sort_order").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    statusChangedAt: text("status_changed_at").notNull(),
+  },
+  (table) => ({
+    typeStatusIdx: index("idx_reports_type_status").on(table.type, table.status, table.sortOrder),
+    projectIdx: index("idx_reports_project").on(table.projectId),
+  })
+);
+
+export const reportOwners = pgTable(
+  "report_owners",
+  {
+    reportId: text("report_id")
+      .notNull()
+      .references(() => reports.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.reportId, table.email] }),
+    emailIdx: index("idx_report_owners_email").on(table.email),
+  })
+);
+
+/** Key/value: webhook_url, webhook_secret, last_report_number. */
+export const reportSettings = pgTable("report_settings", {
+  key: text("key").primaryKey(),
+  value: text("value"),
+});
+
+/** Extra markdown tabs on a report. Private unless a signed-in person makes one public. */
+export const reportPages = pgTable(
+  "report_pages",
+  {
+    id: text("id").primaryKey(),
+    reportId: text("report_id")
+      .notNull()
+      .references(() => reports.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    isPublic: integer("is_public").notNull().default(0),
+    sortOrder: text("sort_order").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => ({
+    reportIdx: index("idx_report_pages_report").on(table.reportId, table.sortOrder),
+  })
+);
+
+/** Every status a report has been in, with when: the report's timeline (oldest first). */
+export const reportStatusEvents = pgTable(
+  "report_status_events",
+  {
+    id: text("id").primaryKey(),
+    reportId: text("report_id")
+      .notNull()
+      .references(() => reports.id, { onDelete: "cascade" }),
+    status: text("status").notNull(),
+    at: text("at").notNull(),
+    /** Write order: the tiebreaker for events with the same `at`. */
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
+  },
+  (table) => ({
+    reportAtIdx: index("idx_report_status_events_report").on(table.reportId, table.at, table.seq),
+  })
+);
+
+/*
+ * Passkeys (migrations-pg/0002_passkeys.sql). Keyed by the account's
+ * lowercased email rather than user_id: a passkey is made for one email.
+ * Reached through PasskeyService, never AccountDb.
+ */
+
+export const passkeys = pgTable(
+  "passkeys",
+  {
+    id: text("id").primaryKey(),
+    accountEmail: text("account_email").notNull(),
+    /** base64url */
+    credentialId: text("credential_id").notNull().unique(),
+    /** COSE public key, base64url */
+    publicKey: text("public_key").notNull(),
+    counter: bigint("counter", { mode: "number" }).notNull().default(0),
+    /** Comma separated. */
+    transports: text("transports").notNull().default(""),
+    deviceType: text("device_type").notNull(),
+    backedUp: integer("backed_up").notNull().default(0),
+    name: text("name").notNull(),
+    accountName: text("account_name"),
+    accountPicture: text("account_picture"),
+    createdAt: text("created_at").notNull(),
+    lastUsedAt: text("last_used_at"),
+  },
+  (table) => ({
+    accountIdx: index("idx_passkeys_account").on(table.accountEmail, table.createdAt),
+  })
+);
+
+/** Outstanding WebAuthn challenges: single use, 5 minutes. */
+export const webauthnChallenges = pgTable(
+  "webauthn_challenges",
+  {
+    id: text("id").primaryKey(),
+    flow: text("flow").notNull(),
+    challenge: text("challenge").notNull(),
+    accountEmail: text("account_email"),
+    expiresAt: text("expires_at").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => ({
+    expiresIdx: index("idx_webauthn_challenges_expires").on(table.expiresAt),
+  })
+);
+
+/** One-use, proof-bound sign-in codes for the native GPUI desktop client (migrations-pg/0004_desktop_login.sql). */
+export const desktopLoginCodes = pgTable(
+  "desktop_login_codes",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    challenge: text("challenge").notNull(),
+    profile: text("profile").notNull(),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+  },
+  (table) => ({
+    expiresIdx: index("idx_desktop_login_expiry").on(table.expiresAt),
+  })
+);

@@ -1,0 +1,2143 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Orbit Reports API",
+    "version": "1.0.0",
+    "summary": "Bug reports and feature requests for services and AI agents.",
+    "description": "Create and maintain bug reports and feature requests on Orbit's shared board with a reports-scoped service key. Guide: https://orbit.liwip.com/docs/reports-api.md. Writing rules: https://orbit.liwip.com/docs/reports-writing-guide.md.\n\nErrors are always `{ \"error\": \"...\" }`. Times are ISO-8601 UTC. Report paths take the id or the number. GET needs the `reports:read` scope; POST, PATCH and DELETE need `reports:write`. Webhook settings (`/api/v1/reports/settings`) are owner-only and not part of this API. Fixed paths (`projects`, `users`, `files`, `settings`, `openapi.json`) take precedence over `{ref}`."
+  },
+  "servers": [
+    {
+      "url": "https://orbit.liwip.com",
+      "description": "Production"
+    }
+  ],
+  "security": [
+    {
+      "serviceKey": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Reports",
+      "description": "Bug reports and feature requests."
+    },
+    {
+      "name": "Pages",
+      "description": "Extra markdown tabs after the Overview."
+    },
+    {
+      "name": "Projects",
+      "description": "What reports belong to. Public projects feed In the Works."
+    },
+    {
+      "name": "Users",
+      "description": "People reports can be assigned to."
+    },
+    {
+      "name": "Files",
+      "description": "Screenshots and PDFs to embed in markdown."
+    },
+    {
+      "name": "Public",
+      "description": "No auth: In the Works, the public board."
+    },
+    {
+      "name": "Docs",
+      "description": "This spec."
+    }
+  ],
+  "paths": {
+    "/api/v1/reports": {
+      "get": {
+        "operationId": "listReports",
+        "tags": [
+          "Reports"
+        ],
+        "summary": "List reports",
+        "description": "Every matching report (no paging), sorted by board order then newest number first, plus all projects and users. Needs reports:read.",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/ReportType"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/ReportStatus"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Project id or exact name. Unknown: 400."
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "email"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reports, projects and users.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportsPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createReport",
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Create a report",
+        "description": "Needs reports:write. Fires `report.created`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateReportRequest"
+              },
+              "example": {
+                "type": "feature",
+                "title": "Export invoices as CSV",
+                "body": "Finance exports invoices by hand every month.\n\n## Proposal\nAn Export CSV button on the invoices list.",
+                "project": "Admin app",
+                "priority": "medium",
+                "reporter": "Finance team",
+                "pages": [
+                  {
+                    "title": "Acceptance criteria",
+                    "body": "- [ ] One row per invoice\n- [ ] Dates in UTC"
+                  },
+                  {
+                    "title": "Design notes",
+                    "body": "Reuse the existing export menu."
+                  }
+                ],
+                "pinnedPage": "overview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "report"
+                  ],
+                  "properties": {
+                    "report": {
+                      "$ref": "#/components/schemas/Report"
+                    }
+                  }
+                },
+                "example": {
+                  "report": {
+                    "id": "9dea67ac-1a79-4c6c-bc08-aef2a99171df",
+                    "number": 42,
+                    "type": "bug",
+                    "title": "Checkout fails with 500 when the cart has a gift card",
+                    "body": "Paying for a cart that contains a gift card fails with a 500.\n\n## Steps to reproduce\n1. Add a gift card to the cart\n2. Pay with a saved card\n",
+                    "status": "new",
+                    "priority": "high",
+                    "projectId": "3f1c2a9e-5b7d-4e8a-9c0f-1a2b3c4d5e6f",
+                    "owners": [],
+                    "reporter": "Storefront crash handler",
+                    "source": "api",
+                    "hiddenFromPublic": false,
+                    "pinnedPageId": null,
+                    "sortOrder": "a0",
+                    "createdBy": "api:Storefront",
+                    "createdAt": "2026-12-15T09:30:00.000Z",
+                    "updatedAt": "2026-12-15T09:30:00.000Z",
+                    "statusChangedAt": "2026-12-15T09:30:00.000Z",
+                    "pages": [],
+                    "timeline": [
+                      {
+                        "status": "new",
+                        "at": "2026-12-15T09:30:00.000Z"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/{ref}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ReportRef"
+        }
+      ],
+      "get": {
+        "operationId": "getReport",
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Get a report by id or number",
+        "responses": {
+          "200": {
+            "description": "The report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "report"
+                  ],
+                  "properties": {
+                    "report": {
+                      "$ref": "#/components/schemas/Report"
+                    }
+                  }
+                },
+                "example": {
+                  "report": {
+                    "id": "9dea67ac-1a79-4c6c-bc08-aef2a99171df",
+                    "number": 42,
+                    "type": "bug",
+                    "title": "Checkout fails with 500 when the cart has a gift card",
+                    "body": "Paying for a cart that contains a gift card fails with a 500.\n\n## Steps to reproduce\n1. Add a gift card to the cart\n2. Pay with a saved card\n",
+                    "status": "new",
+                    "priority": "high",
+                    "projectId": "3f1c2a9e-5b7d-4e8a-9c0f-1a2b3c4d5e6f",
+                    "owners": [],
+                    "reporter": "Storefront crash handler",
+                    "source": "api",
+                    "hiddenFromPublic": false,
+                    "pinnedPageId": null,
+                    "sortOrder": "a0",
+                    "createdBy": "api:Storefront",
+                    "createdAt": "2026-12-15T09:30:00.000Z",
+                    "updatedAt": "2026-12-15T09:30:00.000Z",
+                    "statusChangedAt": "2026-12-15T09:30:00.000Z",
+                    "pages": [],
+                    "timeline": [
+                      {
+                        "status": "new",
+                        "at": "2026-12-15T09:30:00.000Z"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateReport",
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Update a report",
+        "description": "Only the fields given change. Fires `report.status_changed`, `report.owners_changed` and/or `report.updated` (a sortOrder-only change fires nothing).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateReportRequest"
+              },
+              "example": {
+                "status": "in_progress",
+                "owners": [
+                  "dev@example.com"
+                ],
+                "priority": "high"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "report"
+                  ],
+                  "properties": {
+                    "report": {
+                      "$ref": "#/components/schemas/Report"
+                    }
+                  }
+                },
+                "example": {
+                  "report": {
+                    "id": "9dea67ac-1a79-4c6c-bc08-aef2a99171df",
+                    "number": 42,
+                    "type": "bug",
+                    "title": "Checkout fails with 500 when the cart has a gift card",
+                    "body": "Paying for a cart that contains a gift card fails with a 500.\n\n## Steps to reproduce\n1. Add a gift card to the cart\n2. Pay with a saved card\n",
+                    "status": "new",
+                    "priority": "high",
+                    "projectId": "3f1c2a9e-5b7d-4e8a-9c0f-1a2b3c4d5e6f",
+                    "owners": [],
+                    "reporter": "Storefront crash handler",
+                    "source": "api",
+                    "hiddenFromPublic": false,
+                    "pinnedPageId": null,
+                    "sortOrder": "a0",
+                    "createdBy": "api:Storefront",
+                    "createdAt": "2026-12-15T09:30:00.000Z",
+                    "updatedAt": "2026-12-15T09:30:00.000Z",
+                    "statusChangedAt": "2026-12-15T09:30:00.000Z",
+                    "pages": [],
+                    "timeline": [
+                      {
+                        "status": "new",
+                        "at": "2026-12-15T09:30:00.000Z"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteReport",
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Delete a report",
+        "description": "Deletes the report, its tabs and timeline for good. The number is never reused. Fires `report.deleted`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/{ref}/pages": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ReportRef"
+        }
+      ],
+      "post": {
+        "operationId": "addReportPage",
+        "tags": [
+          "Pages"
+        ],
+        "summary": "Add a tab",
+        "description": "Adds a private tab after the last one. Fires `report.updated`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewReportPage"
+              },
+              "example": {
+                "title": "Fix notes",
+                "body": "Root cause: ..."
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new tab.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "page"
+                  ],
+                  "properties": {
+                    "page": {
+                      "$ref": "#/components/schemas/ReportPage"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/{ref}/pages/{pageId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ReportRef"
+        },
+        {
+          "$ref": "#/components/parameters/PageRef"
+        }
+      ],
+      "patch": {
+        "operationId": "updateReportPage",
+        "tags": [
+          "Pages"
+        ],
+        "summary": "Update a tab",
+        "description": "Only the fields given change. Fires `report.updated`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateReportPageRequest"
+              },
+              "example": {
+                "body": "Updated notes."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated tab.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "page"
+                  ],
+                  "properties": {
+                    "page": {
+                      "$ref": "#/components/schemas/ReportPage"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteReportPage",
+        "tags": [
+          "Pages"
+        ],
+        "summary": "Delete a tab",
+        "description": "Fires `report.updated`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/projects": {
+      "get": {
+        "operationId": "listReportProjects",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "List projects",
+        "responses": {
+          "200": {
+            "description": "All report projects, in order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projects"
+                  ],
+                  "properties": {
+                    "projects": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ReportProject"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createReportProject",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "Create a project",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProjectRequest"
+              },
+              "example": {
+                "name": "Storefront"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "project"
+                  ],
+                  "properties": {
+                    "project": {
+                      "$ref": "#/components/schemas/ReportProject"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/projects/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "description": "Project id (not name)."
+        }
+      ],
+      "patch": {
+        "operationId": "updateReportProject",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "Update a project",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProjectRequest"
+              },
+              "example": {
+                "name": "Storefront web"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated project.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "project"
+                  ],
+                  "properties": {
+                    "project": {
+                      "$ref": "#/components/schemas/ReportProject"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteReportProject",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "Delete a project",
+        "description": "Its reports stay, with no project (so they leave In the Works).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/users": {
+      "get": {
+        "operationId": "listReportUsers",
+        "tags": [
+          "Users"
+        ],
+        "summary": "List people reports can be assigned to",
+        "responses": {
+          "200": {
+            "description": "Everyone who can sign in to Orbit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "users"
+                  ],
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ReportUser"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/files": {
+      "post": {
+        "operationId": "uploadReportFile",
+        "tags": [
+          "Files"
+        ],
+        "summary": "Upload a screenshot or PDF",
+        "description": "PNG, JPEG, GIF, WebP or PDF, up to 10 MB; the bytes must match the declared type. Paste the returned `markdown` into a body or tab.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/FileUploadMultipart"
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileUploadJson"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedFile"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedType"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "$ref": "#/components/responses/NoStorage"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/files/{id}/{name}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getReportFile",
+        "tags": [
+          "Files"
+        ],
+        "summary": "Download an uploaded file",
+        "responses": {
+          "200": {
+            "description": "The file, served inline for images and PDFs.",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "501": {
+            "$ref": "#/components/responses/NoStorage"
+          }
+        }
+      }
+    },
+    "/api/public/reports": {
+      "get": {
+        "operationId": "getPublicBoard",
+        "tags": [
+          "Public"
+        ],
+        "summary": "In the Works: the public board",
+        "description": "No auth. Reports in public projects that are not hidden, masked. Cached for 60 s.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The public board.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicBoard"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/public/report-files/{id}/{name}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getPublicReportFile",
+        "tags": [
+          "Public"
+        ],
+        "summary": "A screenshot linked from a public report or public tab",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/openapi.json": {
+      "get": {
+        "operationId": "getOpenApiSpec",
+        "tags": [
+          "Docs"
+        ],
+        "summary": "This document",
+        "description": "No auth. Cached for 1 hour.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "reportEvent": {
+      "post": {
+        "operationId": "reportEvent",
+        "summary": "Report event",
+        "description": "Sent to the owner-configured https URL for report.created, report.status_changed, report.owners_changed, report.updated and report.deleted. Headers: X-Orbit-Event, X-Orbit-Delivery (a UUID), X-Orbit-Signature (`sha256=` + hex HMAC-SHA256 of the raw body with the webhook secret), User-Agent Orbit-Webhook. One attempt, 5 s timeout, no retries, redirects not followed.",
+        "parameters": [
+          {
+            "name": "X-Orbit-Event",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Orbit-Delivery",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Orbit-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^sha256=[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportWebhookEvent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx. The answer is ignored."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "serviceKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "orb_<32 hex>",
+        "description": "A service key from Settings > Reports > API key (scopes reports:read and reports:write)."
+      }
+    },
+    "parameters": {
+      "ReportRef": {
+        "name": "ref",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Report id (UUID) or number: `42`, or `%2342` for `#42`."
+      },
+      "PageRef": {
+        "name": "pageId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Page id, or its exact title in any case (URL-encoded, e.g. `Fix%20notes`)."
+      },
+      "IdempotencyKey": {
+        "name": "X-Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Replays the first successful (2xx) answer for the same key, with X-Idempotency-Replayed: true, instead of running the request again. Keys are per caller: each API key has its own, never shared with other keys or browser sessions. A key replays only for the same method and path; reused on a different request it answers 409 and does nothing. Use a fresh UUID per change and reuse it only on retries of that change."
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Validation failed, unknown project/owner/page title, or bad filter.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing, invalid or revoked service key.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Missing scope, or an action only a signed-in person (or the owner) may take.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "No such report, tab or project.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "A project with that name already exists.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "TooLarge": {
+        "description": "Body over the request limit, or a file over 10 MB.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnsupportedType": {
+        "description": "File type not allowed, or its content does not match the type.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NoStorage": {
+        "description": "File storage is not configured on this server.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ServerError": {
+        "description": "Unexpected error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "One readable line. Validation errors list each problem as `field: problem`, joined with `; `.",
+            "examples": [
+              "title: String must contain at least 1 character(s)"
+            ]
+          }
+        }
+      },
+      "ReportType": {
+        "type": "string",
+        "enum": [
+          "bug",
+          "feature"
+        ]
+      },
+      "ReportStatus": {
+        "type": "string",
+        "enum": [
+          "new",
+          "in_progress",
+          "done"
+        ],
+        "description": "Stage on the board: New, In progress, Done."
+      },
+      "ReportPriority": {
+        "type": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "urgent"
+        ]
+      },
+      "ReportStatusEvent": {
+        "type": "object",
+        "required": [
+          "status",
+          "at"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ReportStatus"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it entered this stage (ISO-8601, UTC)."
+          }
+        }
+      },
+      "ReportPage": {
+        "type": "object",
+        "description": "An extra markdown tab after the report's main body (the Overview).",
+        "required": [
+          "id",
+          "title",
+          "body",
+          "sortOrder",
+          "isPublic",
+          "createdBy",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown.",
+            "maxLength": 100000
+          },
+          "sortOrder": {
+            "type": "string",
+            "description": "Tab order key; tabs sort by it ascending."
+          },
+          "isPublic": {
+            "type": "boolean",
+            "description": "Shown on In the Works with the report. Only a signed-in person can turn it on; service keys get 403."
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "An Orbit user's email, or `api:<key name>`."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Report": {
+        "type": "object",
+        "required": [
+          "id",
+          "number",
+          "type",
+          "title",
+          "body",
+          "status",
+          "priority",
+          "projectId",
+          "owners",
+          "reporter",
+          "source",
+          "hiddenFromPublic",
+          "pinnedPageId",
+          "sortOrder",
+          "createdBy",
+          "createdAt",
+          "updatedAt",
+          "statusChangedAt",
+          "pages",
+          "timeline"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Running number shown as #12. Never reused."
+          },
+          "type": {
+            "$ref": "#/components/schemas/ReportType"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown: the Overview tab.",
+            "maxLength": 100000
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReportStatus"
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportPriority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "owners": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "email"
+            },
+            "description": "Lowercased emails of Orbit users, sorted."
+          },
+          "reporter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who reported it (free text). Never public."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where it came from, e.g. `api`, `mcp`, `orbit`, `claude`. Never public."
+          },
+          "hiddenFromPublic": {
+            "type": "boolean",
+            "description": "In a public project, keeps this report off In the Works."
+          },
+          "pinnedPageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tab opened first (the readme). null means Overview."
+          },
+          "sortOrder": {
+            "type": "string",
+            "description": "Order within its board column (ascending)."
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "An Orbit user's email, or `api:<key name>`."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "statusChangedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportPage"
+            },
+            "description": "Extra tabs, in order."
+          },
+          "timeline": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportStatusEvent"
+            },
+            "description": "Every stage it entered, oldest first."
+          }
+        },
+        "example": {
+          "id": "9dea67ac-1a79-4c6c-bc08-aef2a99171df",
+          "number": 42,
+          "type": "bug",
+          "title": "Checkout fails with 500 when the cart has a gift card",
+          "body": "Paying for a cart that contains a gift card fails with a 500.\n\n## Steps to reproduce\n1. Add a gift card to the cart\n2. Pay with a saved card\n",
+          "status": "new",
+          "priority": "high",
+          "projectId": "3f1c2a9e-5b7d-4e8a-9c0f-1a2b3c4d5e6f",
+          "owners": [],
+          "reporter": "Storefront crash handler",
+          "source": "api",
+          "hiddenFromPublic": false,
+          "pinnedPageId": null,
+          "sortOrder": "a0",
+          "createdBy": "api:Storefront",
+          "createdAt": "2026-12-15T09:30:00.000Z",
+          "updatedAt": "2026-12-15T09:30:00.000Z",
+          "statusChangedAt": "2026-12-15T09:30:00.000Z",
+          "pages": [],
+          "timeline": [
+            {
+              "status": "new",
+              "at": "2026-12-15T09:30:00.000Z"
+            }
+          ]
+        }
+      },
+      "ReportProject": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "color",
+          "isPublic",
+          "sortOrder",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "color": {
+            "type": "string",
+            "description": "CSS color, e.g. `#3B6EF8`."
+          },
+          "isPublic": {
+            "type": "boolean",
+            "description": "Its reports can show on In the Works. Only the owner, signed in, can change it."
+          },
+          "sortOrder": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ReportUser": {
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ReportsPayload": {
+        "type": "object",
+        "required": [
+          "reports",
+          "projects",
+          "users"
+        ],
+        "properties": {
+          "reports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Report"
+            }
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportProject"
+            }
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportUser"
+            }
+          }
+        }
+      },
+      "NewReportPage": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 100000,
+            "default": "",
+            "description": "Markdown."
+          }
+        }
+      },
+      "CreateReportRequest": {
+        "type": "object",
+        "required": [
+          "type",
+          "title"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ReportType"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 100000,
+            "default": "",
+            "description": "Markdown: the Overview tab."
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReportStatus"
+              }
+            ],
+            "default": "new"
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportPriority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Project id, or its exact name (any case). Unknown: 400 listing the valid names."
+          },
+          "owners": {
+            "type": "array",
+            "maxItems": 20,
+            "default": [],
+            "items": {
+              "type": "string",
+              "format": "email"
+            },
+            "description": "Emails from GET /users. Unknown: 400."
+          },
+          "reporter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 120
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 40,
+            "description": "Defaults to `api` for service keys (`mcp` over MCP)."
+          },
+          "hiddenFromPublic": {
+            "type": "boolean",
+            "default": false,
+            "description": "true keeps it off In the Works even in a public project."
+          },
+          "pages": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/NewReportPage"
+            },
+            "description": "Extra tabs created with the report in one transaction. Titles must be unique (case-insensitive). Always private."
+          },
+          "pinnedPage": {
+            "type": "string",
+            "default": "overview",
+            "description": "Title of one of `pages` to open first, or `overview` (the default)."
+          }
+        }
+      },
+      "UpdateReportRequest": {
+        "type": "object",
+        "description": "Only the fields given change.",
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ReportType"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 100000,
+            "description": "Replaces the whole Overview."
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReportStatus"
+              }
+            ],
+            "description": "A real change adds a timeline entry and moves the report to the top of its new column."
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportPriority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Project id or exact name; null removes it. A service key moving a report into a public project makes it arrive hidden."
+          },
+          "owners": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "format": "email"
+            },
+            "description": "Replaces the whole list."
+          },
+          "reporter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 120
+          },
+          "hiddenFromPublic": {
+            "type": "boolean",
+            "description": "Service keys may set true. Setting false on a hidden report: 403 for service keys."
+          },
+          "sortOrder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Order key within the column."
+          },
+          "pinnedPageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "A page id or exact page title (any case) to open first; null pins the Overview."
+          }
+        }
+      },
+      "UpdateReportPageRequest": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 100000,
+            "description": "Replaces the whole tab."
+          },
+          "sortOrder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "isPublic": {
+            "type": "boolean",
+            "description": "Service keys may set false only; true answers 403."
+          }
+        }
+      },
+      "CreateProjectRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "color": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "isPublic": {
+            "type": "boolean",
+            "default": false,
+            "description": "true is owner-only: 403 for service keys."
+          }
+        }
+      },
+      "UpdateProjectRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "color": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "isPublic": {
+            "type": "boolean",
+            "description": "Changing it is owner-only: 403 for service keys."
+          },
+          "sortOrder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        }
+      },
+      "FileUploadJson": {
+        "type": "object",
+        "required": [
+          "filename",
+          "contentType",
+          "dataBase64"
+        ],
+        "properties": {
+          "filename": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "contentType": {
+            "type": "string",
+            "enum": [
+              "image/png",
+              "image/jpeg",
+              "image/gif",
+              "image/webp",
+              "application/pdf"
+            ]
+          },
+          "dataBase64": {
+            "type": "string",
+            "description": "Plain base64, or a `data:` URL."
+          }
+        }
+      },
+      "FileUploadMultipart": {
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary"
+          }
+        }
+      },
+      "UploadedFile": {
+        "type": "object",
+        "required": [
+          "url",
+          "name",
+          "contentType",
+          "markdown"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Path on this server, e.g. `/api/v1/reports/files/<uuid>/crash.png`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The cleaned file name."
+          },
+          "contentType": {
+            "type": "string"
+          },
+          "markdown": {
+            "type": "string",
+            "description": "Ready to paste into a body: `![name](url)` for images, `[name](url)` for PDFs."
+          }
+        },
+        "example": {
+          "url": "/api/v1/reports/files/0b6f1a52-5d0e-4c55-9d0a-2f1e7f4c9a10/crash.png",
+          "name": "crash.png",
+          "contentType": "image/png",
+          "markdown": "![crash.png](/api/v1/reports/files/0b6f1a52-5d0e-4c55-9d0a-2f1e7f4c9a10/crash.png)"
+        }
+      },
+      "PublicReportPage": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "body"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown, emails masked."
+          }
+        }
+      },
+      "PublicReport": {
+        "type": "object",
+        "description": "What In the Works shows: no id, owners, reporter, source or createdBy; emails masked.",
+        "required": [
+          "number",
+          "type",
+          "title",
+          "body",
+          "status",
+          "priority",
+          "project",
+          "createdAt",
+          "updatedAt",
+          "pinnedPageId",
+          "pages",
+          "timeline"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ReportType"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown with emails masked and screenshot links pointing at /api/public/report-files/."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReportStatus"
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportPriority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "name",
+                  "color"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "color": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "pinnedPageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only when the pinned tab is public; otherwise null (Overview)."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicReportPage"
+            },
+            "description": "Only tabs switched public, in order."
+          },
+          "timeline": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportStatusEvent"
+            }
+          }
+        }
+      },
+      "PublicBoard": {
+        "type": "object",
+        "required": [
+          "reports",
+          "projects"
+        ],
+        "properties": {
+          "reports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicReport"
+            }
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "color"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "color": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ReportWebhookEvent": {
+        "type": "object",
+        "required": [
+          "event",
+          "report",
+          "actor",
+          "url",
+          "sentAt"
+        ],
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "report.created",
+              "report.status_changed",
+              "report.owners_changed",
+              "report.updated",
+              "report.deleted"
+            ]
+          },
+          "report": {
+            "$ref": "#/components/schemas/Report"
+          },
+          "previous": {
+            "type": "object",
+            "description": "For status_changed and owners_changed: the value before.",
+            "properties": {
+              "status": {
+                "$ref": "#/components/schemas/ReportStatus"
+              },
+              "owners": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "actor": {
+            "type": "string",
+            "description": "An Orbit user's email, or `api:<key name>`."
+          },
+          "url": {
+            "type": "string",
+            "description": "Opens the report in Orbit: `<APP_URL>/?report=<id>`."
+          },
+          "sentAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    }
+  }
+}

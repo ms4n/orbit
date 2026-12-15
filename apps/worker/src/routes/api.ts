@@ -1,8 +1,10 @@
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { zValidator } from "@hono/zod-validator";
 import {
   bulkUpdateTasksSchema,
   createApiTokenSchema,
+  createCategorySchema,
   createLabelSchema,
   createProjectSchema,
   createReminderSchema,
@@ -12,6 +14,7 @@ import {
   importPayloadSchema,
   pushSubscribeSchema,
   taskQuerySchema,
+  updateCategorySchema,
   updateProjectSchema,
   updateSectionSchema,
   updateTaskSchema,
@@ -19,8 +22,16 @@ import {
 import type { AppBindings } from "../env";
 import { requireAuth } from "../middleware/auth";
 import { idempotencyMiddleware } from "../middleware/idempotency";
+import { stripNulFromBody } from "../middleware/request-limits";
 import { ProjectService } from "../services/project-service";
 import { HttpError, TaskService } from "../services/task-service";
+import { CategoryService } from "../services/category-service";
+import { sortTasks, suggestAndSort } from "../assistant/categorize";
+import { createChatProvider } from "../assistant/providers";
+import { AssistantError } from "../assistant/types";
+import { TOKEN_SCOPES, unknownScopes } from "../scopes";
+import { waitUntil } from "../runtime/background";
+
 
 export const apiRoutes = new Hono<AppBindings>();
 
@@ -32,6 +43,11 @@ apiRoutes.use("*", idempotencyMiddleware);
 apiRoutes.onError((err, c) => {
   if (err instanceof HttpError) {
     return c.json({ error: err.message }, err.status as 400 | 403 | 404 | 409 | 500);
+  }
+  if (err instanceof AssistantError) return c.json({ error: err.message }, err.status);
+  // Hono throws this for a body that isn't valid JSON (and for its own 4xx answers).
+  if (err instanceof HTTPException && err.status < 500) {
+    return c.json({ error: err.status === 400 ? "The request body isn't valid JSON." : err.message }, err.status);
   }
   console.error("[Orbit API Error]", err);
   return c.json({ error: "Internal Server Error" }, 500);
@@ -58,8 +74,28 @@ apiRoutes.get("/tasks", zValidator("query", taskQuerySchema), async (c) => {
 });
 
 apiRoutes.post("/tasks", zValidator("json", createTaskSchema), async (c) => {
-  const svc = new TaskService(c.get("db"));
-  return c.json({ task: await svc.createTask(c.req.valid("json"), "manual") }, 201);
+  const db = c.get("db");
+  const svc = new TaskService(db);
+  const input = c.req.valid("json");
+  const task = await svc.createTask(input, "manual");
+  // No category given: AI picks one in the background, if the account has
+  // categories (the app refreshes a few seconds later). The save itself never
+  // waits for it, so the new task has its real id at once.
+  if (input.categoryId === undefined && !input.parentTaskId) {
+    try {
+      const chat = createChatProvider(c.env);
+      waitUntil(
+        sortTasks(db, chat, [task.id]).catch((err) => {
+          console.warn("[categories] auto-sort failed", err instanceof Error ? err.message : err);
+        }),
+        "category auto-sort"
+      );
+    } catch (err) {
+      // No AI key configured: categories are manual only.
+      if (!(err instanceof AssistantError)) throw err;
+    }
+  }
+  return c.json({ task }, 201);
 });
 
 apiRoutes.post("/tasks/bulk", zValidator("json", bulkUpdateTasksSchema), async (c) => {
@@ -156,6 +192,35 @@ apiRoutes.delete("/labels/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+// Categories (one per task; AI suggests and sorts, the user edits)
+apiRoutes.get("/categories", async (c) => {
+  return c.json({ categories: await new CategoryService(c.get("db")).list() });
+});
+
+apiRoutes.post("/categories", zValidator("json", createCategorySchema), async (c) => {
+  return c.json({ category: await new CategoryService(c.get("db")).create(c.req.valid("json")) }, 201);
+});
+
+apiRoutes.patch("/categories/:id", zValidator("json", updateCategorySchema), async (c) => {
+  const svc = new CategoryService(c.get("db"));
+  return c.json({ category: await svc.update(c.req.param("id"), c.req.valid("json")) });
+});
+
+apiRoutes.delete("/categories/:id", async (c) => {
+  await new CategoryService(c.get("db")).remove(c.req.param("id"));
+  return c.json({ ok: true });
+});
+
+/** No categories yet: AI proposes some from the open tasks and sorts every task. */
+apiRoutes.post("/categories/suggest", async (c) => {
+  return c.json(await suggestAndSort(c.get("db"), createChatProvider(c.env)));
+});
+
+/** AI sorts every open task without a category into the existing ones. */
+apiRoutes.post("/categories/sort", async (c) => {
+  return c.json({ sorted: await sortTasks(c.get("db"), createChatProvider(c.env)) });
+});
+
 // Saved Smart Views (Phase 3)
 apiRoutes.get("/views", async (c) => {
   const svc = new ProjectService(c.get("db"));
@@ -186,8 +251,15 @@ apiRoutes.get("/tokens", async (c) => {
 
 apiRoutes.post("/tokens", zValidator("json", createApiTokenSchema), async (c) => {
   const body = c.req.valid("json");
+  // Scopes are enforced (routes/mcp.ts, routes/reports.ts), so a typo must not silently grant nothing.
+  const unknown = unknownScopes(body.scopes);
+  if (unknown.length > 0) {
+    return c.json({ error: `Unknown scopes: ${unknown.join(", ")}. Allowed: ${TOKEN_SCOPES.join(" ")}.` }, 400);
+  }
+  const scopes = [...new Set(body.scopes.split(/\s+/).filter(Boolean))].join(" ");
+  if (!scopes) return c.json({ error: `Pick at least one scope: ${TOKEN_SCOPES.join(" ")}.` }, 400);
   const svc = new ProjectService(c.get("db"));
-  return c.json(await svc.createApiToken(body.name, body.scopes), 201);
+  return c.json(await svc.createApiToken(body.name, scopes), 201);
 });
 
 apiRoutes.delete("/tokens/:id", async (c) => {
@@ -228,7 +300,8 @@ apiRoutes.get("/export", async (c) => {
   });
 });
 
-apiRoutes.post("/import", zValidator("json", importPayloadSchema), async (c) => {
+// Up to 10 MB, so the global NUL cleaning skips it (it runs before sign-in); cleaned here.
+apiRoutes.post("/import", stripNulFromBody, zValidator("json", importPayloadSchema), async (c) => {
   const svc = new ProjectService(c.get("db"));
   return c.json(await svc.importWorkspace(c.req.valid("json")));
 });

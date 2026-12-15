@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, isNull, like, lte, ne, or } from "drizzle-orm";
+import { asc, desc, eq, ilike, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   addDays,
   computeNextOccurrence,
@@ -6,6 +6,7 @@ import {
   parseRecurrenceRule,
   type BootstrapPayload,
   type BulkUpdateTasksInput,
+  type Category,
   type CreateTaskInput,
   type FilterGroup,
   type Label,
@@ -21,6 +22,7 @@ import {
 } from "@orbit/shared";
 import {
   activityLog,
+  categories,
   labels,
   projects,
   reminders,
@@ -30,6 +32,7 @@ import {
   tasks,
 } from "../db/schema";
 import type { AccountDb } from "../db/account-db";
+import { READ_SNAPSHOT } from "../db/client";
 import type { SessionUser } from "../env";
 
 export class HttpError extends Error {
@@ -62,8 +65,13 @@ export class TaskService {
     projectId?: string | null;
     sectionId?: string | null;
     parentTaskId?: string | null;
+    categoryId?: string | null;
     labelIds?: string[];
   }): Promise<void> {
+    if (refs.categoryId) {
+      const [cat] = await this.db.select(categories, eq(categories.id, refs.categoryId)).limit(1);
+      if (!cat) throw new HttpError(404, "Category not found");
+    }
     if (refs.projectId) {
       const [p] = await this.db.select(projects, eq(projects.id, refs.projectId)).limit(1);
       if (!p) throw new HttpError(404, "Project not found");
@@ -84,7 +92,7 @@ export class TaskService {
   }
 
   private async logActivity(
-    entityType: "task" | "project" | "label" | "view",
+    entityType: "task" | "project" | "label" | "view" | "category",
     entityId: string,
     action: string,
     source: TaskSource,
@@ -104,18 +112,23 @@ export class TaskService {
   }
 
   async getBootstrap(user: SessionUser, accounts: SessionUser[]): Promise<BootstrapPayload> {
-    const [activeTaskRows, projectRows, sectionRows, labelRows, joinRows, viewRows, reminderRows] =
-      await this.db.batch([
-        this.db
-          .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
-          .orderBy(asc(tasks.priority), asc(tasks.sortOrder)),
-        this.db.select(projects, isNull(projects.archivedAt)).orderBy(asc(projects.sortOrder)),
-        this.db.select(sections).orderBy(asc(sections.sortOrder)),
-        this.db.select(labels).orderBy(asc(labels.name)),
-        this.db.select(taskLabels),
-        this.db.select(savedViews).orderBy(asc(savedViews.sortOrder)),
-        this.db.select(reminders, isNull(reminders.sentAt)),
-      ]);
+    const [activeTaskRows, projectRows, sectionRows, labelRows, joinRows, viewRows, reminderRows, categoryRows] =
+      await this.db.transaction(
+        async (tx) =>
+          [
+            await tx
+              .select(tasks, isNull(tasks.deletedAt), ne(tasks.status, "completed"), ne(tasks.status, "cancelled"))
+              .orderBy(asc(tasks.sortOrder)),
+            await tx.select(projects, isNull(projects.archivedAt)).orderBy(asc(projects.sortOrder)),
+            await tx.select(sections).orderBy(asc(sections.sortOrder)),
+            await tx.select(labels).orderBy(asc(labels.name)),
+            await tx.select(taskLabels),
+            await tx.select(savedViews).orderBy(asc(savedViews.sortOrder)),
+            await tx.select(reminders, isNull(reminders.sentAt)),
+            await tx.select(categories).orderBy(asc(categories.sortOrder)),
+          ] as const,
+        READ_SNAPSHOT
+      );
 
     const labelMap = new Map<string, Label>();
     for (const row of labelRows) labelMap.set(row.id, toLabel(row));
@@ -153,6 +166,7 @@ export class TaskService {
       projects: projectRows.map(toProject),
       sections: sectionRows.map(toSection),
       labels: labelRows.map(toLabel),
+      categories: categoryRows.map(toCategory),
       savedViews: parsedViews,
       reminders: reminderRows.map(toReminder),
       syncedAt: new Date().toISOString(),
@@ -198,7 +212,8 @@ export class TaskService {
     const rows = await this.db
       .select(tasks, ...conditions)
       .orderBy(
-        params.view === "completed" ? desc(tasks.completedAt) : asc(tasks.priority),
+        // NULLS LAST: where SQLite put them for DESC (Postgres would put them first).
+        params.view === "completed" ? sql`${tasks.completedAt} desc nulls last` : asc(tasks.priority),
         asc(tasks.sortOrder)
       )
       .limit(limit);
@@ -207,10 +222,12 @@ export class TaskService {
   }
 
   async searchTasks(query: string, includeCompleted = true): Promise<Task[]> {
-    const q = `%${query.trim()}%`;
+    // Searched for literally: \, % and _ in the query are not wildcards.
+    const q = `%${query.trim().replace(/[\\%_]/g, "\\$&")}%`;
     const conditions = [
       isNull(tasks.deletedAt),
-      or(like(tasks.title, q), like(tasks.description, q))!,
+      // ILIKE: SQLite's LIKE ignored (ASCII) case; with COLLATE "C" so does this.
+      or(ilike(tasks.title, q), ilike(tasks.description, q))!,
     ];
     if (!includeCompleted) {
       conditions.push(ne(tasks.status, "completed"));
@@ -231,7 +248,18 @@ export class TaskService {
     return hydrated ?? null;
   }
 
+  /**
+   * A category that no longer exists (deleted while a change waited in the
+   * offline queue) becomes "none" rather than failing the whole change.
+   */
+  private async liveCategory(id: string | null | undefined): Promise<string | null | undefined> {
+    if (!id) return id;
+    const [cat] = await this.db.select(categories, eq(categories.id, id)).limit(1);
+    return cat ? id : null;
+  }
+
   async createTask(input: CreateTaskInput, source: TaskSource = "manual"): Promise<Task> {
+    input = { ...input, categoryId: await this.liveCategory(input.categoryId) };
     await this.assertOwnRefs(input);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
@@ -244,6 +272,7 @@ export class TaskService {
       status: input.status ?? "open",
       priority: input.priority ?? 3,
       projectId: input.projectId ?? null,
+      categoryId: input.categoryId ?? null,
       sectionId: input.sectionId ?? null,
       parentTaskId: input.parentTaskId ?? null,
       scheduledDate: input.scheduledDate ?? null,
@@ -294,6 +323,7 @@ export class TaskService {
   }
 
   async updateTask(id: string, input: UpdateTaskInput, source: TaskSource = "manual"): Promise<Task> {
+    if (input.categoryId !== undefined) input = { ...input, categoryId: await this.liveCategory(input.categoryId) };
     const existing = await this.getTaskById(id);
     if (!existing) throw new HttpError(404, "Task not found");
 
@@ -304,6 +334,7 @@ export class TaskService {
       projectId: input.projectId,
       sectionId: input.sectionId,
       parentTaskId: input.parentTaskId,
+      categoryId: input.categoryId,
       labelIds: input.labelIds,
     });
 
@@ -318,38 +349,41 @@ export class TaskService {
 
     // The version can change during reference checks. Check it again in the
     // same SQL statement that writes the note, before replacing any labels.
-    const write = await this.db.update(
-      tasks,
-      {
-        title: input.title ?? existing.title,
-        description: input.description !== undefined ? input.description : existing.description,
-        status: nextStatus,
-        priority: input.priority ?? existing.priority,
-        projectId: input.projectId !== undefined ? input.projectId : existing.projectId,
-        sectionId: input.sectionId !== undefined ? input.sectionId : existing.sectionId,
-        parentTaskId: input.parentTaskId !== undefined ? input.parentTaskId : existing.parentTaskId,
-        scheduledDate:
-          input.scheduledDate !== undefined ? input.scheduledDate : existing.scheduledDate,
-        scheduledTime:
-          input.scheduledTime !== undefined ? input.scheduledTime : existing.scheduledTime,
-        deadline: input.deadline !== undefined ? input.deadline : existing.deadline,
-        estimatedMinutes:
-          input.estimatedMinutes !== undefined
-            ? input.estimatedMinutes
-            : existing.estimatedMinutes,
-        externalUrl: input.externalUrl !== undefined ? input.externalUrl : existing.externalUrl,
-        recurrenceRule:
-          input.recurrenceRule !== undefined ? input.recurrenceRule : existing.recurrenceRule,
-        sortOrder: input.sortOrder ?? existing.sortOrder,
-        version: existing.version + 1,
-        updatedAt: now,
-        completedAt,
-      },
-      eq(tasks.id, id),
-      isNull(tasks.deletedAt),
-      !input.force && input.version !== undefined ? eq(tasks.version, input.version) : undefined
-    );
-    if (write.meta.changes === 0) {
+    const written = await this.db
+      .update(
+        tasks,
+        {
+          title: input.title ?? existing.title,
+          description: input.description !== undefined ? input.description : existing.description,
+          status: nextStatus,
+          priority: input.priority ?? existing.priority,
+          projectId: input.projectId !== undefined ? input.projectId : existing.projectId,
+          categoryId: input.categoryId !== undefined ? input.categoryId : existing.categoryId,
+          sectionId: input.sectionId !== undefined ? input.sectionId : existing.sectionId,
+          parentTaskId: input.parentTaskId !== undefined ? input.parentTaskId : existing.parentTaskId,
+          scheduledDate:
+            input.scheduledDate !== undefined ? input.scheduledDate : existing.scheduledDate,
+          scheduledTime:
+            input.scheduledTime !== undefined ? input.scheduledTime : existing.scheduledTime,
+          deadline: input.deadline !== undefined ? input.deadline : existing.deadline,
+          estimatedMinutes:
+            input.estimatedMinutes !== undefined
+              ? input.estimatedMinutes
+              : existing.estimatedMinutes,
+          externalUrl: input.externalUrl !== undefined ? input.externalUrl : existing.externalUrl,
+          recurrenceRule:
+            input.recurrenceRule !== undefined ? input.recurrenceRule : existing.recurrenceRule,
+          sortOrder: input.sortOrder ?? existing.sortOrder,
+          version: existing.version + 1,
+          updatedAt: now,
+          completedAt,
+        },
+        eq(tasks.id, id),
+        isNull(tasks.deletedAt),
+        !input.force && input.version !== undefined ? eq(tasks.version, input.version) : undefined
+      )
+      .returning({ id: tasks.id });
+    if (written.length === 0) {
       throw new HttpError(409, "Version conflict: task was modified on another device");
     }
 
@@ -378,10 +412,14 @@ export class TaskService {
     if (input.patch.delete) {
       await this.db.updateIn(tasks, { deletedAt: now, updatedAt: now }, tasks.id, ownIds);
     } else {
-      if (input.patch.projectId) await this.assertOwnRefs({ projectId: input.patch.projectId });
+      await this.assertOwnRefs({
+        projectId: input.patch.projectId,
+        categoryId: input.patch.categoryId,
+      });
       const updates: Record<string, unknown> = { updatedAt: now };
       if (input.patch.scheduledDate !== undefined) updates.scheduledDate = input.patch.scheduledDate;
       if (input.patch.projectId !== undefined) updates.projectId = input.patch.projectId;
+      if (input.patch.categoryId !== undefined) updates.categoryId = input.patch.categoryId;
       if (input.patch.priority !== undefined) updates.priority = input.patch.priority;
       if (input.patch.status !== undefined) updates.status = input.patch.status;
       await this.db.updateIn(tasks, updates, tasks.id, ownIds);
@@ -397,8 +435,8 @@ export class TaskService {
   }
 
   /**
-   * Completes a task; if it has a recurrence_rule, transactionally inserts the
-   * next occurrence in a single D1 batch guarded by recurrence_instance_key.
+   * Completes a task; if it has a recurrence_rule, inserts the next
+   * occurrence in the same transaction, guarded by recurrence_instance_key.
    */
   async completeTask(
     id: string,
@@ -414,10 +452,11 @@ export class TaskService {
     let nextId: string | null = null;
 
     if (nextDate) {
-      nextId = crypto.randomUUID();
+      const newId = crypto.randomUUID();
+      nextId = newId;
       const instanceKey = `${existing.id}:${nextDate}`;
-      await this.db.batch([
-        this.db.update(
+      await this.db.transaction(async (tx) => {
+        await tx.update(
           tasks,
           {
             status: "completed",
@@ -426,15 +465,16 @@ export class TaskService {
             version: existing.version + 1,
           },
           eq(tasks.id, id)
-        ),
-        this.db
+        );
+        await tx
           .insert(tasks, {
-            id: nextId,
+            id: newId,
             title: existing.title,
             description: existing.description,
             status: "open",
             priority: existing.priority,
             projectId: existing.projectId,
+            categoryId: existing.categoryId,
             sectionId: existing.sectionId,
             parentTaskId: existing.parentTaskId,
             scheduledDate: nextDate,
@@ -452,8 +492,8 @@ export class TaskService {
             completedAt: null,
             deletedAt: null,
           })
-          .onConflictDoNothing(),
-      ]);
+          .onConflictDoNothing();
+      });
     } else {
       await this.db.update(
         tasks,
@@ -545,6 +585,9 @@ export function toTask({ userId: _u, ...r }: Row<typeof tasks>): Omit<Task, "lab
   };
 }
 export function toLabel({ userId: _u, ...r }: Row<typeof labels>): Label {
+  return r;
+}
+export function toCategory({ userId: _u, ...r }: Row<typeof categories>): Category {
   return r;
 }
 export function toProject({ userId: _u, ...r }: Row<typeof projects>): Project {

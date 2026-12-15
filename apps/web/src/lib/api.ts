@@ -3,6 +3,7 @@ import type {
   ApiToken,
   BootstrapPayload,
   BulkUpdateTasksInput,
+  Category,
   CreateProjectInput,
   CreateSectionInput,
   CreateTaskInput,
@@ -42,7 +43,7 @@ export class ConflictError extends Error {
   }
 }
 
-async function request<T>(
+export async function request<T>(
   path: string,
   init?: RequestInit & { queueOffline?: boolean; anyAccount?: boolean }
 ): Promise<T> {
@@ -87,6 +88,7 @@ async function request<T>(
     throw new Error((body as { error?: string }).error ?? `Request failed (${res.status})`);
   }
 
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
@@ -185,6 +187,28 @@ export const api = {
       body: JSON.stringify({ name, color }),
     }),
 
+  createCategory: (name: string, color?: string) =>
+    request<{ category: Category }>("/api/v1/categories", {
+      method: "POST",
+      body: JSON.stringify({ name, color }),
+    }),
+
+  updateCategory: (id: string, patch: { name?: string; color?: string; sortOrder?: string }) =>
+    request<{ category: Category }>(`/api/v1/categories/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  deleteCategory: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/categories/${id}`, { method: "DELETE" }),
+
+  /** AI proposes categories from the open tasks (when there are none) and sorts every task. */
+  suggestCategories: () =>
+    request<{ categories: Category[]; sorted: number }>("/api/v1/categories/suggest", { method: "POST" }),
+
+  /** AI sorts every open task without a category into the existing ones. */
+  sortCategories: () => request<{ sorted: number }>("/api/v1/categories/sort", { method: "POST" }),
+
   createSavedView: (input: { name: string; color?: string; filterAst: FilterGroup; pinned?: boolean }) =>
     request<{ view: SavedView }>("/api/v1/views", {
       method: "POST",
@@ -196,10 +220,11 @@ export const api = {
 
   listApiTokens: () => request<{ tokens: ApiToken[] }>("/api/v1/tokens"),
 
-  createApiToken: (name: string) =>
+  /** `scopes`: space-separated; the server's default covers tasks and projects. */
+  createApiToken: (name: string, scopes?: string) =>
     request<{ token: ApiToken; plaintext: string }>("/api/v1/tokens", {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify(scopes ? { name, scopes } : { name }),
     }),
 
   revokeApiToken: (id: string) =>

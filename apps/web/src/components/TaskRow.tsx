@@ -17,15 +17,19 @@ import {
   isOverdue,
   isWithinNext48Hours,
   parseLinearUrl,
+  type Category,
   type Project,
   type Task,
 } from "@orbit/shared";
+import { cssColor } from "../lib/colors";
 import { Badge, Checkbox, ProjectDot, cn } from "./ui";
 import { PANEL_TRANSITION } from "../lib/motion";
 
 interface TaskRowProps {
   task: Task;
   project?: Project;
+  /** Shown as a small tag, unless the view already groups by category. */
+  category?: Category;
   /** Open subtasks of this task, shown in the expandable accordion. */
   subtasks?: Task[];
   todayIso: string;
@@ -45,6 +49,7 @@ interface TaskRowProps {
 export function TaskRow({
   task,
   project,
+  category,
   subtasks = [],
   todayIso,
   hideScheduledDate,
@@ -198,6 +203,19 @@ export function TaskRow({
           <span className="hidden sm:inline-flex items-center gap-1">
             <Clock className="w-3 h-3" strokeWidth={1.5} />
             {formatDuration(task.estimatedMinutes)}
+          </span>
+        )}
+
+        {category && (
+          <span
+            className="hidden sm:inline-flex items-center h-[18px] px-1.5 rounded-full max-w-[110px] text-[11px] font-medium"
+            style={{
+              color: cssColor(category.color),
+              backgroundColor: `color-mix(in srgb, ${cssColor(category.color)} 12%, transparent)`,
+            }}
+            title={`Category: ${category.name}`}
+          >
+            <span className="truncate">{category.name}</span>
           </span>
         )}
 

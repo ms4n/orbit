@@ -11,6 +11,11 @@ dist/
 .claude/settings.local.json
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
+apps/desktop-gpui/target/
 *.tsbuildinfo
 dev-dist/
-apps/desktop-gpui/target/
+
+# Local Postgres for development (scripts/dev-postgres.sh)
+.pgdata/
+.env.*
+!.env.example

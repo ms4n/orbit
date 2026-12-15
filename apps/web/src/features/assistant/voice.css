@@ -62,15 +62,23 @@
     --frame-r: 14px;
   }
 }
+/* Phones: no frame, the page runs edge to edge in one colour (the status bar
+   matches it, see lib/themeColor.ts). */
+@media (max-width: 767px) {
+  .voice-frame {
+    display: none;
+  }
+}
 .voice-frame > div {
   /*
    * Corners follow the phone's screen corners. With the home indicator
    * (installed app, Face ID iPhones) the page reaches the bottom of the glass,
-   * where the screen's own curve (about inset + 14px) would clip a small radius.
-   * The top corners use the same radius so all four match. Elsewhere the inset
-   * is 0 and this falls back to --frame-r.
+   * so the radius is the screen's own (--screen-corner, see tokens.css) minus
+   * the frame, which keeps the two curves parallel. The top corners use the
+   * same radius so all four match. Elsewhere --screen-corner is 0 and this
+   * falls back to --frame-r.
    */
-  --frame-rb: max(var(--frame-r), calc(env(safe-area-inset-bottom, 0px) + 14px - var(--frame-w)));
+  --frame-rb: max(var(--frame-r), calc(var(--screen-corner) - var(--frame-w)));
   position: absolute;
   inset: var(--frame-w);
   border-radius: var(--frame-rb);

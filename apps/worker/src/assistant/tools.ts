@@ -1,5 +1,6 @@
-import { createTaskSchema, updateTaskSchema, type Project, type Task } from "@orbit/shared";
+import { createTaskSchema, updateTaskSchema, type Category, type Project, type Task } from "@orbit/shared";
 import type { AccountDb } from "../db/account-db";
+import { CategoryService } from "../services/category-service";
 import { ProjectService } from "../services/project-service";
 import { HttpError, TaskService } from "../services/task-service";
 import type { AssistantAction, ToolExecutor, ToolResult, ToolSpec } from "./types";
@@ -24,6 +25,11 @@ export const ASSISTANT_TOOLS: ToolSpec[] = [
         priority: PRIORITY,
         status: { type: "string", enum: ["open", "waiting"], description: "waiting = blocked on someone else" },
         projectName: { type: "string", description: "Existing project name, if the user names one" },
+        category: {
+          type: "string",
+          description:
+            "Category for the task. Pick the best existing one; use a new name only when the user says where it goes (\"this goes to X\", \"put it under X\")",
+        },
         estimatedMinutes: { type: "integer", minimum: 1, maximum: 1440 },
         labels: { type: "array", items: { type: "string" } },
       },
@@ -45,6 +51,10 @@ export const ASSISTANT_TOOLS: ToolSpec[] = [
         priority: PRIORITY,
         status: { type: "string", enum: ["open", "waiting"] },
         projectName: { type: ["string", "null"], description: "Move to this project, or null for Inbox" },
+        category: {
+          type: ["string", "null"],
+          description: "Move to this category (an existing one, or a new name the user gives), or null for none",
+        },
       },
     },
   },
@@ -109,6 +119,7 @@ export function compactTask(t: Task) {
     scheduledDate: t.scheduledDate,
     deadline: t.deadline,
     priority: t.priority,
+    categoryId: t.categoryId,
   };
 }
 
@@ -120,9 +131,25 @@ const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : unde
  * and bound to the signed-in account (`db`): a task id from another account is
  * "not found".
  */
-export function createToolExecutor(db: AccountDb, projects: Project[], today: string) {
+export function createToolExecutor(db: AccountDb, projects: Project[], today: string, categories: Category[] = []) {
   const taskSvc = new TaskService(db);
   const projSvc = new ProjectService(db);
+  const catSvc = new CategoryService(db);
+
+  /** A category by name; a name the user gave that doesn't exist yet is created. */
+  const categoryIdFor = async (name: unknown): Promise<string | null | undefined> => {
+    if (name === null) return null;
+    const n = str(name);
+    if (!n) return undefined;
+    const lower = n.toLowerCase();
+    // Exact name (any case) or id. No partial matching: "homework" is not "Work".
+    const match = categories.find((c) => c.id === n || c.name.toLowerCase() === lower);
+    if (match) return match.id;
+    // The assistant writes in lowercase; category names are Title Case.
+    const display = n === n.toLowerCase() ? n.replace(/\b\p{L}/gu, (ch) => ch.toUpperCase()) : n;
+    const created = await catSvc.create({ name: display.slice(0, 40) }, categories);
+    return created.id;
+  };
   const actions: AssistantAction[] = [];
 
   const projectIdFor = (name: unknown): string | null | undefined => {
@@ -150,6 +177,7 @@ export function createToolExecutor(db: AccountDb, projects: Project[], today: st
             priority: args.priority ?? 3,
             status: args.status ?? "open",
             projectId: projectIdFor(args.projectName) ?? null,
+            categoryId: (await categoryIdFor(args.category)) ?? null,
             estimatedMinutes: args.estimatedMinutes ?? null,
             labelNames: Array.isArray(args.labels) ? args.labels.map(String) : undefined,
           });
@@ -169,6 +197,7 @@ export function createToolExecutor(db: AccountDb, projects: Project[], today: st
           if (args.priority !== undefined) patch.priority = args.priority;
           if (args.status !== undefined) patch.status = args.status;
           if (args.projectName !== undefined) patch.projectId = projectIdFor(args.projectName);
+          if (args.category !== undefined) patch.categoryId = await categoryIdFor(args.category);
           const parsed = updateTaskSchema.safeParse(patch);
           if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
           const task = await taskSvc.updateTask(taskId, parsed.data, "assistant");

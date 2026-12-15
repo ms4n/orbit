@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Settings,
+  RefreshCw,
   Sun,
   SunMedium,
   Trash2,
@@ -22,8 +23,9 @@ import {
 } from "./ui/Icon";
 import type { Project, SavedView } from "@orbit/shared";
 import type { ThemePreference } from "../hooks/useTheme";
-import type { ActiveRoute } from "./Sidebar";
+import { FEEDBACK_ITEMS, type ActiveRoute } from "./Sidebar";
 import { Button, ProjectDot, cn } from "./ui";
+import { updateStatusText, useAppUpdate } from "../lib/appUpdate";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
 import { PANEL_FADE, SHEET_SPRING } from "../lib/motion";
 import { Avatar, type ProfileUser } from "./ProfileMenu";
@@ -38,6 +40,8 @@ interface MobileDrawerProps {
   counts: { inbox: number; today: number; upcoming: number; waiting: number; all: number };
   /** Open top-level task count per project id. */
   projectCounts: Map<string, number>;
+  /** How many reports are still New on each feedback board. */
+  feedbackCounts?: { bug: number; feature: number };
   themePref: ThemePreference;
   onClose: () => void;
   onSelectRoute: (route: ActiveRoute) => void;
@@ -69,6 +73,7 @@ export function MobileDrawer({
   open,
   route,
   projects,
+  feedbackCounts,
   savedViews,
   counts,
   projectCounts,
@@ -97,6 +102,7 @@ export function MobileDrawer({
   }, [open, onClose]);
 
   const { accounts, switchTo, addAccount, signOutAll } = useAccounts();
+  const update = useAppUpdate();
   const accountList = accounts.length > 0 ? accounts : user ? [user] : [];
 
   const go = (next: ActiveRoute) => {
@@ -161,6 +167,7 @@ export function MobileDrawer({
             <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3 space-y-4">
               <button
                 type="button"
+                data-haptic
                 onClick={leaveTo(onOpenSearch)}
                 className="w-full h-10 flex items-center gap-2.5 px-3 rounded-[11px] bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[15px] text-[var(--text-tertiary)] cursor-pointer"
               >
@@ -207,6 +214,25 @@ export function MobileDrawer({
                 ))}
               </div>
 
+              <div className="space-y-0.5">
+                <div className="flex items-center pl-3 h-9">
+                  <span className="orbit-section-header text-[var(--text-tertiary)]">Feedback</span>
+                </div>
+                {FEEDBACK_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <DrawerRow
+                      key={item.type}
+                      active={route.kind === "reports" && route.type === item.type}
+                      onClick={() => go({ kind: "reports", type: item.type })}
+                      icon={<Icon className="w-5 h-5" strokeWidth={1.6} style={{ color: paletteVar(item.tint) }} />}
+                      label={item.label}
+                      count={feedbackCounts?.[item.type]}
+                    />
+                  );
+                })}
+              </div>
+
               {projects.length > 0 && (
                 <div className="space-y-0.5">
                   <div className="flex items-center pl-3 h-9">
@@ -236,6 +262,7 @@ export function MobileDrawer({
                         key={a.email}
                         type="button"
                         aria-current={active ? "true" : undefined}
+                        data-haptic
                         onClick={() => {
                           if (active) return;
                           onClose();
@@ -286,6 +313,18 @@ export function MobileDrawer({
               />
               <DrawerRow
                 quiet
+                onClick={() => void update.check()}
+                icon={
+                  <RefreshCw
+                    className={cn("w-[18px] h-[18px]", (update.status === "checking" || update.status === "updating") && "animate-spin")}
+                    strokeWidth={1.6}
+                  />
+                }
+                label="Check for updates"
+                trailing={updateStatusText(update.status)}
+              />
+              <DrawerRow
+                quiet
                 onClick={leaveTo(onLogout)}
                 icon={<LogOut className="w-[18px] h-[18px]" strokeWidth={1.6} />}
                 label={accountList.length > 1 && user ? `Sign out of ${user.name ?? user.email.split("@")[0]}` : "Sign out"}
@@ -327,6 +366,7 @@ function DrawerRow({
   return (
     <button
       type="button"
+      data-haptic
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       style={{ backgroundColor: active ? "var(--bg-active)" : undefined }}

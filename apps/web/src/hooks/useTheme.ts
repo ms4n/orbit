@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { themeColor } from "../lib/themeColor";
 
 export type ThemePreference = "light" | "dark" | "system";
 
@@ -33,7 +34,7 @@ export function useTheme() {
       setResolved(next);
       document.documentElement.setAttribute("data-theme", next);
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", next === "dark" ? "#161616" : "#F5F5F7");
+      if (meta) meta.setAttribute("content", themeColor(next === "dark"));
     };
 
     apply();

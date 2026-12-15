@@ -20,6 +20,7 @@ import {
   Copy01Icon,
   Delete02Icon,
   Download04Icon,
+  Refresh01Icon,
   DragDropVerticalIcon,
   FilterIcon,
   Flag02Icon,
@@ -29,6 +30,7 @@ import {
   HighlighterIcon,
   InboxIcon,
   Key01Icon,
+  FingerPrintIcon,
   KanbanIcon,
   Layers01Icon,
   LeftToRightListBulletIcon,
@@ -56,6 +58,18 @@ import {
   Upload04Icon,
   UserAdd01Icon,
   WifiOff01Icon,
+  AiMagicIcon,
+  Bug01Icon,
+  Idea01Icon,
+  Globe02Icon,
+  PinIcon,
+  PinOffIcon,
+  LockIcon,
+  Heading02Icon,
+  CodeIcon,
+  FlowchartIcon,
+  Image01Icon,
+  HourglassIcon,
 } from "@hugeicons/core-free-icons";
 
 /**
@@ -114,6 +128,7 @@ export const Clock = makeIcon(Clock01Icon, "Clock");
 export const Columns3 = makeIcon(KanbanIcon, "Columns3");
 export const Copy = makeIcon(Copy01Icon, "Copy");
 export const Download = makeIcon(Download04Icon, "Download");
+export const RefreshCw = makeIcon(Refresh01Icon, "RefreshCw");
 export const ExternalLink = makeIcon(LinkSquare02Icon, "ExternalLink");
 export const Filter = makeIcon(FilterIcon, "Filter");
 export const Flag = makeIcon(Flag02Icon, "Flag");
@@ -124,6 +139,7 @@ export const HelpCircle = makeIcon(HelpCircleIcon, "HelpCircle");
 export const Highlighter = makeIcon(HighlighterIcon, "Highlighter");
 export const Inbox = makeIcon(InboxIcon, "Inbox");
 export const KeyRound = makeIcon(Key01Icon, "KeyRound");
+export const Fingerprint = makeIcon(FingerPrintIcon, "Fingerprint");
 export const Layers = makeIcon(Layers01Icon, "Layers");
 export const List = makeIcon(LeftToRightListBulletIcon, "List");
 export const ListChecks = makeIcon(CheckListIcon, "ListChecks");
@@ -143,6 +159,7 @@ export const Repeat = makeIcon(RepeatIcon, "Repeat");
 export const RotateCcw = makeIcon(RotateLeft01Icon, "RotateCcw");
 export const Search = makeIcon(Search01Icon, "Search");
 export const Settings = makeIcon(Settings01Icon, "Settings");
+export const Sparkles = makeIcon(AiMagicIcon, "Sparkles");
 export const Square = makeIcon(StopIcon, "Square");
 export const Sun = makeIcon(Sun03Icon, "Sun");
 export const SunMedium = makeIcon(Sun01Icon, "SunMedium");
@@ -153,3 +170,14 @@ export const Upload = makeIcon(Upload04Icon, "Upload");
 export const UserPlus = makeIcon(UserAdd01Icon, "UserPlus");
 export const WifiOff = makeIcon(WifiOff01Icon, "WifiOff");
 export const X = makeIcon(Cancel01Icon, "X");
+export const Bug = makeIcon(Bug01Icon, "Bug");
+export const Lightbulb = makeIcon(Idea01Icon, "Lightbulb");
+export const Globe = makeIcon(Globe02Icon, "Globe");
+export const Pin = makeIcon(PinIcon, "Pin");
+export const PinOff = makeIcon(PinOffIcon, "PinOff");
+export const Lock = makeIcon(LockIcon, "Lock");
+export const Heading = makeIcon(Heading02Icon, "Heading");
+export const Code = makeIcon(CodeIcon, "Code");
+export const Flowchart = makeIcon(FlowchartIcon, "Flowchart");
+export const ImageIcon = makeIcon(Image01Icon, "ImageIcon");
+export const Hourglass = makeIcon(HourglassIcon, "Hourglass");

@@ -20,6 +20,7 @@ import {
 } from "../components/ui";
 import { Calendar, Check, ChevronRight, Clock, Flag, Inbox, Plus, SunMedium, Trash2 } from "../components/ui/Icon";
 import { LabelChips } from "../components/LabelChips";
+import { NeedsInfoPill, StaleCue, TargetChip } from "../components/ReportSignals";
 import { ProjectPicker } from "../components/ProjectPicker";
 import { Avatar, ProfileMenu, type ProfileUser } from "../components/ProfileMenu";
 import { OUTLINED_BUTTON } from "../components/Sidebar";
@@ -201,6 +202,20 @@ export function DesignSystemView() {
               <ProjectDot color="#8E8E93" /> Engineering
             </span>
           </div>
+        </section>
+
+        {/* Report signals */}
+        <section className="space-y-3">
+          <SectionHeader title="Report Signals" />
+          <div className="flex flex-wrap items-center gap-2 px-3">
+            <NeedsInfoPill />
+            <TargetChip target="This week" />
+            <StaleCue updatedAt="2026-11-24T00:00:00.000Z" />
+          </div>
+          <Rule>
+            Quiet cues on report cards, In the Works and /r pages: Needs info in a warm P2 tint, Target as a hairline
+            chip, Stale as an untinted whisper (internal boards only, New for 7+ days). At most one row per card.
+          </Rule>
         </section>
 
         {/* Form Controls */}

@@ -31,6 +31,7 @@ export function Checkbox({
     <button
       type="button"
       role="checkbox"
+      data-haptic
       aria-checked={checked}
       onClick={(e) => {
         onClick?.(e);
@@ -45,7 +46,7 @@ export function Checkbox({
       className={cn(
         "relative w-[18px] h-[18px] max-md:w-5 max-md:h-5 max-md:rounded-[6px] shrink-0 rounded-[5px] border-[1.5px] flex items-center justify-center cursor-pointer",
         // Phones: an invisible 44px hit area around the box.
-        "max-md:before:absolute max-md:before:-inset-3 max-md:before:content-['']",
+        "max-md:before:absolute max-md:before:-inset-3 max-md:before:content-[''] max-md:[--haptic-inset:-12px]",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]",
         className
       )}

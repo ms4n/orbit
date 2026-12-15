@@ -30,6 +30,8 @@ export const createTaskSchema = z.object({
   status: z.enum(["open", "waiting"]).default("open"),
   priority: taskPrioritySchema.default(3),
   projectId: z.string().min(1).nullable().optional(),
+  /** Left out: AI picks one (when the account has categories). null: none. */
+  categoryId: z.string().min(1).nullable().optional(),
   sectionId: z.string().min(1).nullable().optional(),
   parentTaskId: z.string().min(1).nullable().optional(),
   scheduledDate: isoDateSchema.nullable().optional(),
@@ -48,6 +50,7 @@ export const updateTaskSchema = z.object({
   status: taskStatusSchema.optional(),
   priority: taskPrioritySchema.optional(),
   projectId: z.string().min(1).nullable().optional(),
+  categoryId: z.string().min(1).nullable().optional(),
   sectionId: z.string().min(1).nullable().optional(),
   parentTaskId: z.string().min(1).nullable().optional(),
   scheduledDate: isoDateSchema.nullable().optional(),
@@ -67,6 +70,7 @@ export const bulkUpdateTasksSchema = z.object({
   patch: z.object({
     scheduledDate: isoDateSchema.nullable().optional(),
     projectId: z.string().min(1).nullable().optional(),
+    categoryId: z.string().min(1).nullable().optional(),
     priority: taskPrioritySchema.optional(),
     status: taskStatusSchema.optional(),
     delete: z.boolean().optional(),
@@ -102,6 +106,19 @@ export const createSectionSchema = z.object({
 
 export const updateSectionSchema = z.object({
   name: z.string().trim().min(1).max(80),
+});
+
+const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+
+export const createCategorySchema = z.object({
+  name: z.string().trim().min(1, "Category name is required").max(40),
+  color: hexColor.optional(),
+});
+
+export const updateCategorySchema = z.object({
+  name: z.string().trim().min(1).max(40).optional(),
+  color: hexColor.optional(),
+  sortOrder: z.string().min(1).max(128).optional(),
 });
 
 export const createLabelSchema = z.object({
@@ -185,5 +202,7 @@ export type UpdateProjectInput = z.infer<typeof updateProjectSchema>;
 export type CreateSectionInput = z.infer<typeof createSectionSchema>;
 export type UpdateSectionInput = z.infer<typeof updateSectionSchema>;
 export type CreateLabelInput = z.infer<typeof createLabelSchema>;
+export type CreateCategoryInput = z.infer<typeof createCategorySchema>;
+export type UpdateCategoryInput = z.infer<typeof updateCategorySchema>;
 export type CreateSavedViewInput = z.infer<typeof createSavedViewSchema>;
 export type ImportPayloadInput = z.infer<typeof importPayloadSchema>;

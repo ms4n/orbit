@@ -21,6 +21,11 @@ interface QuickCaptureModalProps {
   defaultScheduledDate?: string | null;
   onClose: () => void;
   onCreate: (input: CreateTaskInput) => void;
+  /**
+   * Draw just the card, with no dialog or scrim around it: the desktop app's
+   * floating quick-add window is the dialog. Escape closes it.
+   */
+  bare?: boolean;
 }
 
 export function QuickCaptureModal({
@@ -31,6 +36,7 @@ export function QuickCaptureModal({
   defaultScheduledDate,
   onClose,
   onCreate,
+  bare = false,
 }: QuickCaptureModalProps) {
   const [raw, setRaw] = useState("");
   const isDesktop = useMediaQuery("(min-width: 768px)");
@@ -153,14 +159,8 @@ export function QuickCaptureModal({
     }
   };
 
-  return (
-    <SpotlightDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-      title="Quick Capture"
-    >
+  const body = (
+    <>
       <div className="px-4 pt-4 pb-3">
         <input
           ref={inputRef}
@@ -176,6 +176,10 @@ export function QuickCaptureModal({
             if (e.key === "Enter") {
               e.preventDefault();
               submit(e.metaKey || e.ctrlKey);
+            }
+            if (e.key === "Escape" && bare && !pickerOpen) {
+              e.preventDefault();
+              onClose();
             }
           }}
           enterKeyHint="done"
@@ -317,6 +321,26 @@ export function QuickCaptureModal({
           Add Task
         </Button>
       </div>
+    </>
+  );
+
+  if (bare) {
+    return (
+      <div role="dialog" aria-label="Quick Capture" className="surface-z4 overflow-hidden rounded-[14px]">
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <SpotlightDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      title="Quick Capture"
+    >
+      {body}
     </SpotlightDialog>
   );
 }

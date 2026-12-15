@@ -2,8 +2,9 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { createMiddleware } from "hono/factory";
 import type { Context } from "hono";
 import type { AppBindings, SessionUser } from "../env";
-import { accountIdFor, devBypassAccounts, isAllowedAccount, isDevBypass } from "../accounts";
+import { accountIdFor, devBypassAccounts, isAllowedAccount, isAllowedEmail, isDevBypass } from "../accounts";
 import { AccountDb } from "../db/account-db";
+import { isSameOriginRequest, isUnsafeMethod } from "./origin";
 
 export { allowedEmails, isAllowedEmail } from "../accounts";
 
@@ -166,6 +167,27 @@ export function allowedOnly(c: Context<AppBindings>, session: Session): Session 
   return { accounts, active };
 }
 
+/**
+ * Signs a verified person in on this browser, after Google or a passkey has
+ * proven who they are. Refuses an email off the allowlist. `adding` keeps the
+ * accounts already signed in here (still allowed ones) and makes this one
+ * active; otherwise it replaces the session.
+ */
+export async function signIn(
+  c: Context<AppBindings>,
+  user: SessionUser,
+  opts: { adding: boolean }
+): Promise<"ok" | "not_allowed" | "too_many"> {
+  if (!isAllowedEmail(c.env, user.email)) return "not_allowed";
+  const signedIn: SessionUser = { ...user, email: norm(user.email) };
+  const current = opts.adding ? await readSession(c) : null;
+  const kept = current ? allowedOnly(c, current) : null;
+  const others = (kept?.accounts ?? []).filter((a) => a.email !== signedIn.email);
+  if (others.length + 1 > MAX_ACCOUNTS) return "too_many";
+  await writeSession(c, { accounts: [...others, signedIn], active: signedIn.email });
+  return "ok";
+}
+
 export function activeUser(session: Session): SessionUser {
   return session.accounts.find((a) => a.email === session.active)!;
 }
@@ -202,8 +224,18 @@ export function consumeOAuthStateCookie(c: Context<AppBindings>): { state: strin
  * When the web app sends X-Orbit-Account (the account it is showing) and the
  * cookie's active account differs, because another tab switched, the request
  * is refused with 412 so nothing lands in, or is read from, the wrong account.
+ *
+ * The cookie is SameSite=Lax, which still lets a sibling subdomain send it
+ * on a simple POST (text/plain JSON, multipart, an empty body). So every
+ * request that can change something (anything but GET, HEAD and OPTIONS)
+ * must come from our own pages, dev bypass included; API tokens never come
+ * through here and are unaffected.
  */
 export const requireAuth = createMiddleware<AppBindings>(async (c, next) => {
+  if (isUnsafeMethod(c.req.method) && !isSameOriginRequest(c)) {
+    return c.json({ error: "Forbidden origin" }, 403);
+  }
+
   let session: (Session & { iat?: number }) | null = await readSession(c);
 
   // Local dev without Google: sign this browser in to two fake accounts.

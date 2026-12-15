@@ -1,13 +1,39 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { DndContext, closestCenter, type DragEndEvent } from "@dnd-kit/core";
-import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  MouseSensor,
+  closestCenter,
+  defaultDropAnimationSideEffects,
+  pointerWithin,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragMoveEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+  type DropAnimation,
+  type Modifier,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { ChevronDown, ChevronRight, Plus } from "../components/ui/Icon";
 import { INDICATOR_SPRING, PANEL_TRANSITION } from "../lib/motion";
 import { BoardGlyph, CalendarGlyph, ListGlyph } from "../components/ui/ViewIcons";
 import { AccountMenuButton } from "../components/AccountMenuButton";
 import { useCollapsedSections } from "../hooks/useCollapsedSections";
+import { UNCATEGORIZED, useCategoryFilter } from "../hooks/useCategoryFilter";
+import { CategoryBar } from "../components/CategoryBar";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import {
   InlineAddTask,
@@ -23,6 +49,7 @@ import {
   isWithinNext48Hours,
   midpointOrder,
   parseLocalDate,
+  type Category,
   type Project,
   type SavedView,
   type Section,
@@ -46,6 +73,8 @@ import {
 } from "../components/ui";
 import { KanbanView } from "./KanbanView";
 import { CalendarView } from "./CalendarView";
+import { haptic } from "../lib/haptics";
+import { cssColor } from "../lib/colors";
 
 export interface TaskSection {
   id: string;
@@ -59,15 +88,54 @@ export interface TaskSection {
   sectionId?: string | null;
   /** Project color dot shown in the section header (All view). */
   color?: string;
+  /**
+   * A category group (Inbox): it folds, and dropping a task on it moves the
+   * task there. `categoryId` is null for "Uncategorized".
+   */
+  categoryGroup?: boolean;
+  categoryId?: string | null;
 }
 
+const EASE_OUT = "cubic-bezier(0.2, 0, 0, 1)";
+const SORT_TRANSITION = { duration: 200, easing: EASE_OUT };
+const DROP_ANIMATION: DropAnimation = {
+  duration: 200,
+  easing: EASE_OUT,
+  sideEffects: defaultDropAnimationSideEffects({ styles: { active: { opacity: "0" } } }),
+};
+/** Rows only move up and down. */
+const lockToVertical: Modifier = ({ transform }) => ({ ...transform, x: 0 });
+/** The row under the pointer, else the nearest one (gaps, keyboard). */
+const pointerThenClosest: CollisionDetection = (args) => {
+  const hits = pointerWithin(args);
+  return hits.length > 0 ? hits : closestCenter(args);
+};
+
+/**
+ * A row you can drag anywhere on it with the mouse (after a few pixels, so
+ * clicks still open it), or from its grip with the keyboard. While it's
+ * dragged a floating copy follows the pointer and this spot shows where it
+ * will land.
+ */
 function SortableTaskRow(props: Parameters<typeof TaskRow>[0]) {
-  const { attributes, listeners, setNodeRef, transform, transition } = useSortable({
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: props.task.id,
+    transition: SORT_TRANSITION,
   });
+  const { onKeyDown, ...mouse } = listeners ?? {};
   return (
-    <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }}>
-      <TaskRow {...props} dragHandleProps={{ ...attributes, ...listeners }} />
+    <div
+      ref={setNodeRef}
+      {...mouse}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={cn(
+        "rounded-[var(--radius-row)]",
+        isDragging && "bg-[var(--bg-hover)] outline outline-1 outline-dashed outline-[var(--border-strong)] -outline-offset-1"
+      )}
+    >
+      <div className={isDragging ? "invisible" : undefined}>
+        <TaskRow {...props} dragHandleProps={{ ...attributes, onKeyDown }} />
+      </div>
     </div>
   );
 }
@@ -82,9 +150,14 @@ export function buildSections(
     savedView?: SavedView;
     /** Projects in sidebar order; used by the "all" view to group tasks. */
     projects?: Project[];
+    /** The Inbox is grouped by these, when there are any. */
+    categories?: Category[];
   }
 ): { sections: TaskSection[]; flatTasks: Task[] } {
-  const topTasks = tasks.filter((t) => !t.parentTaskId);
+  // Manual order everywhere, so a dragged row stays where it was dropped.
+  const topTasks = tasks
+    .filter((t) => !t.parentTaskId)
+    .sort((a, b) => (a.sortOrder < b.sortOrder ? -1 : a.sortOrder > b.sortOrder ? 1 : 0));
   let sections: TaskSection[] = [];
 
   if (kind === "all") {
@@ -102,7 +175,23 @@ export function buildSections(
       sections.push({ id: "all:none", label: "No Project", tasks: unassigned });
     }
   } else if (kind === "inbox") {
-    sections = [{ id: "inbox", label: "", tasks: topTasks.filter((t) => !t.projectId && !t.scheduledDate) }];
+    const inbox = topTasks.filter((t) => !t.projectId && !t.scheduledDate);
+    const cats = options?.categories ?? [];
+    if (cats.length === 0) {
+      sections = [{ id: "inbox", label: "", tasks: inbox }];
+    } else {
+      const known = new Set(cats.map((c) => c.id));
+      for (const c of cats) {
+        const catTasks = inbox.filter((t) => t.categoryId === c.id);
+        if (catTasks.length > 0) {
+          sections.push({ id: `cat:${c.id}`, label: c.name, tasks: catTasks, color: c.color, categoryGroup: true, categoryId: c.id });
+        }
+      }
+      const rest = inbox.filter((t) => !t.categoryId || !known.has(t.categoryId));
+      if (rest.length > 0) {
+        sections.push({ id: "cat:none", label: "Uncategorized", tasks: rest, categoryGroup: true, categoryId: null });
+      }
+    }
   } else if (kind === "waiting") {
     sections = [{ id: "waiting", label: "", tasks: topTasks.filter((t) => t.status === "waiting") }];
   } else if (kind === "saved-view" && options?.savedView) {
@@ -205,6 +294,14 @@ interface TaskListViewProps {
   onReopenTask: (id: string) => void;
   onReorderTask: (id: string, newSortOrder: string, version: number) => void;
   onMoveStatus: (id: string, status: TaskStatus, version: number) => void;
+  categories?: Category[];
+  /** AI: suggest categories (none yet) or sort the uncategorized tasks. */
+  onSortWithAI?: () => void;
+  sortingCategories?: boolean;
+  sortCategoriesError?: string | null;
+  onCreateCategory?: (name: string) => void;
+  onRenameCategory?: (id: string, name: string) => void;
+  onDeleteCategory?: (id: string) => void;
 }
 
 const EMPTY_COPY: Record<string, string> = {
@@ -217,16 +314,22 @@ const EMPTY_COPY: Record<string, string> = {
   "saved-view": "No tasks match this filter.",
 };
 
+const shownIn = (sections: TaskSection[], keep: (t: Task) => boolean): TaskSection[] =>
+  sections
+    .map((s) => ({ ...s, tasks: s.tasks.filter(keep) }))
+    // Category groups emptied by the filter go; other sections keep their place.
+    .filter((s) => !s.categoryGroup || s.tasks.length > 0);
+
 export function TaskListView({
   routeKind,
   title,
   titleColor,
-  sections,
-  flatTasks,
+  sections: allSections,
+  flatTasks: allFlatTasks,
   subtasksMap,
   projectMap,
   todayIso,
-  calendarTasks,
+  calendarTasks: allCalendarTasks,
   onCreateOnDate,
   focusedTaskId,
   selectedTaskId,
@@ -249,7 +352,40 @@ export function TaskListView({
   onReopenTask,
   onReorderTask,
   onMoveStatus,
+  categories = [],
+  onSortWithAI,
+  sortingCategories = false,
+  sortCategoriesError,
+  onCreateCategory,
+  onRenameCategory,
+  onDeleteCategory,
 }: TaskListViewProps) {
+  // Category filter, remembered per view. Ids of deleted categories are ignored.
+  const filterKey = `${routeKind}:${activeProjectId ?? (routeKind === "saved-view" ? title : "")}`;
+  const categoryFilter = useCategoryFilter(filterKey);
+  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+  const categoryOf = (t: Task) => (t.categoryId && categoryById.has(t.categoryId) ? t.categoryId : null);
+  const activeFilter = useMemo(
+    () => new Set([...categoryFilter.selected].filter((id) => id === UNCATEGORIZED || categoryById.has(id))),
+    [categoryFilter.selected, categoryById]
+  );
+  const keep = (t: Task) => activeFilter.size === 0 || activeFilter.has(categoryOf(t) ?? UNCATEGORIZED);
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of allFlatTasks) {
+      const key = t.categoryId && categoryById.has(t.categoryId) ? t.categoryId : UNCATEGORIZED;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [allFlatTasks, categoryById]);
+  const filtering = activeFilter.size > 0;
+  const sections = filtering ? shownIn(allSections, keep) : allSections;
+  const flatTasks = filtering ? allFlatTasks.filter(keep) : allFlatTasks;
+  const calendarTasks = filtering ? allCalendarTasks.filter(keep) : allCalendarTasks;
+  const groupedByCategory = allSections.some((s) => s.categoryGroup);
+  const showCategoryBar =
+    !!onSortWithAI && (categories.length > 0 || (routeKind === "inbox" && allFlatTasks.length > 0));
+
   const [displayMode, setDisplayMode] = useState<"list" | "kanban" | "calendar">("list");
   const [addingSection, setAddingSection] = useState(false);
   const [sectionName, setSectionName] = useState("");
@@ -267,83 +403,253 @@ export function TaskListView({
   };
   const hasProjectSections = sections.some((sec) => sec.sectionId !== undefined);
   const isFolded = (sec: TaskSection) =>
-    sec.sectionId !== undefined && collapsedSections.isCollapsed(sec.id);
-  // Folded sections' rows aren't mounted, so keep them out of the sortable list.
-  const sortableIds = useMemo(
-    () => sections.filter((sec) => !isFolded(sec)).flatMap((sec) => sec.tasks.map((t) => t.id)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sections, collapsedSections.isCollapsed]
-  );
-
+    (sec.sectionId !== undefined || !!sec.categoryGroup) && collapsedSections.isCollapsed(sec.id);
   useEffect(() => {
     setShowCompleted(false);
   }, [routeKind, activeProjectId]);
 
-  const handleDragEnd = (event: DragEndEvent) => {
-    if (hasProjectSections) {
-      handleSectionDragEnd(event);
+  // ---- Drag and drop -------------------------------------------------------
+  // While a row is dragged, `preview` says where every row sits (section id
+  // -> task ids), so a row can hop into another group before it's dropped.
+  // It stays until the moved task shows up in the data, so nothing jumps back.
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<Record<string, string[]> | null>(null);
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+  const justMovedRef = useRef(false);
+  // The pointer has left the list (towards the sidebar): the row floats
+  // freely and no group takes it; `dropTarget` is the sidebar list under it.
+  const listRef = useRef<HTMLDivElement>(null);
+  const outsideRef = useRef(false);
+  const dropTargetRef = useRef<HTMLElement | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const collision: CollisionDetection = (args) => (outsideRef.current ? [] : pointerThenClosest(args));
+  const followPointer: Modifier = (args) => (outsideRef.current ? args.transform : lockToVertical(args));
+  const justDroppedRef = useRef(false);
+  const clearTimerRef = useRef<number | undefined>(undefined);
+
+  const taskById = useMemo(() => new Map(flatTasks.map((t) => [t.id, t])), [flatTasks]);
+  const sectionById = useMemo(() => new Map(sections.map((sec) => [sec.id, sec])), [sections]);
+  const layout = useMemo(
+    () => Object.fromEntries(sections.map((sec) => [sec.id, sec.tasks.map((t) => t.id)])) as Record<string, string[]>,
+    [sections]
+  );
+  const layoutKey = sections.map((sec) => `${sec.id}:${sec.tasks.map((t) => t.id).join(",")}`).join("|");
+  useEffect(() => {
+    if (!activeId) setPreview(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutKey]);
+  useEffect(() => () => window.clearTimeout(clearTimerRef.current), []);
+
+  const shownSections = useMemo(() => {
+    if (!preview) return sections;
+    return sections.map((sec) => ({
+      ...sec,
+      tasks: (preview[sec.id] ?? []).map((id) => taskById.get(id)).filter((t): t is Task => !!t),
+    }));
+  }, [sections, preview, taskById]);
+
+  const containerOf = (id: string, l: Record<string, string[]>) => Object.keys(l).find((k) => l[k]!.includes(id));
+  const containerForOver = (overId: string, l: Record<string, string[]>) => {
+    if (overId.startsWith(SECTION_HEAD_PREFIX)) return overId.slice(SECTION_HEAD_PREFIX.length);
+    if (overId.startsWith(SECTION_END_PREFIX)) return overId.slice(SECTION_END_PREFIX.length);
+    return containerOf(overId, l);
+  };
+  /** Rows can change category groups or project sections; other groupings (dates, projects) are fixed. */
+  const canMoveBetween = (from: string, to: string) => {
+    const a = sectionById.get(from);
+    const b = sectionById.get(to);
+    if (!a || !b) return false;
+    return (!!a.categoryGroup && !!b.categoryGroup) || (a.sectionId !== undefined && b.sectionId !== undefined);
+  };
+
+  const setTargetEl = (el: HTMLElement | null) => {
+    if (dropTargetRef.current === el) return;
+    dropTargetRef.current?.removeAttribute("data-drop-over");
+    el?.setAttribute("data-drop-over", "");
+    dropTargetRef.current = el;
+    setDropTarget(el?.dataset.taskDrop ?? null);
+  };
+
+  const handleDragMove = ({ activatorEvent, delta }: DragMoveEvent) => {
+    const start = activatorEvent as MouseEvent;
+    const rect = listRef.current?.getBoundingClientRect();
+    if (typeof start.clientX !== "number" || !rect) return; // keyboard drags stay in the list
+    const x = start.clientX + delta.x;
+    const y = start.clientY + delta.y;
+    outsideRef.current = x < rect.left - 12 || x > rect.right + 12;
+    const el = outsideRef.current
+      ? (document.elementsFromPoint(x, y).find((n) => n instanceof HTMLElement && n.closest("[data-task-drop]")) as
+          | HTMLElement
+          | undefined)
+      : undefined;
+    setTargetEl((el?.closest("[data-task-drop]") as HTMLElement | null) ?? null);
+  };
+
+  /** What dropping on a sidebar list changes, or null if the task is already there. */
+  const patchFor = (task: Task, target: string): UpdateTaskInput | null => {
+    if (target === "inbox") {
+      if (!task.projectId && !task.scheduledDate) return null;
+      return { projectId: null, sectionId: null, scheduledDate: null, scheduledTime: null };
+    }
+    if (target === "today") return task.scheduledDate === todayIso ? null : { scheduledDate: todayIso };
+    if (target === "upcoming") {
+      const tomorrow = addDays(todayIso, 1);
+      return task.scheduledDate === tomorrow ? null : { scheduledDate: tomorrow };
+    }
+    if (target === "waiting") return task.status === "waiting" ? null : { status: "waiting" };
+    if (target.startsWith("project:")) {
+      const projectId = target.slice("project:".length);
+      return task.projectId === projectId ? null : { projectId, sectionId: null };
+    }
+    return null;
+  };
+
+  const endDrag = () => {
+    outsideRef.current = false;
+    // Only the highlight goes; `dropTarget` stays until the next drag so the
+    // overlay knows not to fly back (see DragOverlay below).
+    dropTargetRef.current?.removeAttribute("data-drop-over");
+    dropTargetRef.current = null;
+    setActiveId(null);
+    document.body.style.removeProperty("cursor");
+    justDroppedRef.current = true;
+    window.setTimeout(() => (justDroppedRef.current = false), 0);
+  };
+
+  const handleDragStart = ({ active }: DragStartEvent) => {
+    window.clearTimeout(clearTimerRef.current);
+    setDropTarget(null);
+    setActiveId(String(active.id));
+    setPreview(layout);
+    document.body.style.cursor = "grabbing";
+    haptic("light");
+  };
+
+  const handleDragOver = ({ active, over }: DragOverEvent) => {
+    const l = previewRef.current;
+    if (!over || !l || justMovedRef.current) return;
+    const activeKey = String(active.id);
+    const overKey = String(over.id);
+    const from = containerOf(activeKey, l);
+    const to = containerForOver(overKey, l);
+    if (!from || !to || from === to || !canMoveBetween(from, to)) return;
+    if (isFolded(sectionById.get(to)!)) return; // a folded group takes the drop on its header
+    const target = l[to]!.filter((id) => id !== activeKey);
+    let index = target.length;
+    if (overKey.startsWith(SECTION_HEAD_PREFIX)) index = 0;
+    else if (!overKey.startsWith(SECTION_END_PREFIX)) {
+      const overIndex = target.indexOf(overKey);
+      const r = active.rect.current.translated;
+      const below = !!r && r.top + r.height / 2 > over.rect.top + over.rect.height / 2;
+      if (overIndex >= 0) index = overIndex + (below ? 1 : 0);
+    }
+    target.splice(index, 0, activeKey);
+    // Moving the row changes what's under the pointer: wait a frame before
+    // the next hop, or it can flip back and forth.
+    justMovedRef.current = true;
+    requestAnimationFrame(() => (justMovedRef.current = false));
+    setPreview({ ...l, [from]: l[from]!.filter((id) => id !== activeKey), [to]: target });
+  };
+
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    const sidebarTarget = dropTargetRef.current?.dataset.taskDrop;
+    endDrag();
+    if (!sidebarTarget) setDropTarget(null);
+    if (sidebarTarget) {
+      setPreview(null);
+      const task = taskById.get(String(active.id));
+      const patch = task ? patchFor(task, sidebarTarget) : null;
+      if (task && patch) {
+        haptic("medium");
+        onUpdateTask?.(task.id, { ...patch, version: task.version });
+      }
       return;
     }
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    const oldIdx = flatTasks.findIndex((t) => t.id === active.id);
-    const newIdx = flatTasks.findIndex((t) => t.id === over.id);
-    if (oldIdx === -1 || newIdx === -1) return;
-    const moved = flatTasks[oldIdx]!;
-    const prev =
-      newIdx > 0 ? flatTasks[newIdx - (newIdx > oldIdx ? 0 : 1)]?.sortOrder ?? null : null;
-    const next =
-      newIdx < flatTasks.length - 1
-        ? flatTasks[newIdx + (newIdx > oldIdx ? 1 : 0)]?.sortOrder ?? null
-        : null;
-    onReorderTask(moved.id, midpointOrder(prev, next), moved.version);
-  };
-
-  /** Reorders within a section, or moves a task to another section. */
-  const handleSectionDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || !onMoveTask) return;
-    const moved = flatTasks.find((t) => t.id === active.id);
-    if (!moved) return;
-    const sectionOf = (taskId: string) => sections.find((sec) => sec.tasks.some((t) => t.id === taskId));
-    const overId = String(over.id);
-
-    let target: TaskSection | undefined;
-    let index: number;
-    let list: Task[];
-    if (overId.startsWith(SECTION_HEAD_PREFIX) || overId.startsWith(SECTION_END_PREFIX)) {
-      const toHead = overId.startsWith(SECTION_HEAD_PREFIX);
-      const id = overId.slice((toHead ? SECTION_HEAD_PREFIX : SECTION_END_PREFIX).length);
-      target = sections.find((sec) => sec.id === id);
-      if (!target) return;
-      list = target.tasks.filter((t) => t.id !== moved.id);
-      index = toHead ? 0 : list.length;
-    } else {
-      if (overId === active.id) return;
-      target = sectionOf(overId);
-      if (!target) return;
-      list = target.tasks.filter((t) => t.id !== moved.id);
-      if (sectionOf(moved.id) === target) {
-        // Same section: the dragged row takes the hovered row's place.
-        index = target.tasks.findIndex((t) => t.id === overId);
-      } else {
-        index = list.findIndex((t) => t.id === overId);
-      }
+    let l = previewRef.current;
+    const activeKey = String(active.id);
+    let container = l ? containerOf(activeKey, l) : undefined;
+    if (!over || !l || !container) {
+      setPreview(null);
+      return;
     }
-    if (target.sectionId === undefined) return;
+    const overKey = String(over.id);
+    const overContainer = containerForOver(overKey, l);
+    let ids = l[container]!;
+    if (overContainer === container) {
+      const rest = ids.filter((id) => id !== activeKey);
+      if (overKey.startsWith(SECTION_HEAD_PREFIX)) ids = [activeKey, ...rest];
+      else if (overKey.startsWith(SECTION_END_PREFIX)) ids = [...rest, activeKey];
+      else if (overKey !== activeKey) ids = arrayMove(ids, ids.indexOf(activeKey), ids.indexOf(overKey));
+    } else if (overContainer && canMoveBetween(container, overContainer)) {
+      // Dropped on a folded group's header: it goes to the top of that group.
+      l = { ...l, [container]: ids.filter((id) => id !== activeKey) };
+      container = overContainer;
+      ids = [activeKey, ...l[overContainer]!.filter((id) => id !== activeKey)];
+    }
 
-    const prev = list[index - 1]?.sortOrder ?? null;
-    const next = list[index]?.sortOrder ?? null;
-    const sectionChanged = sectionOf(moved.id) !== target;
-    onMoveTask(
-      moved.id,
-      {
-        sortOrder: midpointOrder(prev, next),
-        ...(sectionChanged ? { sectionId: target.sectionId } : {}),
-      },
-      moved.version
+    const fromContainer = containerOf(activeKey, layout);
+    if (fromContainer === container && layout[container]!.join() === ids.join()) {
+      setPreview(null);
+      return;
+    }
+    setPreview({ ...l, [container]: ids });
+    // If the data never changes (an error, say), don't hold the preview forever.
+    clearTimerRef.current = window.setTimeout(() => setPreview(null), 2500);
+
+    const task = taskById.get(activeKey);
+    const section = sectionById.get(container);
+    if (!task || !section) return;
+    const i = ids.indexOf(activeKey);
+    const sortOrder = midpointOrder(
+      taskById.get(ids[i - 1] ?? "")?.sortOrder ?? null,
+      taskById.get(ids[i + 1] ?? "")?.sortOrder ?? null
     );
+    const changedGroup = fromContainer !== container;
+    if (section.categoryGroup) {
+      onUpdateTask?.(task.id, {
+        sortOrder,
+        ...(changedGroup ? { categoryId: section.categoryId ?? null } : {}),
+        version: task.version,
+      });
+    } else if (section.sectionId !== undefined && onMoveTask) {
+      onMoveTask(task.id, { sortOrder, ...(changedGroup ? { sectionId: section.sectionId } : {}) }, task.version);
+    } else {
+      onReorderTask(task.id, sortOrder, task.version);
+    }
   };
+
+  const handleDragCancel = () => {
+    endDrag();
+    setDropTarget(null);
+    setPreview(null);
+  };
+
+  const activeTask = activeId ? taskById.get(activeId) : undefined;
+
+  const rowProps = (task: Task, section: TaskSection | undefined): Parameters<typeof TaskRow>[0] => ({
+    task,
+    project:
+      // Grouped views already say which project a row belongs to.
+      task.projectId && routeKind !== "project" && routeKind !== "all" ? projectMap.get(task.projectId) : undefined,
+    category:
+      // The Inbox's groups already say which category a row is in.
+      !groupedByCategory && task.categoryId ? categoryById.get(task.categoryId) : undefined,
+    subtasks: subtasksMap.get(task.id),
+    onOpenTask: (id) => onSelectTask(id, false),
+    todayIso,
+    hideScheduledDate: section ? impliedDate(section) : undefined,
+    focused: focusedTaskId === task.id,
+    selected: selectedTaskId === task.id,
+    multiSelected: multiSelectedIds.has(task.id),
+    onFocus: () => onFocusTask(task.id),
+    onSelect: (shift) => onSelectTask(task.id, shift),
+    onComplete: onCompleteTask,
+  });
 
   const todaySubtitle =
     routeKind === "today"
@@ -401,8 +707,12 @@ export function TaskListView({
                   <button
                     key={mode}
                     type="button"
+                    data-haptic
                     title={label}
-                    onClick={() => setDisplayMode(mode)}
+                    onClick={() => {
+                      if (!on) haptic("light");
+                      setDisplayMode(mode);
+                    }}
                     aria-label={label}
                     aria-pressed={on}
                     className={cn(
@@ -426,6 +736,7 @@ export function TaskListView({
             {/* Phones have no N key: quick capture lives here, by the title. */}
             <motion.button
               type="button"
+              data-haptic
               onClick={onQuickCapture}
               aria-label="Quick capture"
               whileTap={{ scale: 0.9 }}
@@ -436,6 +747,26 @@ export function TaskListView({
             </motion.button>
           </div>
         </div>
+        {showCategoryBar && (
+          <div className="mt-2.5 max-md:mt-2 -mx-1">
+            <CategoryBar
+              // A fresh bar per view, so it starts scrolled to "All".
+              key={filterKey}
+              categories={categories}
+              counts={categoryCounts}
+              total={allFlatTasks.length}
+              selected={activeFilter}
+              onToggle={categoryFilter.toggle}
+              onClear={categoryFilter.clear}
+              onSortWithAI={() => onSortWithAI?.()}
+              sorting={sortingCategories}
+              sortError={sortCategoriesError}
+              onCreate={(name) => onCreateCategory?.(name)}
+              onRename={(id, name) => onRenameCategory?.(id, name)}
+              onDelete={(id) => onDeleteCategory?.(id)}
+            />
+          </div>
+        )}
       </StickyBlurHeader>
 
       {displayMode === "kanban" ? (
@@ -464,7 +795,9 @@ export function TaskListView({
           {totalCount === 0 && sections.length <= 1 ? (
             <div className="py-14 text-center space-y-1.5">
               <p className="text-[14px] text-[var(--text-secondary)]">
-                {EMPTY_COPY[routeKind] ?? "All clear."}
+                {filtering && allFlatTasks.length > 0
+                  ? "Nothing in these categories."
+                  : EMPTY_COPY[routeKind] ?? "All clear."}
               </p>
               <p className="md:hidden orbit-meta text-[var(--text-tertiary)]">
                 Tap + to capture, or hold the orb to talk.
@@ -474,45 +807,85 @@ export function TaskListView({
               </p>
             </div>
           ) : (
-            <DndContext collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-              <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-                {sections.map((section) => {
+            <DndContext
+              sensors={sensors}
+              collisionDetection={collision}
+              onDragStart={handleDragStart}
+              onDragMove={handleDragMove}
+              onDragOver={handleDragOver}
+              onDragEnd={handleDragEnd}
+              onDragCancel={handleDragCancel}
+            >
+              <div
+                ref={listRef}
+                className="space-y-6"
+                // A drop ends with a mouseup; don't let it also open a row.
+                onClickCapture={(e) => {
+                  if (justDroppedRef.current) {
+                    e.stopPropagation();
+                    e.preventDefault();
+                  }
+                }}
+              >
+                {shownSections.map((section) => {
                   const rows = (
+                    <SortableContext
+                      items={isFolded(section) ? [] : section.tasks.map((t) => t.id)}
+                      strategy={verticalListSortingStrategy}
+                    >
                     <div className="space-y-0.5 pt-0.5">
                       {section.tasks.map((task) => (
                         <TaskContextMenu
                           key={task.id}
                           task={task}
                           projects={projects ?? []}
+                          categories={categories}
                           todayIso={todayIso}
                           onOpen={(id) => onSelectTask(id, false)}
                           onComplete={onCompleteTask}
                           onUpdate={(id, data) => onUpdateTask?.(id, data)}
                           onDelete={(id) => onDeleteTask?.(id)}
                         >
-                        <SortableTaskRow
-                          task={task}
-                          project={
-                            // Grouped views already say which project a row belongs to.
-                            task.projectId && routeKind !== "project" && routeKind !== "all"
-                              ? projectMap.get(task.projectId)
-                              : undefined
-                          }
-                          subtasks={subtasksMap.get(task.id)}
-                          onOpenTask={(id) => onSelectTask(id, false)}
-                          todayIso={todayIso}
-                          hideScheduledDate={impliedDate(section)}
-                          focused={focusedTaskId === task.id}
-                          selected={selectedTaskId === task.id}
-                          multiSelected={multiSelectedIds.has(task.id)}
-                          onFocus={() => onFocusTask(task.id)}
-                          onSelect={(shift) => onSelectTask(task.id, shift)}
-                          onComplete={onCompleteTask}
-                        />
+                        <SortableTaskRow {...rowProps(task, section)} />
                         </TaskContextMenu>
                       ))}
                     </div>
+                    </SortableContext>
                   );
+
+                  if (section.categoryGroup) {
+                    const folded = isFolded(section);
+                    const catId = section.categoryId;
+                    return (
+                      <section key={section.id} className="space-y-1">
+                        <ProjectSectionHeader
+                          id={section.id}
+                          title={section.label}
+                          count={section.tasks.length}
+                          collapsed={folded}
+                          editable={!!catId}
+                          dotColor={section.color ? cssColor(section.color) : undefined}
+                          onToggle={() => collapsedSections.toggle(section.id)}
+                          onRename={(name) => catId && onRenameCategory?.(catId, name)}
+                          onDelete={() => catId && onDeleteCategory?.(catId)}
+                        />
+                        <AnimatePresence initial={false}>
+                          {!folded && (
+                            <motion.div
+                              key="rows"
+                              initial={{ height: 0, opacity: 0 }}
+                              animate={{ height: "auto", opacity: 1 }}
+                              exit={{ height: 0, opacity: 0 }}
+                              transition={PANEL_TRANSITION}
+                              className="overflow-hidden"
+                            >
+                              {rows}
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </section>
+                    );
+                  }
 
                   if (section.sectionId === undefined) {
                     return (
@@ -563,7 +936,31 @@ export function TaskListView({
                     </section>
                   );
                 })}
-              </SortableContext>
+              </div>
+              {createPortal(
+                // Dropped on a sidebar list, the row leaves this view: no fly-back.
+                <DragOverlay dropAnimation={dropTarget ? null : DROP_ANIMATION} modifiers={[followPointer]} zIndex={60}>
+                  {activeTask ? (
+                    <div
+                      className={cn(
+                        "rounded-[var(--radius-row)] bg-[var(--bg-elevated)] cursor-grabbing transition-[scale,opacity] duration-150",
+                        dropTarget ? "scale-[0.9] opacity-80" : "scale-[1.015]"
+                      )}
+                      style={{ boxShadow: "var(--shadow-popover)" }}
+                    >
+                      <TaskRow
+                        {...rowProps(activeTask, shownSections.find((sec) => sec.tasks.some((t) => t.id === activeTask.id)))}
+                        // Same layout as the row it lifts from, grip space included.
+                        dragHandleProps={{}}
+                        focused={false}
+                        selected={false}
+                        multiSelected={false}
+                      />
+                    </div>
+                  ) : null}
+                </DragOverlay>,
+                document.body
+              )}
             </DndContext>
           )}
 
