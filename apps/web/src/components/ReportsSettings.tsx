@@ -58,6 +58,7 @@ export function ReportsSettings() {
 
   const publicUrl = `${window.location.origin}/board`;
   const apiBase = `${window.location.origin}/api/v1/reports`;
+  const docsUrl = `${window.location.origin}/docs/reports-api.md`;
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : "Something went wrong.");
 
   const addProject = () => {
@@ -171,11 +172,17 @@ export function ReportsSettings() {
 
       {/* API key */}
       <section className="space-y-2">
-        <div>
-          <div className="orbit-section-header text-[var(--text-tertiary)]">API key for your service</div>
-          <p className="orbit-meta text-[var(--text-tertiary)] mt-0.5">
-            Can read and file reports only, not your tasks. Send it as a Bearer token.
-          </p>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="orbit-section-header text-[var(--text-tertiary)]">API key for your service</div>
+            <p className="orbit-meta text-[var(--text-tertiary)] mt-0.5">
+              Can read and file reports only, not your tasks. Send it as a Bearer token.
+            </p>
+          </div>
+          <Button variant="ghost" size="sm" className="shrink-0" title="Open the reports API docs" onClick={() => openExternal(docsUrl)}>
+            API docs
+            <ExternalLink className="w-3.5 h-3.5" />
+          </Button>
         </div>
         <div className="flex gap-2">
           <Input value={keyName} onChange={(e) => setKeyName(e.target.value)} placeholder="Key name (e.g. Team bot)" />
@@ -206,7 +213,7 @@ export function ReportsSettings() {
           </div>
         )}
         <div className="text-[11.5px] font-mono p-2.5 rounded-[8px] bg-[var(--bg-hover)] text-[var(--text-secondary)] space-y-0.5">
-          <div>REST: {apiBase}</div>
+          <div>Base URL: {apiBase}</div>
           <div>MCP: {window.location.origin}/mcp (submit_bug_report, submit_feature_request…)</div>
         </div>
       </section>
