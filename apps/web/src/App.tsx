@@ -130,8 +130,18 @@ export function App() {
   const dockRef = useRef<VoiceDockHandle>(null);
   /** The desktop report sheet's layer the dock renders into, so it works over the sheet. */
   const [dockHost, setDockHost] = useState<HTMLDivElement | null>(null);
-  /** Phones: "Ask AI" closes the sheet (it covers the dock) and keeps the report attached. */
+  /**
+   * Phones: "Ask AI" closes the sheet (it covers the dock) and keeps the report
+   * attached for the next command only: cleared once a command finishes, when
+   * you leave the reports board, or when you open another report.
+   */
   const [askReportId, setAskReportId] = useState<string | null>(null);
+  useEffect(() => {
+    if (route.kind !== "reports") setAskReportId(null);
+  }, [route.kind]);
+  useEffect(() => {
+    if (selectedReportId) setAskReportId((cur) => (cur && cur !== selectedReportId ? null : cur));
+  }, [selectedReportId]);
   /** A tab the assistant just added or edited, for the open report to switch to. */
   const [focusPage, setFocusPage] = useState<{ reportId: string; pageId: string; seq: number } | null>(null);
   // It only applies to the report it was for, while that one stays open.
@@ -715,6 +725,7 @@ export function App() {
       <VoiceDock
         ref={dockRef}
         onApplied={onAssistantApplied}
+        onSettled={() => setAskReportId(null)}
         attachedReport={attachedReport ? { id: attachedReport.id, number: attachedReport.number, title: attachedReport.title } : null}
         onDetach={() => setAskReportId(null)}
         container={isDesktop && route.kind === "reports" && reportEl ? dockHost : null}

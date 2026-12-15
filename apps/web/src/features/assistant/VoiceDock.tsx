@@ -71,6 +71,8 @@ interface VoiceDockProps {
   ref?: Ref<VoiceDockHandle>;
   /** Called after the assistant changed something, so the app can refresh. */
   onApplied: (result: AssistantResult) => void;
+  /** Called once each command has finished, worked or failed (not when cancelled), after onApplied. */
+  onSettled?: () => void;
   /** Sent with the next command as its context; the user can take it off with the chip's x. */
   attachedReport?: AttachedReport | null;
   /** The chip's x was pressed. */
@@ -93,6 +95,7 @@ interface VoiceDockProps {
 export function VoiceDock({
   ref,
   onApplied,
+  onSettled,
   attachedReport,
   onDetach,
   container,
@@ -178,6 +181,7 @@ export function VoiceDock({
       showBubble(null);
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      let cancelled = false;
       try {
         const result = await request(ctrl.signal);
         if (clip) {
@@ -190,6 +194,7 @@ export function VoiceDock({
         showBubble({ kind: "reply", text: result.reply, transcript: result.transcript });
       } catch (err) {
         if ((err as Error).name === "AbortError") {
+          cancelled = true;
           // You cancelled it on purpose, so the saved copy isn't needed.
           if (clip) void deleteClip(clip.id).catch(() => {});
         } else if (clip) {
@@ -204,9 +209,10 @@ export function VoiceDock({
         setPhase("idle");
         // Taking the report off lasts for one command.
         setDetachedId(null);
+        if (!cancelled) onSettled?.();
       }
     },
-    [cancelLive, offerNextUnsent, onApplied, showBubble]
+    [cancelLive, offerNextUnsent, onApplied, onSettled, showBubble]
   );
 
   const startListening = useCallback(
