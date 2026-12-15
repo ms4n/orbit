@@ -55,6 +55,13 @@ docker run -d --env-file /etc/orbit/orbit.env -p 127.0.0.1:18094:8787 orbit
 See `docker-compose.example.yml` and `.env.example` for every setting. Notes:
 
 - `GET /healthz` checks the database (`select 1`); the image's HEALTHCHECK uses it.
+- TLS to RDS: Node doesn't trust the RDS CA, so vendor the AWS RDS global bundle before building, check it, and set `DATABASE_SSL_CA=/app/deploy/rds-global-bundle.pem` (as in the compose example):
+  ```bash
+  curl -fsSo deploy/rds-global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+  shasum -a 256 deploy/rds-global-bundle.pem   # record it in the commit that adds the file
+  ```
+  With `DATABASE_SSL_CA` set, connections use TLS and reject a server whose certificate doesn't chain to that bundle; any `sslmode`/`ssl*` parameter in `DATABASE_URL` is removed first (pg would let it override the CA check). The server, `migrate.js` and `pnpm db:copy-from-d1` all read it.
+- Request bodies are capped (256 KB by default; 1 MB for reports and MCP, 10 MB for import, the file limit plus 64 KB for uploads and voice), with or without Content-Length.
 - Files go to the S3 bucket in `S3_BUCKET` (region `AWS_REGION`) with credentials from the AWS default chain, i.e. the EC2 instance role. Without a bucket, uploads answer 501.
 - The reminder job runs in-process every 5 minutes. Run one instance (or accept duplicate cron runs).
 - SIGTERM stops accepting connections, lets in-flight requests and background work (webhooks, AI sorting) finish for up to 25 s, then closes the pool. Give the container `stop_grace_period: 30s`.

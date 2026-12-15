@@ -4,7 +4,7 @@ import { OWNER_ACCOUNT_ID } from "../accounts";
 import { requireAuth } from "../middleware/auth";
 
 /** Files attached to notes, stored in the file store (S3) as FILES. */
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 /** Types safe to show inline; everything else downloads. SVG is excluded (it can carry script). */
 const INLINE_TYPES = new Set([
@@ -43,7 +43,7 @@ attachmentRoutes.post("/", async (c) => {
   const form = await c.req.formData().catch(() => null);
   const file = form?.get("file");
   if (!(file instanceof File) || file.size === 0) return c.json({ error: "No file received." }, 400);
-  if (file.size > MAX_FILE_BYTES) return c.json({ error: "Files can be up to 25 MB." }, 413);
+  if (file.size > MAX_ATTACHMENT_BYTES) return c.json({ error: "Files can be up to 25 MB." }, 413);
 
   const name = safeFileName(file.name);
   const contentType = file.type || "application/octet-stream";

@@ -14,6 +14,7 @@ import { TOKEN_SCOPES } from "./scopes";
 import { ProjectService } from "./services/project-service";
 import { AccountDb } from "./db/account-db";
 import { accountsWithDueReminders } from "./db/system";
+import { requestBodyLimit, stripNul } from "./middleware/request-limits";
 
 /** Paths the server answers itself; everything else is the web app. */
 const SERVER_PATHS = /^\/(api|auth|mcp|\.well-known)(\/|$)/;
@@ -29,6 +30,9 @@ export function createApp(options: { staticDir?: string } = {}) {
 
   // Static files and JSON both; skips small bodies, images and anything already encoded.
   app.use("*", compress());
+  // Before any route reads a body: size caps, then NUL characters.
+  app.use("*", requestBodyLimit);
+  app.use("*", stripNul);
 
   app.get("/api/health", (c) => c.json({ status: "ok", service: "orbit-worker", version: "2.0" }));
 
