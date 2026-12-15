@@ -1,4 +1,5 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { idempotencyMiddleware } from "../middleware/idempotency";
 import { z } from "zod";
 import type { AppBindings } from "../env";
@@ -14,11 +15,22 @@ const SPOKEN_COMMAND_PROMPT =
   "a short spoken command for a personal task app: adding, rescheduling, completing or noting tasks";
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // ~10 min of compressed speech; the provider caps at 25 MB
 
+/** Pasted team updates fit: ~20k characters of text, in at most 64 KB of JSON. */
+const MAX_COMMAND_CHARS = 20_000;
+const MAX_COMMAND_BYTES = 64 * 1024;
+
 const contextSchema = z.object({
   today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   timezone: z.string().max(64).optional(),
+  /** The report open on screen, so "this bug" means it. */
+  reportId: z.string().trim().min(1).max(100).optional(),
 });
-const commandSchema = contextSchema.extend({ text: z.string().trim().min(1).max(4000) });
+const commandSchema = contextSchema.extend({ text: z.string().trim().min(1).max(MAX_COMMAND_CHARS) });
+
+/** Reports are shared by every signed-in user; the assistant acts as "assistant:<email>". */
+function reportsContext(c: Context<AppBindings>, reportId: string | undefined) {
+  return { env: c.env, userEmail: c.get("user").email, reportId };
+}
 
 export const assistantRoutes = new Hono<AppBindings>();
 
@@ -32,14 +44,32 @@ assistantRoutes.onError((err, c) => {
   return c.json({ error: "Something went wrong running that command." }, 500);
 });
 
-/** Typed command: { text, today, timezone } */
-assistantRoutes.post("/command", async (c) => {
-  const parsed = commandSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) throw new AssistantError("Send text and today's date (YYYY-MM-DD).", 400);
-  const { text, today, timezone } = parsed.data;
-  const result = await runAssistant(c.get("db"), createChatProvider(c.env), { text, today, timezone });
-  return c.json({ transcript: text, ...result });
-});
+/** Typed command: { text, today, timezone, reportId? } */
+assistantRoutes.post(
+  "/command",
+  bodyLimit({
+    maxSize: MAX_COMMAND_BYTES,
+    onError: (c) => c.json({ error: "That's too long to send. Trim it and try again." }, 413),
+  }),
+  async (c) => {
+    const parsed = commandSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      const tooLong = parsed.error.issues.some((i) => i.path[0] === "text" && i.code === "too_big");
+      if (tooLong) {
+        throw new AssistantError(`That's too long. Keep it under ${MAX_COMMAND_CHARS.toLocaleString("en-US")} characters.`, 413);
+      }
+      throw new AssistantError("Send text and today's date (YYYY-MM-DD).", 400);
+    }
+    const { text, today, timezone, reportId } = parsed.data;
+    const result = await runAssistant(c.get("db"), createChatProvider(c.env), {
+      text,
+      today,
+      timezone,
+      reports: reportsContext(c, reportId),
+    });
+    return c.json({ transcript: text, ...result });
+  }
+);
 
 /** Spoken command: multipart with `audio` (webm/mp4/ogg/wav) plus today and timezone. */
 assistantRoutes.post("/voice", async (c) => {
@@ -48,7 +78,11 @@ assistantRoutes.post("/voice", async (c) => {
   if (!(audio instanceof File) || audio.size === 0) throw new AssistantError("No audio received.", 400);
   if (audio.size > MAX_AUDIO_BYTES) throw new AssistantError("That recording is too long.", 413);
 
-  const ctx = contextSchema.safeParse({ today: form?.get("today"), timezone: form?.get("timezone") ?? undefined });
+  const ctx = contextSchema.safeParse({
+    today: form?.get("today"),
+    timezone: form?.get("timezone") ?? undefined,
+    reportId: form?.get("reportId") || undefined,
+  });
   if (!ctx.success) throw new AssistantError("Send today's date (YYYY-MM-DD).", 400);
 
   const speech = createSpeechProvider(c.env);
@@ -61,6 +95,7 @@ assistantRoutes.post("/voice", async (c) => {
     text: transcript,
     today: ctx.data.today,
     timezone: ctx.data.timezone,
+    reports: reportsContext(c, ctx.data.reportId),
   });
   return c.json({ transcript, ...result });
 });

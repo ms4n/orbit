@@ -5,12 +5,25 @@ import { TaskService } from "../services/task-service";
 import { buildSystemPrompt } from "./prompt";
 import { ASSISTANT_TOOLS, createToolExecutor } from "./tools";
 import { sortTasks } from "./categorize";
-import type { AssistantAction, ChatProvider } from "./types";
+import { RECENT_REPORTS, REPORT_TOOLS, REPORT_TOOL_NAMES, compactReport, createReportToolExecutor, fullReport, type ReportToolEnv } from "./report-tools";
+import { ReportService } from "../services/report-service";
+import type { AssistantAction, ChatProvider, ToolExecutor } from "./types";
 
 export interface AssistantRequest {
   text: string;
   today: string;
   timezone?: string;
+  /**
+   * Bug reports and feature requests (shared by every signed-in user). Left
+   * out, the assistant only works on the account's tasks.
+   */
+  reports?: {
+    env: ReportToolEnv;
+    /** The signed-in user's email, recorded as "assistant:<email>". */
+    userEmail: string;
+    /** The report open on screen, if any: "this", "it" and "the bug" mean it. */
+    reportId?: string;
+  };
 }
 
 export interface AssistantResponse {
@@ -38,17 +51,39 @@ export async function runAssistant(
     new CategoryService(db).list(),
   ]);
 
-  const { execute, actions } = createToolExecutor(db, projects, req.today, categories);
+  const { execute: executeTask, actions } = createToolExecutor(db, projects, req.today, categories);
+  let execute: ToolExecutor = executeTask;
+  let reportContext: Parameters<typeof buildSystemPrompt>[0]["reports"];
+  if (req.reports) {
+    const reportSvc = new ReportService(req.reports.env);
+    const [all, reportProjects] = await Promise.all([reportSvc.list(), reportSvc.listProjects()]);
+    const recent = [...all].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, RECENT_REPORTS);
+    const open = req.reports.reportId ? all.find((r) => r.id === req.reports!.reportId) : undefined;
+    reportContext = {
+      recent: recent.map((r) => compactReport(r, reportProjects)),
+      open: open ? fullReport(open, reportProjects) : undefined,
+    };
+    const reportTools = createReportToolExecutor(req.reports.env, `assistant:${req.reports.userEmail}`, actions);
+    execute = (call) => (REPORT_TOOL_NAMES.has(call.name) ? reportTools.execute(call) : executeTask(call));
+  }
+
   const { reply } = await chat.runToolLoop({
-    system: buildSystemPrompt({ today: req.today, timezone: req.timezone, projects, categories, openTasks }),
+    system: buildSystemPrompt({
+      today: req.today,
+      timezone: req.timezone,
+      projects,
+      categories,
+      openTasks,
+      reports: reportContext,
+    }),
     userText: req.text,
-    tools: ASSISTANT_TOOLS,
+    tools: req.reports ? [...ASSISTANT_TOOLS, ...REPORT_TOOLS] : ASSISTANT_TOOLS,
     execute,
-    maxSteps: 6,
+    maxSteps: req.reports ? 8 : 6,
   });
 
   // New tasks the model left uncategorized still get sorted.
-  const created = actions.filter((a) => a.type === "created" && a.taskId).map((a) => a.taskId!);
+  const created = actions.flatMap((a) => (a.type === "created" && a.taskId ? [a.taskId] : []));
   if (created.length > 0 && categories.length > 0) {
     await sortTasks(db, chat, created).catch(() => 0);
   }
