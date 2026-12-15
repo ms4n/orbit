@@ -7,10 +7,8 @@
 .claude
 .wrangler
 .pgdata
-.dev.vars
-.dev.vars.*
-.env
-.env.*
+**/.dev.vars*
+**/.env*
 !.env.example
 orbit-source.zip
 *.zip

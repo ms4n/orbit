@@ -66,7 +66,15 @@ export class S3FileStore implements FileStore {
       };
     } catch (err) {
       if (err instanceof NoSuchKey) return null;
-      if (err instanceof S3ServiceException && err.$metadata.httpStatusCode === 404) return null;
+      const status = err instanceof S3ServiceException ? err.$metadata.httpStatusCode : undefined;
+      if (status === 404) return null;
+      // S3 answers 403 instead of 404 for a missing key when the caller lacks
+      // s3:ListBucket. Treat it as missing, but say so: it can also mean the
+      // role lost s3:GetObject.
+      if (status === 403) {
+        console.warn("[storage] S3 answered 403 for a read; treating it as not found (check s3:ListBucket / s3:GetObject)");
+        return null;
+      }
       throw err;
     }
   }

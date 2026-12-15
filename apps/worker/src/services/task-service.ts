@@ -222,7 +222,8 @@ export class TaskService {
   }
 
   async searchTasks(query: string, includeCompleted = true): Promise<Task[]> {
-    const q = `%${query.trim()}%`;
+    // Searched for literally: \, % and _ in the query are not wildcards.
+    const q = `%${query.trim().replace(/[\\%_]/g, "\\$&")}%`;
     const conditions = [
       isNull(tasks.deletedAt),
       // ILIKE: SQLite's LIKE ignored (ASCII) case; with COLLATE "C" so does this.
