@@ -1,7 +1,10 @@
+import { sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AuthConfig } from "@orbit/shared";
-import type { AppBindings } from "../env";
+import { isAllowedEmail } from "../accounts";
+import { desktopLoginCodes } from "../db/schema";
+import type { AppBindings, SessionUser } from "../env";
 import {
   MAX_ACCOUNTS,
   activeUser,
@@ -15,6 +18,7 @@ import {
   writeSession,
   type Session,
 } from "../middleware/auth";
+import { desktopCallback, desktopFlow, desktopFromState, isProof, redeemDesktopCode } from "./desktop-login";
 import { requireSameOrigin } from "../middleware/origin";
 import { passkeyLoginRoutes } from "./passkeys";
 
@@ -63,8 +67,14 @@ authRoutes.route("/passkey", passkeyLoginRoutes);
  * instead of replacing the session; the flag rides in the OAuth state cookie.
  */
 authRoutes.get("/google", (c) => {
-  const state = crypto.randomUUID();
-  setOAuthStateCookie(c, state, c.req.query("add") === "1");
+  let state: string = crypto.randomUUID();
+  const port = c.req.query("desktop_port");
+  if (port !== undefined) {
+    const flow = desktopFlow(port, c.req.query("nonce") ?? "", c.req.query("challenge") ?? "");
+    if (!flow) return c.json({ error: "Invalid desktop sign-in." }, 400);
+    state += `.native.${flow.port}.${flow.nonce}.${flow.challenge}`;
+  }
+  setOAuthStateCookie(c, state, port === undefined && c.req.query("add") === "1");
 
   const redirectUri = `${c.env.APP_URL}/auth/callback`;
   const params = new URLSearchParams({
@@ -84,11 +94,20 @@ authRoutes.get("/callback", async (c) => {
   const state = c.req.query("state");
   const expected = consumeOAuthStateCookie(c);
 
+  const flow = state && state === expected?.state ? desktopFromState(state) : null;
+  if (flow && c.req.query("error") === "access_denied") {
+    c.header("Cache-Control", "no-store");
+    c.header("Referrer-Policy", "no-referrer");
+    return c.redirect(`http://127.0.0.1:${flow.port}/orbit/callback?state=${flow.nonce}&error=cancelled`);
+  }
+
   if (!code || !state || !expected || state !== expected.state) {
     return c.html(authErrorPage("Sign-in expired", "That sign-in took too long or was opened twice. Please try again."), 400);
   }
   const adding = expected.add;
-  const retryHref = adding ? "/auth/google?add=1" : "/auth/google";
+  const retryHref = flow
+    ? `/auth/google?desktop_port=${flow.port}&nonce=${flow.nonce}&challenge=${flow.challenge}`
+    : adding ? "/auth/google?add=1" : "/auth/google";
 
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -125,6 +144,28 @@ authRoutes.get("/callback", async (c) => {
     picture?: string;
   };
 
+  if (flow) {
+    if (!profile.email || !profile.email_verified || !isAllowedEmail(c.env, profile.email)) {
+      return c.html(
+        authErrorPage(
+          "This account can't use Orbit",
+          `${profile.email ?? "This Google account"} isn't on this Orbit's list of allowed accounts.`,
+          retryHref
+        ),
+        403
+      );
+    }
+    const user: SessionUser = {
+      email: profile.email.toLowerCase(),
+      name: profile.name,
+      picture: profile.picture,
+    };
+    // Preserve the browser's independent Orbit session.
+    c.header("Cache-Control", "no-store");
+    c.header("Referrer-Policy", "no-referrer");
+    return c.redirect(await desktopCallback(c.env.DB, flow, user));
+  }
+
   const result =
     profile.email && profile.email_verified
       ? await signIn(c, { email: profile.email, name: profile.name, picture: profile.picture }, { adding })
@@ -151,6 +192,32 @@ authRoutes.get("/callback", async (c) => {
   }
 
   return c.redirect("/");
+});
+
+/** Prevent a desktop client waiting for a callback from an unconfigured server. */
+authRoutes.get("/desktop", async (c) => {
+  c.header("Cache-Control", "no-store");
+  try {
+    await c.env.DB.select({ ok: sql<number>`1` }).from(desktopLoginCodes).limit(1);
+    return c.json({ protocol: 1 });
+  } catch {
+    return c.json({ error: "Desktop sign-in unavailable." }, 503);
+  }
+});
+
+/** The native client receives its own session over HTTPS, never in a URL. */
+authRoutes.post("/desktop", requireSameOrigin, async (c) => {
+  c.header("Cache-Control", "no-store");
+  const body = await c.req.json<{ code?: unknown; verifier?: unknown }>().catch(() => null);
+  if (!isProof(body?.code) || !isProof(body?.verifier)) return c.json({ error: "Invalid desktop sign-in." }, 400);
+  const user = await redeemDesktopCode(c.env.DB, body.code, body.verifier);
+  if (!user || !isAllowedEmail(c.env, user.email)) return c.json({ error: "Sign-in expired. Try again." }, 401);
+  const session = await readSession(c);
+  const others = (session ? allowedOnly(c, session)?.accounts ?? [] : []).filter((a) => a.email !== user.email);
+  if (others.length >= MAX_ACCOUNTS) return c.json({ error: "Sign out of one account before adding another." }, 400);
+  const next = { accounts: [...others, user], active: user.email };
+  await writeSession(c, next);
+  return c.json({ ok: true, ...sessionBody(next) });
 });
 
 /** Makes another account that is already signed in on this browser the active one. */

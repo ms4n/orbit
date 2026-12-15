@@ -364,3 +364,17 @@ export const webauthnChallenges = pgTable(
     expiresIdx: index("idx_webauthn_challenges_expires").on(table.expiresAt),
   })
 );
+
+/** One-use, proof-bound sign-in codes for the native GPUI desktop client (migrations-pg/0004_desktop_login.sql). */
+export const desktopLoginCodes = pgTable(
+  "desktop_login_codes",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    challenge: text("challenge").notNull(),
+    profile: text("profile").notNull(),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+  },
+  (table) => ({
+    expiresIdx: index("idx_desktop_login_expiry").on(table.expiresAt),
+  })
+);
