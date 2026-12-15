@@ -191,4 +191,35 @@ describe("api", { skip }, () => {
       assert.equal((await call("POST", "/auth/switch", { body: { email: OWNER } })).status, 200);
     });
   });
+
+  describe("idempotency", () => {
+    async function newReport(title = "Report") {
+      const res = await call("POST", "/api/v1/reports", { body: { type: "bug", title } });
+      assert.equal(res.status, 201, res.text);
+      return (res.json!.report as { id: string }).id;
+    }
+
+    test("a stored 204 replays as an empty 204", async () => {
+      const id = await newReport();
+      const key = `del-${crypto.randomUUID()}`;
+      const first = await call("DELETE", `/api/v1/reports/${id}`, { headers: { "X-Idempotency-Key": key } });
+      assert.equal(first.status, 204, first.text);
+      const again = await call("DELETE", `/api/v1/reports/${id}`, { headers: { "X-Idempotency-Key": key } });
+      assert.equal(again.status, 204, again.text);
+      assert.equal(again.text, "");
+      assert.equal(again.headers.get("X-Idempotency-Replayed"), "true");
+      assert.equal(again.headers.get("Content-Type"), null);
+    });
+
+    test("a stored 201 replays with its body", async () => {
+      const key = `create-${crypto.randomUUID()}`;
+      const headers = { "X-Idempotency-Key": key };
+      const first = await call("POST", "/api/v1/tasks", { body: { title: "once", categoryId: null }, headers });
+      assert.equal(first.status, 201);
+      const again = await call("POST", "/api/v1/tasks", { body: { title: "once", categoryId: null }, headers });
+      assert.equal(again.status, 201);
+      assert.equal(again.headers.get("X-Idempotency-Replayed"), "true");
+      assert.deepEqual(again.json, first.json);
+    });
+  });
 });

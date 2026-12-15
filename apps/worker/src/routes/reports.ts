@@ -107,7 +107,9 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
       isOwnerSession: c.get("accountId") === OWNER_ACCOUNT_ID,
       defaultSource: "orbit",
     });
-    await idempotencyMiddleware(ctx, next);
+    // A replay answers without calling next: its response must reach the caller.
+    const replayed = await idempotencyMiddleware(ctx, next);
+    if (replayed instanceof Response) c.res = replayed;
   });
 });
 
