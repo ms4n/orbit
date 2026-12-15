@@ -13,7 +13,7 @@ const FORM_OVERHEAD = 64 * KB;
 /**
  * Largest request body per route. Most JSON is small; report bodies and pages
  * (up to 100,000 characters, more bytes once escaped) and MCP calls carrying
- * them get 1 MB, a workspace import 10 MB, uploads their file limit.
+ * them, and task tabs, get 1 MB, a workspace import 10 MB, uploads their file limit.
  * This is the only body limit: hono/body-limit on a route would read the
  * stream a second time and fail ("ReadableStream is locked").
  */
@@ -28,6 +28,8 @@ export function bodyLimitFor(method: string, path: string): number {
   // A WebAuthn response is a few KB; anything far bigger is not one.
   if (path.startsWith("/auth/passkey") || path.startsWith("/api/v1/passkeys")) return 64 * KB;
   if (path === "/mcp" || path.startsWith("/api/v1/reports")) return MB;
+  // Task tabs: up to 50,000 characters, more bytes once escaped.
+  if (/^\/api\/v1\/tasks\/[^/]+\/pages(\/[^/]+)?$/.test(path)) return MB;
   return 256 * KB;
 }
 

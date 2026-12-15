@@ -129,6 +129,29 @@ export const taskLabels = pgTable(
   })
 );
 
+/**
+ * Extra Markdown tabs on a task, after its notes (migrations-pg/0005).
+ * Titles are unique per task ignoring case (a unique index on lower(title)).
+ */
+export const taskPages = pgTable(
+  "task_pages",
+  {
+    id: text("id").primaryKey(),
+    userId: userId(),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => ({
+    taskSortIdx: index("idx_task_pages_user_task").on(table.userId, table.taskId, table.sortOrder),
+  })
+);
+
 export const savedViews = pgTable("saved_views", {
   id: text("id").primaryKey(),
   userId: userId(),
