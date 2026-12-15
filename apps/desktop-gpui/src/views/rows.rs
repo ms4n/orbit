@@ -25,7 +25,7 @@ impl Render for DraggedTask {
             .rounded(px(9.))
             .px(px(12.))
             .h(px(40.))
-            .bg(p.elevated)
+            .bg(p.menu)
             .border_1()
             .border_color(p.strong)
             .gap(px(8.))

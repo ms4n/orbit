@@ -98,7 +98,7 @@ fn option_row(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
 fn menu_box(p: Palette, width: f32, cx: &Context<Orbit>) -> Div {
     column()
         .w(px(width))
-        .bg(p.elevated)
+        .bg(p.menu)
         .border_1()
         .border_color(p.strong)
         .rounded(px(12.))
@@ -628,7 +628,7 @@ impl Orbit {
         column()
             .id("task-inspector")
             .size_full()
-            .bg(p.elevated)
+            .bg(p.panel)
             .border_1()
             .border_color(p.border)
             .rounded(px(12.))

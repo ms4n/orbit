@@ -180,6 +180,7 @@ impl Orbit {
             ("Export / Import", "Download"),
             ("Activity Log", "Activity"),
             ("Reminders", "Bell"),
+            ("General", "Monitor"),
         ]
         .into_iter()
         .enumerate()
@@ -334,6 +335,32 @@ impl Orbit {
                             .child(meta(time, p)),
                     )
                 }
+            }
+            4 => {
+                let on = self.glass();
+                d = d.child(
+                    row()
+                        .gap_3()
+                        .child(
+                            col()
+                                .flex_1()
+                                .gap(px(2.))
+                                .child("Translucent window")
+                                .child(meta(
+                                    "Let the desktop show through the sidebar, task list and inspector.",
+                                    p,
+                                )),
+                        )
+                        .when(cfg!(target_os = "macos"), |r| {
+                            r.child(switch("translucent", on, p).on_click(cx.listener(
+                                move |a, _, _, cx| {
+                                    a.prefs["translucent"] = json!(!on);
+                                    a.save_prefs();
+                                    cx.notify()
+                                },
+                            )))
+                        }),
+                )
             }
             _ => {
                 let active = self.prefs["reminders"] == true;

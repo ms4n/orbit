@@ -103,7 +103,7 @@ impl Orbit {
                 .right(px(20.))
                 .bottom(px(20.))
                 .max_w(px(if undo { 420. } else { 480. }))
-                .bg(p.elevated)
+                .bg(p.menu)
                 .border_1()
                 .border_color(p.strong)
                 .rounded(px(10.))
@@ -297,11 +297,7 @@ impl Render for Orbit {
             .line_height(px(20.))
             .text_color(p.text)
             .when(cfg!(target_os = "linux"), |d| d.font_family("Inter"))
-            .bg(if cfg!(target_os = "macos") {
-                p.canvas.opacity(0.77)
-            } else {
-                p.canvas
-            })
+            .bg(p.chrome)
             .capture_key_down(cx.listener(Self::key))
             .capture_key_up(cx.listener(Self::key_up))
             .on_mouse_up(

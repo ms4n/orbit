@@ -544,7 +544,7 @@ impl Orbit {
             .w(px(width))
             .max_h(px(height - offset - 18.))
             .overflow_y_scroll()
-            .bg(p.elevated)
+            .bg(p.menu)
             .rounded(px(16.))
             .border_1()
             .border_color(p.strong)

@@ -198,7 +198,7 @@ impl Orbit {
                     .rounded(px(22.))
                     .border_1()
                     .border_color(p.border)
-                    .bg(p.elevated)
+                    .bg(p.menu)
                     .text_size(px(12.))
                     .child(
                         div()

@@ -345,7 +345,7 @@ impl Orbit {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(p.surface)
+            .bg(p.pane)
             .text_color(p.text)
             .rounded(px(12.))
             .border_1()
@@ -362,8 +362,8 @@ impl Orbit {
                     .h(px(32.))
                     .bg(linear_gradient(
                         180.,
-                        linear_color_stop(p.surface.opacity(0.), 0.),
-                        linear_color_stop(p.surface, 1.),
+                        linear_color_stop(p.pane.opacity(0.), 0.),
+                        linear_color_stop(p.pane, 1.),
                     )),
             )
             .when(!self.multi.is_empty(), |d| d.child(self.bulk_bar(p, cx)))

@@ -225,7 +225,7 @@ impl Orbit {
                     .py_2()
                     .px_4()
                     .max_w(px(420.))
-                    .bg(p.elevated)
+                    .bg(p.menu)
                     .shadow_md()
                     .rounded(px(15.))
                     .child(msg.clone())
@@ -242,7 +242,7 @@ impl Orbit {
                     .px_3()
                     .gap_2()
                     .rounded(px(14.))
-                    .bg(p.elevated)
+                    .bg(p.menu)
                     .shadow_md()
                     .child(meta("Unsent voice command", p))
                     .child(
@@ -298,7 +298,7 @@ impl Orbit {
                     .pl_3()
                     .pr_1()
                     .gap_1()
-                    .bg(p.elevated)
+                    .bg(p.menu)
                     .shadow_md()
                     .child(meta(status, p))
                     .child(

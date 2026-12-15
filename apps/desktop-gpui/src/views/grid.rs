@@ -122,7 +122,7 @@ impl Orbit {
                     .min_h(px(92.))
                     .gap(px(4.))
                     .p(px(6.))
-                    .bg(p.surface);
+                    .bg(p.pane);
                 let Some(date) = *slot else {
                     strip = strip.child(cell);
                     continue;
@@ -133,12 +133,12 @@ impl Orbit {
                     .group("day")
                     .aria_label(format!("Add task on {date}"))
                     .cursor_pointer()
-                    .hover(move |d| d.bg(p.surface.blend(p.hover)))
+                    .hover(move |d| d.bg(p.pane.blend(p.hover)))
                     .on_click(cx.listener(move |app, _, window, cx| {
                         app.capture(Some(date.to_string()), window, cx)
                     }))
                     .drag_over::<DraggedTask>(move |d, _, _, _| {
-                        d.bg(p.surface.blend(p.blue.opacity(0.1)))
+                        d.bg(p.pane.blend(p.blue.opacity(0.1)))
                     })
                     .on_drop(cx.listener(move |app, drag: &DraggedTask, _, cx| {
                         app.patch(&drag.id, json!({"scheduledDate":date.to_string()}), cx)
@@ -250,7 +250,7 @@ impl Orbit {
                 .gap(px(8.))
                 .rounded(px(12.))
                 .p(px(12.))
-                .bg(p.canvas)
+                .bg(if p.pane.a < 1. { p.hover } else { p.canvas })
                 .border_1()
                 .border_color(p.border)
                 .drag_over::<DraggedTask>(move |d, _, _, _| d.border_color(p.blue))
