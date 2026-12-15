@@ -1,5 +1,5 @@
 import { createNodeWebSocket } from "@hono/node-ws";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { MAX_FRAME_BYTES } from "../assistant/live";
 
 /**
@@ -40,4 +40,19 @@ export function closeAllWebSockets(): number {
     } catch {}
   }
   return count;
+}
+
+/**
+ * True for a real WebSocket handshake reaching us through Node's 'upgrade'
+ * event: Connection names "upgrade", and the request came in by the upgrade
+ * path (injectWebSocket passes the IncomingMessage with no ServerResponse).
+ * A plain HTTP request that only carries Upgrade: websocket is not one, and
+ * upgradeWebSocket would wait on it forever.
+ */
+export function isNodeUpgrade(c: Context): boolean {
+  const connection = (c.req.header("Connection") ?? "").toLowerCase().split(",").map((t) => t.trim());
+  if (!connection.includes("upgrade")) return false;
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") return false;
+  const env = c.env as { incoming?: unknown; outgoing?: unknown } | undefined;
+  return !!env && "incoming" in env && !!env.incoming && env.outgoing === undefined;
 }

@@ -8,7 +8,7 @@ import { runAssistant, transcriptionKeywords } from "../assistant/agent";
 import { createChatProvider, createSpeechProvider } from "../assistant/providers";
 import { AssistantError } from "../assistant/types";
 import { LiveUpstreamError, abandonAfter, openLiveUpstream, relayLive } from "../assistant/live";
-import { upgradeWebSocket } from "../runtime/ws";
+import { isNodeUpgrade, upgradeWebSocket } from "../runtime/ws";
 import { isOwnOrigin } from "../middleware/origin";
 
 const SPOKEN_COMMAND_PROMPT =
@@ -108,6 +108,10 @@ assistantRoutes.get("/live", async (c, next) => {
   const origin = c.req.header("Origin");
   if (origin && !isOwnOrigin(origin, c.req.header("Host"), c.env.APP_URL)) {
     return c.json({ error: "Forbidden origin" }, 403);
+  }
+  // Only a real handshake opens the (paid) upstream session.
+  if (!isNodeUpgrade(c)) {
+    return c.json({ error: "Expected a WebSocket upgrade." }, 426, { Upgrade: "websocket" });
   }
   const apiKey = c.env.OPENAI_API_KEY;
   if (!apiKey) throw new AssistantError("The assistant isn't set up: OPENAI_API_KEY is missing on the server.", 503);
