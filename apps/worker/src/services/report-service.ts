@@ -398,69 +398,78 @@ export class ReportService {
    * someone) can't put an existing report on the public board: they can't
    * un-hide one, and one they move into a public project arrives hidden, so
    * a person decides whether it shows.
+   *
+   * Everything that depends on the report's current state (visibility,
+   * pages, status, sort order, the time) is read after locking its row, so
+   * two concurrent updates can't both act on the same old state: a status
+   * change goes on the timeline once, and a check passed before someone
+   * else's change can't be written over it.
    */
   async update(ref: string, input: UpdateReportInput, opts: { byPerson: boolean }): Promise<ReportChange> {
-    const row = await this.#findRow(ref);
-    if (!row) throw new HttpError(404, `Report ${ref} not found`);
-    if (!opts.byPerson && input.hiddenFromPublic === false && row.hiddenFromPublic === 1) {
-      throw new HttpError(403, "Only a person signed in to Orbit can show a report on In the Works, the public board.");
-    }
-    const before = await this.#withDetails(row);
-    const now = new Date().toISOString();
-
-    const set: Partial<ReportRow> = { updatedAt: now };
-    if (input.type !== undefined) set.type = input.type;
-    if (input.title !== undefined) set.title = input.title;
-    if (input.body !== undefined) set.body = input.body;
-    if (input.priority !== undefined) set.priority = input.priority;
-    if (input.reporter !== undefined) set.reporter = input.reporter || null;
-    if (input.hiddenFromPublic !== undefined) set.hiddenFromPublic = input.hiddenFromPublic ? 1 : 0;
-    if (input.project !== undefined) {
-      const project = input.project === null ? null : await this.resolveProject(input.project);
-      set.projectId = project?.id ?? null;
-      if (!opts.byPerson && project?.isPublic && project.id !== row.projectId) set.hiddenFromPublic = 1;
-    }
-    if (input.pinnedPageId !== undefined) {
-      // A page of this report (by id, or exact title ignoring case), or null for the Overview.
-      if (input.pinnedPageId === null) set.pinnedPageId = null;
-      else {
-        const wanted = input.pinnedPageId.trim();
-        const page =
-          before.pages.find((p) => p.id === wanted) ??
-          before.pages.find((p) => p.title.toLowerCase() === wanted.toLowerCase());
-        if (!page) {
-          const titles = before.pages.map((p) => `"${p.title}"`).join(", ");
-          throw new HttpError(
-            400,
-            `pinnedPageId: report #${before.number} has no page "${wanted}".${titles ? ` Its pages: ${titles}.` : " It has no pages."}`
-          );
-        }
-        set.pinnedPageId = page.id;
-      }
-    }
-    if (input.status !== undefined && input.status !== row.status) {
-      set.status = input.status;
-      set.statusChangedAt = now;
-    }
-    const type = set.type ?? row.type;
-    const status = set.status ?? row.status;
-    if (input.sortOrder !== undefined) set.sortOrder = input.sortOrder;
-    else if (type !== row.type || status !== row.status) set.sortOrder = await this.#topOfColumn(type, status, row.id);
-
+    const found = await this.#findRow(ref);
+    if (!found) throw new HttpError(404, `Report ${ref} not found`);
+    // Checks that don't depend on the report itself.
     const owners = input.owners !== undefined ? this.#checkOwners(input.owners) : undefined;
-    await this.#db.transaction(async (tx) => {
-      await tx.update(reports).set(set).where(eq(reports.id, row.id));
-      // Every real status change goes on the timeline, moves back included.
-      if (set.status !== undefined) {
-        await tx.insert(reportStatusEvents).values({ id: crypto.randomUUID(), reportId: row.id, status: set.status, at: now });
-      }
-      if (owners !== undefined) await tx.delete(reportOwners).where(eq(reportOwners.reportId, row.id));
-      if (owners && owners.length > 0) {
-        await tx.insert(reportOwners).values(owners.map((email) => ({ reportId: row.id, email })));
-      }
-    });
+    const project =
+      input.project === undefined ? undefined : input.project === null ? null : await this.resolveProject(input.project);
 
-    const report = await this.get(row.id);
+    let before!: Report;
+    try {
+      await this.#db.transaction(async (tx) => {
+        const [row] = await tx.select().from(reports).where(eq(reports.id, found.id)).for("update");
+        if (!row) throw new HttpError(404, `Report ${ref} not found`);
+        if (!opts.byPerson && input.hiddenFromPublic === false && row.hiddenFromPublic === 1) {
+          throw new HttpError(403, "Only a person signed in to Orbit can show a report on In the Works, the public board.");
+        }
+        before = await this.#withDetails(row, tx);
+        const now = new Date().toISOString();
+
+        const set: Partial<ReportRow> = { updatedAt: now };
+        if (input.type !== undefined) set.type = input.type;
+        if (input.title !== undefined) set.title = input.title;
+        if (input.body !== undefined) set.body = input.body;
+        if (input.priority !== undefined) set.priority = input.priority;
+        if (input.reporter !== undefined) set.reporter = input.reporter || null;
+        if (input.hiddenFromPublic !== undefined) set.hiddenFromPublic = input.hiddenFromPublic ? 1 : 0;
+        if (project !== undefined) {
+          set.projectId = project?.id ?? null;
+          if (!opts.byPerson && project?.isPublic && project.id !== row.projectId) set.hiddenFromPublic = 1;
+        }
+        // Belt and braces: whatever the input, a token or MCP never un-hides a report.
+        if (!opts.byPerson && row.hiddenFromPublic === 1) delete set.hiddenFromPublic;
+        if (input.pinnedPageId !== undefined) {
+          // A page of this report (by id, or exact title ignoring case), or null for the Overview.
+          if (input.pinnedPageId === null) set.pinnedPageId = null;
+          else set.pinnedPageId = pinnablePage(before, input.pinnedPageId).id;
+        }
+        if (input.status !== undefined && input.status !== row.status) {
+          set.status = input.status;
+          set.statusChangedAt = now;
+        }
+        const type = set.type ?? row.type;
+        const status = set.status ?? row.status;
+        if (input.sortOrder !== undefined) set.sortOrder = input.sortOrder;
+        else if (type !== row.type || status !== row.status) set.sortOrder = await this.#topOfColumn(type, status, row.id, tx);
+
+        await tx.update(reports).set(set).where(eq(reports.id, row.id));
+        // Every real status change goes on the timeline, moves back included.
+        if (set.status !== undefined) {
+          await tx.insert(reportStatusEvents).values({ id: crypto.randomUUID(), reportId: row.id, status: set.status, at: now });
+        }
+        if (owners !== undefined) await tx.delete(reportOwners).where(eq(reportOwners.reportId, row.id));
+        if (owners && owners.length > 0) {
+          await tx.insert(reportOwners).values(owners.map((email) => ({ reportId: row.id, email })));
+        }
+      });
+    } catch (err) {
+      // The pinned page went away after all (the lock makes this unlikely): a 400, not a 500.
+      if (input.pinnedPageId && isForeignKeyViolation(err)) {
+        throw new HttpError(400, `pinnedPageId: "${input.pinnedPageId.trim()}" is no longer a page of this report.`);
+      }
+      throw err;
+    }
+
+    const report = await this.get(found.id);
     const events: ReportEventDraft[] = [];
     if (report.status !== before.status) {
       events.push({ event: "report.status_changed", report, previous: { status: before.status } });
@@ -658,16 +667,15 @@ export class ReportService {
     return row;
   }
 
-  async #withDetails(row: ReportRow): Promise<Report> {
-    const [owners, pages, events] = await this.#db.transaction(
-      async (tx) =>
-        [
-          await tx.select().from(reportOwners).where(eq(reportOwners.reportId, row.id)),
-          await tx.select().from(reportPages).where(eq(reportPages.reportId, row.id)).orderBy(asc(reportPages.sortOrder)),
-          await this.#events([row.id], tx),
-        ] as const,
-      READ_SNAPSHOT
-    );
+  /** `inTx`: read in that open transaction (holding the report's lock) instead of a fresh snapshot. */
+  async #withDetails(row: ReportRow, inTx?: Executor): Promise<Report> {
+    const read = async (tx: Executor) =>
+      [
+        await tx.select().from(reportOwners).where(eq(reportOwners.reportId, row.id)),
+        await tx.select().from(reportPages).where(eq(reportPages.reportId, row.id)).orderBy(asc(reportPages.sortOrder)),
+        await this.#events([row.id], tx),
+      ] as const;
+    const [owners, pages, events] = inTx ? await read(inTx) : await this.#db.transaction(read, READ_SNAPSHOT);
     return toReport(
       row,
       owners.map((o) => o.email),
@@ -728,8 +736,8 @@ export class ReportService {
   }
 
   /** A sort key above everything in the type+status column (new and moved reports go on top). */
-  async #topOfColumn(type: string, status: string, excludeId?: string): Promise<string> {
-    const [first] = await this.#db
+  async #topOfColumn(type: string, status: string, excludeId?: string, db: Executor = this.#db): Promise<string> {
+    const [first] = await db
       .select({ sortOrder: reports.sortOrder })
       .from(reports)
       .where(and(eq(reports.type, type), eq(reports.status, status), excludeId ? ne(reports.id, excludeId) : undefined))
@@ -759,6 +767,27 @@ export class ReportService {
     if (!Number.isInteger(number) || number < 1) throw new Error("Report number allocation failed");
     return number;
   }
+}
+
+/** The page `wanted` names (id, or exact title ignoring case), or a 400 listing the report's pages. */
+function pinnablePage(report: Report, wanted: string): ReportPage {
+  const ref = wanted.trim();
+  const page = report.pages.find((p) => p.id === ref) ?? report.pages.find((p) => p.title.toLowerCase() === ref.toLowerCase());
+  if (page) return page;
+  const titles = report.pages.map((p) => `"${p.title}"`).join(", ");
+  throw new HttpError(
+    400,
+    `pinnedPageId: report #${report.number} has no page "${ref}".${titles ? ` Its pages: ${titles}.` : " It has no pages."}`
+  );
+}
+
+/** Postgres foreign_key_violation, possibly wrapped in another error's cause. */
+function isForeignKeyViolation(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e && depth < 5; depth++) {
+    if (typeof e === "object" && (e as { code?: unknown }).code === "23503") return true;
+    e = e instanceof Error ? e.cause : undefined;
+  }
+  return false;
 }
 
 /**

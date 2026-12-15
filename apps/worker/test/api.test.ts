@@ -8,6 +8,7 @@
  */
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { sql } from "drizzle-orm";
 import { createApp } from "../src/app";
 import { createDb, createPool } from "../src/db/client";
 import type { Env } from "../src/env";
@@ -271,6 +272,69 @@ describe("api", { skip }, () => {
         headers: { "X-Idempotency-Key": `token:whatever:${key}` },
       });
       assert.equal(sneaky.status, 400);
+    });
+  });
+
+  describe("report updates", () => {
+    async function newReport(title = "Report") {
+      const res = await call("POST", "/api/v1/reports", { body: { type: "bug", title } });
+      assert.equal(res.status, 201, res.text);
+      return res.json!.report as { id: string; number: number };
+    }
+
+    test("parallel status changes put one event on the timeline", async () => {
+      const { id } = await newReport("Race");
+      const results = await Promise.all(
+        Array.from({ length: 10 }, () => call("PATCH", `/api/v1/reports/${id}`, { body: { status: "in_progress" } }))
+      );
+      for (const r of results) assert.equal(r.status, 200, r.text);
+      const { rows } = await db.execute(
+        sql`SELECT status FROM report_status_events WHERE report_id = ${id} ORDER BY at, seq`
+      );
+      assert.deepEqual(
+        (rows as { status: string }[]).map((r) => r.status),
+        ["new", "in_progress"]
+      );
+    });
+
+    test("a pinned page that isn't one of the report's is a 400", async () => {
+      const a = await newReport("A");
+      const b = await newReport("B");
+      const page = await call("POST", `/api/v1/reports/${b.id}/pages`, { body: { title: "Proof" } });
+      assert.equal(page.status, 201, page.text);
+      const pageId = (page.json!.page as { id: string }).id;
+      const res = await call("PATCH", `/api/v1/reports/${a.id}`, { body: { pinnedPageId: pageId } });
+      assert.equal(res.status, 400, res.text);
+      const ok = await call("PATCH", `/api/v1/reports/${b.id}`, { body: { pinnedPageId: "proof" } });
+      assert.equal(ok.status, 200, ok.text);
+      assert.equal((ok.json!.report as { pinnedPageId: string }).pinnedPageId, pageId);
+    });
+
+    test("an API token can't show a hidden report, and a move into a public project arrives hidden", async () => {
+      const created = await call("POST", "/api/v1/tokens", { body: { name: "vis", scopes: "reports:read reports:write" } });
+      const token = created.json!.plaintext as string;
+      const asToken = (method: string, path: string, body?: unknown) =>
+        call(method, path, { body, cookie: false, origin: false, headers: { Authorization: `Bearer ${token}` } });
+
+      const project = await call("POST", "/api/v1/reports/projects", { body: { name: `Public ${crypto.randomUUID()}`, isPublic: true } });
+      assert.equal(project.status, 201, project.text);
+      const projectId = (project.json!.project as { id: string }).id;
+
+      const hidden = await newReport("Hidden");
+      const refused = await asToken("PATCH", `/api/v1/reports/${hidden.id}`, { hiddenFromPublic: false });
+      assert.equal(refused.status, 403, refused.text);
+
+      const made = await asToken("POST", "/api/v1/reports", { type: "bug", title: "Visible", hiddenFromPublic: false });
+      assert.equal(made.status, 201, made.text);
+      const visibleId = (made.json!.report as { id: string }).id;
+      const moved = await asToken("PATCH", `/api/v1/reports/${visibleId}`, { project: projectId, hiddenFromPublic: false });
+      assert.equal(moved.status, 200, moved.text);
+      assert.equal((moved.json!.report as { hiddenFromPublic: boolean }).hiddenFromPublic, true);
+
+      // A person can.
+      const shown = await call("PATCH", `/api/v1/reports/${hidden.id}`, { body: { hiddenFromPublic: false } });
+      assert.equal(shown.status, 200, shown.text);
+      assert.equal((shown.json!.report as { hiddenFromPublic: boolean }).hiddenFromPublic, false);
     });
   });
 });
