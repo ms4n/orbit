@@ -19,6 +19,8 @@ services:
     environment:
       PORT: "8787"
       APP_URL: "https://orbit.example.com"
+      # Passkeys: APP_URL's host (or a parent domain). Leave out to turn them off.
+      PASSKEY_RP_ID: "orbit.example.com"
       OWNER_EMAIL: "you@example.com"
       ALLOWED_EMAILS: ""
       S3_BUCKET: "orbit-files"
