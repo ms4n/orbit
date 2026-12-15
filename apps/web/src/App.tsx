@@ -39,6 +39,7 @@ import { ReportSheet } from "./components/ReportSheet";
 import { NewReportDialog } from "./components/NewReportDialog";
 import { haptic } from "./lib/haptics";
 import { announceTasksChanged } from "./lib/sync";
+import { PasskeyOffer } from "./components/PasskeySettings";
 
 export function App() {
   const {
@@ -680,6 +681,8 @@ export function App() {
           {reportEl}
         </ReportSheet>
       )}
+
+      <PasskeyOffer email={bootstrapQuery.data?.user?.email} />
 
       <NewReportDialog
         type={newReportType}

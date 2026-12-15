@@ -30,6 +30,7 @@ import {
   HighlighterIcon,
   InboxIcon,
   Key01Icon,
+  FingerPrintIcon,
   KanbanIcon,
   Layers01Icon,
   LeftToRightListBulletIcon,
@@ -132,6 +133,7 @@ export const HelpCircle = makeIcon(HelpCircleIcon, "HelpCircle");
 export const Highlighter = makeIcon(HighlighterIcon, "Highlighter");
 export const Inbox = makeIcon(InboxIcon, "Inbox");
 export const KeyRound = makeIcon(Key01Icon, "KeyRound");
+export const Fingerprint = makeIcon(FingerPrintIcon, "Fingerprint");
 export const Layers = makeIcon(Layers01Icon, "Layers");
 export const List = makeIcon(LeftToRightListBulletIcon, "List");
 export const ListChecks = makeIcon(CheckListIcon, "ListChecks");
