@@ -26,6 +26,8 @@ const LISTEN_COLOR = "#97CD45";
 /** The typing box: one line at rest, grows to this many before it scrolls. */
 const TYPE_LINE_PX = 20;
 const TYPE_MAX_LINES = 8;
+/** The textarea's py-1.5, top and bottom: scrollHeight and its border-box height include it. */
+const TYPE_PAD_Y_PX = 12;
 
 /** A recording that didn't reach the assistant. It stays saved until sent or discarded. */
 type Unsent = { clip: SavedClip; reason: string; open: boolean };
@@ -365,10 +367,10 @@ export function VoiceDock({
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
-    const max = TYPE_LINE_PX * TYPE_MAX_LINES;
+    const max = TYPE_LINE_PX * TYPE_MAX_LINES + TYPE_PAD_Y_PX;
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-    setMultiline(el.scrollHeight > TYPE_LINE_PX * 1.5);
+    setMultiline(el.scrollHeight - TYPE_PAD_Y_PX > TYPE_LINE_PX * 1.5);
   }, [text, typing]);
 
   /** From the "Allow microphone" button: a real tap, so the browser can prompt. */
