@@ -11,7 +11,7 @@ export class OpenAISpeechProvider implements SpeechProvider {
     private baseUrl = "https://api.openai.com/v1"
   ) {}
 
-  async transcribe(audio: Blob, options?: { prompt?: string; keywords?: string[] }) {
+  async transcribe(audio: Blob, options?: { prompt?: string; keywords?: string[]; signal?: AbortSignal }) {
     const form = new FormData();
     const ext = audio.type.includes("mp4") ? "mp4" : audio.type.includes("ogg") ? "ogg" : audio.type.includes("wav") ? "wav" : "webm";
     form.append("file", audio, `command.${ext}`);
@@ -26,6 +26,7 @@ export class OpenAISpeechProvider implements SpeechProvider {
       method: "POST",
       headers: { Authorization: `Bearer ${this.apiKey}` },
       body: form,
+      signal: options?.signal,
     });
     if (!res.ok) throw await toAssistantError(res);
     const data = (await res.json()) as { text?: string };

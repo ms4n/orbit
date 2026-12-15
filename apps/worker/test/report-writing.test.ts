@@ -109,6 +109,15 @@ describe("composeReport", () => {
     );
     assert.equal(never.calls[0]!.signal?.aborted, true, "the request is aborted");
   });
+
+  test("a cancelled client request aborts the provider call", async () => {
+    const never = fakeChat(() => new Promise<string>(() => {}));
+    const client = new AbortController();
+    const pending = composeReport(never, bug("x"), { signal: client.signal });
+    client.abort();
+    await assert.rejects(pending, (err: unknown) => err instanceof AssistantError && err.status !== 504);
+    assert.equal(never.calls[0]!.signal?.aborted, true);
+  });
 });
 
 describe("report writing routes", () => {

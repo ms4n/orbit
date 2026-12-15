@@ -124,7 +124,7 @@ function unchanged(input: ComposeReportInput, max: number): ComposeReportResult 
 export async function composeReport(
   chat: ChatProvider,
   input: ComposeReportInput,
-  options: { timeoutMs?: number } = {}
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<ComposeReportResult> {
   const max = input.kind === "page" ? PAGE_TITLE_MAX : REPORT_TITLE_MAX;
   const controller = new AbortController();
@@ -134,6 +134,10 @@ export async function composeReport(
     timedOut = true;
     controller.abort();
   }, timeoutMs);
+  // The caller hung up: stop the provider call too.
+  const cancel = () => controller.abort();
+  if (options.signal?.aborted) controller.abort();
+  else options.signal?.addEventListener("abort", cancel, { once: true });
 
   let raw: string;
   try {
@@ -160,6 +164,7 @@ export async function composeReport(
     raw = await Promise.race([request, timeout]);
   } catch (err) {
     if (timedOut) throw new AssistantError("The AI took too long to tidy this up. Try again.", 504);
+    if (options.signal?.aborted) throw new AssistantError("The request was cancelled.", 400);
     if (err instanceof AssistantError) {
       // 503 from a provider means rate limiting; to the app it is still a provider failure.
       if (err.status === 503 && !/isn't set up/.test(err.message)) throw new AssistantError(err.message, 502);
@@ -169,6 +174,7 @@ export async function composeReport(
     throw new AssistantError("The AI couldn't tidy this up. Try again.", 502);
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener("abort", cancel);
   }
 
   const parsed = parseComposeOutput(raw);

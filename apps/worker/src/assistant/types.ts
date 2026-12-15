@@ -65,7 +65,7 @@ export interface CompleteInput {
 export interface SpeechProvider {
   readonly id: string;
   readonly model: string;
-  transcribe(audio: Blob, options?: { prompt?: string; keywords?: string[] }): Promise<string>;
+  transcribe(audio: Blob, options?: { prompt?: string; keywords?: string[]; signal?: AbortSignal }): Promise<string>;
 }
 
 /** Errors safe to show the user. Never include secrets in `message`. */

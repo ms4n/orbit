@@ -65,7 +65,7 @@ reportWritingRoutes.onError((err, c) => {
 reportWritingRoutes.post("/compose", personOnly, async (c) => {
   const parsed = composeReportSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: zodMessage(parsed.error) }, 400);
-  return c.json(await composeReport(chatProvider(c.env), parsed.data));
+  return c.json(await composeReport(chatProvider(c.env), parsed.data, { signal: c.req.raw.signal }));
 });
 
 /** Multipart `audio` (webm/mp4/ogg/wav) -> { text }. Runs no assistant command. */
@@ -78,6 +78,7 @@ reportWritingRoutes.post("/transcribe", personOnly, async (c) => {
   const text = await speech.transcribe(audio, {
     prompt: SPOKEN_REPORT_PROMPT,
     keywords: await transcriptionKeywords(c.get("db")).catch(() => []),
+    signal: c.req.raw.signal,
   });
   return c.json({ text });
 });
