@@ -322,11 +322,48 @@ reportRoutes.get("/files/:id/:name", async (c) => {
 
 // Reports
 
+function parseOptionalBool(raw: string | undefined, field: string): boolean | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "true" || v === "1") return true;
+  if (v === "false" || v === "0") return false;
+  throw new HttpError(400, `${field}: expected true or false.`);
+}
+
+reportRoutes.get("/similar", async (c) => {
+  const q = (c.req.query("q") ?? "").trim();
+  if (q.length < 2 || q.length > 500) {
+    return c.json({ error: "q: must be between 2 and 500 characters." }, 400);
+  }
+  const rawLimit = c.req.query("limit");
+  const limit = rawLimit !== undefined && rawLimit !== "" ? Number(rawLimit) : 5;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 10) {
+    return c.json({ error: "limit: must be an integer between 1 and 10." }, 400);
+  }
+  const matches = await new ReportService(c.env).findSimilar({
+    query: q,
+    type: c.req.query("type") || undefined,
+    project: c.req.query("project") || undefined,
+    limit,
+  });
+  return c.json({ matches });
+});
+
 reportRoutes.get("/", async (c) => {
   const svc = new ReportService(c.env);
   const q = c.req.query();
   const payload: ReportsPayload = {
-    reports: await svc.list({ type: q.type, status: q.status, project: q.project, owner: q.owner }),
+    reports: await svc.list({
+      type: q.type,
+      status: q.status,
+      project: q.project,
+      owner: q.owner,
+      q: q.q,
+      reporter: q.reporter,
+      needsInfo: parseOptionalBool(q.needsInfo, "needsInfo"),
+      updatedSince: q.updatedSince,
+      completedSince: q.completedSince,
+    }),
     projects: await svc.listProjects(),
     users: svc.users(),
   };
@@ -342,6 +379,7 @@ reportRoutes.post("/", zValidator("json", createReportWithPagesSchema, onInvalid
   const { report, events } = await new ReportService(c.env).create(input, {
     actor: actor.name,
     source: actor.defaultSource,
+    byPerson: actor.defaultSource === "orbit",
   });
   sendReportEvents(c.env, events, actor.name);
   return c.json({ report }, 201);
