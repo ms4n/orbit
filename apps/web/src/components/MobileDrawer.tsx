@@ -23,7 +23,7 @@ import {
 } from "./ui/Icon";
 import type { Project, SavedView } from "@orbit/shared";
 import type { ThemePreference } from "../hooks/useTheme";
-import type { ActiveRoute } from "./Sidebar";
+import { FEEDBACK_ITEMS, type ActiveRoute } from "./Sidebar";
 import { Button, ProjectDot, cn } from "./ui";
 import { updateStatusText, useAppUpdate } from "../lib/appUpdate";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
@@ -40,6 +40,8 @@ interface MobileDrawerProps {
   counts: { inbox: number; today: number; upcoming: number; waiting: number; all: number };
   /** Open top-level task count per project id. */
   projectCounts: Map<string, number>;
+  /** How many reports are still New on each feedback board. */
+  feedbackCounts?: { bug: number; feature: number };
   themePref: ThemePreference;
   onClose: () => void;
   onSelectRoute: (route: ActiveRoute) => void;
@@ -71,6 +73,7 @@ export function MobileDrawer({
   open,
   route,
   projects,
+  feedbackCounts,
   savedViews,
   counts,
   projectCounts,
@@ -209,6 +212,25 @@ export function MobileDrawer({
                     label={v.name}
                   />
                 ))}
+              </div>
+
+              <div className="space-y-0.5">
+                <div className="flex items-center pl-3 h-9">
+                  <span className="orbit-section-header text-[var(--text-tertiary)]">Feedback</span>
+                </div>
+                {FEEDBACK_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <DrawerRow
+                      key={item.type}
+                      active={route.kind === "reports" && route.type === item.type}
+                      onClick={() => go({ kind: "reports", type: item.type })}
+                      icon={<Icon className="w-5 h-5" strokeWidth={1.6} style={{ color: paletteVar(item.tint) }} />}
+                      label={item.label}
+                      count={feedbackCounts?.[item.type]}
+                    />
+                  );
+                })}
               </div>
 
               {projects.length > 0 && (

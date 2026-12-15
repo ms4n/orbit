@@ -5,6 +5,9 @@ import { apiRoutes } from "./routes/api";
 import { mcpRoutes } from "./routes/mcp";
 import { assistantRoutes } from "./routes/assistant";
 import { attachmentRoutes } from "./routes/attachments";
+import { reportRoutes } from "./routes/reports";
+import { publicRoutes } from "./routes/public";
+import { TOKEN_SCOPES } from "./scopes";
 import { ProjectService } from "./services/project-service";
 import { AccountDb } from "./db/account-db";
 import { accountsWithDueReminders } from "./db/system";
@@ -18,7 +21,7 @@ app.get("/.well-known/oauth-protected-resource", (c) =>
   c.json({
     resource: `${c.env.APP_URL}/mcp`,
     authorization_servers: [c.env.APP_URL],
-    scopes_supported: ["tasks:read", "tasks:write", "projects:read", "projects:write"],
+    scopes_supported: [...TOKEN_SCOPES],
   })
 );
 
@@ -36,7 +39,11 @@ app.route("/auth", authRoutes);
 // Registered before /api/v1 so it answers first (it parses multipart, unlike the JSON API).
 app.route("/api/v1/assistant", assistantRoutes);
 app.route("/api/v1/attachments", attachmentRoutes);
+// Also takes API tokens, not just the session, so it can't sit behind /api/v1's requireAuth.
+app.route("/api/v1/reports", reportRoutes);
 app.route("/api/v1", apiRoutes);
+// No sign-in: the public reports notice board.
+app.route("/api/public", publicRoutes);
 app.route("/mcp", mcpRoutes);
 
 app.all("*", async (c) => {

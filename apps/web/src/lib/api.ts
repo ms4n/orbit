@@ -43,7 +43,7 @@ export class ConflictError extends Error {
   }
 }
 
-async function request<T>(
+export async function request<T>(
   path: string,
   init?: RequestInit & { queueOffline?: boolean; anyAccount?: boolean }
 ): Promise<T> {
@@ -88,6 +88,7 @@ async function request<T>(
     throw new Error((body as { error?: string }).error ?? `Request failed (${res.status})`);
   }
 
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
@@ -219,10 +220,11 @@ export const api = {
 
   listApiTokens: () => request<{ tokens: ApiToken[] }>("/api/v1/tokens"),
 
-  createApiToken: (name: string) =>
+  /** `scopes`: space-separated; the server's default covers tasks and projects. */
+  createApiToken: (name: string, scopes?: string) =>
     request<{ token: ApiToken; plaintext: string }>("/api/v1/tokens", {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify(scopes ? { name, scopes } : { name }),
     }),
 
   revokeApiToken: (id: string) =>

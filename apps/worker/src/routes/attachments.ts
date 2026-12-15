@@ -17,7 +17,7 @@ const INLINE_TYPES = new Set([
   "text/plain",
 ]);
 
-function safeFileName(name: string): string {
+export function safeFileName(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? "file";
   const cleaned = base.replace(/[^\w.\- ()]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 120);
   return cleaned || "file";

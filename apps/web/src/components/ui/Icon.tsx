@@ -58,6 +58,11 @@ import {
   UserAdd01Icon,
   WifiOff01Icon,
   AiMagicIcon,
+  Bug01Icon,
+  Idea01Icon,
+  Globe02Icon,
+  PinIcon,
+  PinOffIcon,
 } from "@hugeicons/core-free-icons";
 
 /**
@@ -157,3 +162,8 @@ export const Upload = makeIcon(Upload04Icon, "Upload");
 export const UserPlus = makeIcon(UserAdd01Icon, "UserPlus");
 export const WifiOff = makeIcon(WifiOff01Icon, "WifiOff");
 export const X = makeIcon(Cancel01Icon, "X");
+export const Bug = makeIcon(Bug01Icon, "Bug");
+export const Lightbulb = makeIcon(Idea01Icon, "Lightbulb");
+export const Globe = makeIcon(Globe02Icon, "Globe");
+export const Pin = makeIcon(PinIcon, "Pin");
+export const PinOff = makeIcon(PinOffIcon, "PinOff");

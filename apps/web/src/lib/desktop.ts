@@ -21,3 +21,12 @@ export function desktopInvoke(cmd: string, args?: Record<string, unknown>): Prom
   if (!tauri) return Promise.resolve(undefined);
   return tauri.invoke(cmd, args).catch(() => undefined);
 }
+
+/** Opens a link in the default browser: through the desktop app when inside it, else a new tab. */
+export function openExternal(url: string) {
+  if (isDesktopApp && window.__TAURI_INTERNALS__) {
+    void desktopInvoke("open_external", { url });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}

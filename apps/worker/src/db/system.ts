@@ -7,14 +7,17 @@ import { apiTokens, reminders } from "./schema";
  * account to act as; the work itself then runs through an AccountDb.
  */
 
-/** The account an MCP bearer token belongs to, by its SHA-256 hash; null if unknown or revoked. */
-export async function findTokenAccount(d1: D1Database, tokenHash: string): Promise<{ tokenId: string; accountId: string } | null> {
+/** The account an API bearer token belongs to, by its SHA-256 hash; null if unknown or revoked. */
+export async function findTokenAccount(
+  d1: D1Database,
+  tokenHash: string
+): Promise<{ tokenId: string; accountId: string; name: string; scopes: string } | null> {
   const [row] = await drizzle(d1)
-    .select({ id: apiTokens.id, userId: apiTokens.userId })
+    .select({ id: apiTokens.id, userId: apiTokens.userId, name: apiTokens.name, scopes: apiTokens.scopes })
     .from(apiTokens)
     .where(and(eq(apiTokens.tokenHash, tokenHash), isNull(apiTokens.revokedAt)))
     .limit(1);
-  return row ? { tokenId: row.id, accountId: row.userId } : null;
+  return row ? { tokenId: row.id, accountId: row.userId, name: row.name, scopes: row.scopes } : null;
 }
 
 /** Accounts that have unsent reminders due at or before `nowIso` (for the cron). */

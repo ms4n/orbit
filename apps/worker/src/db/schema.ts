@@ -203,3 +203,87 @@ export const reminders = sqliteTable("reminders", {
   sentAt: text("sent_at"),
   createdAt: text("created_at").notNull(),
 });
+
+/*
+ * Bug reports and feature requests (migrations/0005_reports.sql). The one
+ * exception to the rule above: a single board shared by every allowlisted
+ * user, so no user_id. AccountDb can't take these tables (its type needs
+ * userId); ReportService reaches them with drizzle(DB) directly.
+ */
+
+export const reportProjects = sqliteTable("report_projects", {
+  id: text("id").primaryKey(),
+  /** Unique ignoring case (COLLATE NOCASE in the migration). */
+  name: text("name").notNull().unique(),
+  color: text("color").notNull().default("#8E8E93"),
+  isPublic: integer("is_public").notNull().default(0),
+  sortOrder: text("sort_order").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const reports = sqliteTable(
+  "reports",
+  {
+    id: text("id").primaryKey(),
+    number: integer("number").notNull().unique(),
+    type: text("type").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    status: text("status").notNull().default("new"),
+    priority: text("priority"),
+    projectId: text("project_id").references(() => reportProjects.id, { onDelete: "set null" }),
+    reporter: text("reporter"),
+    source: text("source"),
+    hiddenFromPublic: integer("hidden_from_public").notNull().default(0),
+    sortOrder: text("sort_order").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    statusChangedAt: text("status_changed_at").notNull(),
+  },
+  (table) => ({
+    typeStatusIdx: index("idx_reports_type_status").on(table.type, table.status, table.sortOrder),
+    projectIdx: index("idx_reports_project").on(table.projectId),
+  })
+);
+
+export const reportOwners = sqliteTable(
+  "report_owners",
+  {
+    reportId: text("report_id")
+      .notNull()
+      .references(() => reports.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.reportId, table.email] }),
+    emailIdx: index("idx_report_owners_email").on(table.email),
+  })
+);
+
+/** Key/value: webhook_url, webhook_secret, last_report_number. */
+export const reportSettings = sqliteTable("report_settings", {
+  key: text("key").primaryKey(),
+  value: text("value"),
+});
+
+/** Extra markdown tabs on a report (migrations/0006_report_pages.sql). Never public. */
+export const reportPages = sqliteTable(
+  "report_pages",
+  {
+    id: text("id").primaryKey(),
+    reportId: text("report_id")
+      .notNull()
+      .references(() => reports.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    sortOrder: text("sort_order").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => ({
+    reportIdx: index("idx_report_pages_report").on(table.reportId, table.sortOrder),
+  })
+);

@@ -27,6 +27,7 @@ import { CategoryService } from "../services/category-service";
 import { sortTasks, suggestAndSort } from "../assistant/categorize";
 import { createChatProvider } from "../assistant/providers";
 import { AssistantError } from "../assistant/types";
+import { TOKEN_SCOPES, unknownScopes } from "../scopes";
 
 
 export const apiRoutes = new Hono<AppBindings>();
@@ -242,8 +243,15 @@ apiRoutes.get("/tokens", async (c) => {
 
 apiRoutes.post("/tokens", zValidator("json", createApiTokenSchema), async (c) => {
   const body = c.req.valid("json");
+  // Scopes are enforced (routes/mcp.ts, routes/reports.ts), so a typo must not silently grant nothing.
+  const unknown = unknownScopes(body.scopes);
+  if (unknown.length > 0) {
+    return c.json({ error: `Unknown scopes: ${unknown.join(", ")}. Allowed: ${TOKEN_SCOPES.join(" ")}.` }, 400);
+  }
+  const scopes = [...new Set(body.scopes.split(/\s+/).filter(Boolean))].join(" ");
+  if (!scopes) return c.json({ error: `Pick at least one scope: ${TOKEN_SCOPES.join(" ")}.` }, 400);
   const svc = new ProjectService(c.get("db"));
-  return c.json(await svc.createApiToken(body.name, body.scopes), 201);
+  return c.json(await svc.createApiToken(body.name, scopes), 201);
 });
 
 apiRoutes.delete("/tokens/:id", async (c) => {

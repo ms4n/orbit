@@ -1,16 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
-import { Markdown } from "@tiptap/markdown";
-import { TaskItem, TaskList } from "@tiptap/extension-list";
-import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
-import Highlight from "@tiptap/extension-highlight";
-import Image from "@tiptap/extension-image";
-import { Placeholder } from "@tiptap/extensions";
-import { NotesToolbar, insertAttachment } from "./NotesToolbar";
+import { NotesToolbar, insertAttachment, type UploadFn } from "./NotesToolbar";
 import { useStoredHeight } from "./useStoredHeight";
-import { TabIndent } from "./tabIndent";
-import { BackslashHardBreak, BlankLineParagraph, textToParagraphs, trimTrailingBlankLines } from "./blankLines";
+import { textToParagraphs, trimTrailingBlankLines } from "./blankLines";
+import { markdownExtensions } from "./extensions";
+import { refreshPersonChips, type PersonUser } from "./personChips";
 import "./notes-editor.css";
 
 interface NotesEditorProps {
@@ -18,6 +12,13 @@ interface NotesEditorProps {
   value: string;
   /** Called with the new markdown (debounced, and on blur). */
   onChange: (markdown: string) => void;
+  /** Uploads files from the toolbar, paste and drop. Defaults to the notes attachment upload. */
+  upload?: UploadFn;
+  /** Grow with the content (for a side panel) instead of a fixed, user-resizable height. */
+  autoHeight?: boolean;
+  placeholder?: string;
+  /** Known people, so `@email` chips can show names. */
+  users?: PersonUser[];
 }
 
 /** Saves once typing pauses this long (and always on blur or when the app is put away). */
@@ -28,12 +29,16 @@ const SAVE_DELAY_MS = 1200;
  * so "- " starts a dashed list, Tab/Shift-Tab indent list items, "[ ] " starts
  * a checklist, and the text stays readable by the assistant and the API.
  */
-export function NotesEditor({ value, onChange }: NotesEditorProps) {
+export function NotesEditor({ value, onChange, upload, autoHeight = false, placeholder, users }: NotesEditorProps) {
   const [error, setError] = useState<string | null>(null);
   const lastSaved = useRef(value);
   const saveTimer = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const uploadRef = useRef(upload);
+  uploadRef.current = upload;
+  const usersRef = useRef(users);
+  usersRef.current = users;
   const { height, dragging, gripProps } = useStoredHeight("orbit_notes_height", 240, 120, 900);
 
   const flush = (editor: Editor) => {
@@ -49,28 +54,7 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
   };
 
   const editor = useEditor({
-    extensions: [
-      StarterKit.configure({
-        // Replaced by BlankLineParagraph, which keeps blank lines.
-        paragraph: false,
-        hardBreak: false,
-        heading: { levels: [1, 2, 3] },
-        link: { openOnClick: true, autolink: true, linkOnPaste: true },
-      }),
-      BlankLineParagraph,
-      BackslashHardBreak,
-      TaskList,
-      TaskItem.configure({ nested: true }),
-      Table.configure({ resizable: false }),
-      TableRow,
-      TableHeader,
-      TableCell,
-      Highlight,
-      Image.configure({ inline: false, allowBase64: false }),
-      Placeholder.configure({ placeholder: "Notes, context or links…  Type - for a list, [ ] for a checklist" }),
-      Markdown,
-      TabIndent,
-    ],
+    extensions: markdownExtensions({ editable: true, placeholder, getUsers: () => usersRef.current }),
     content: value,
     contentType: "markdown",
     editorProps: {
@@ -111,11 +95,16 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
   const uploadAll = async (e: Editor, files: File[], pos?: number) => {
     setError(null);
     try {
-      for (const f of files) await insertAttachment(e, f, pos);
+      for (const f of files) await insertAttachment(e, f, pos, uploadRef.current);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed.");
     }
   };
+
+  // Redraw the person chips when the list of known people changes.
+  useEffect(() => {
+    if (editor) refreshPersonChips(editor);
+  }, [editor, users]);
 
   // Pick up changes made elsewhere (the assistant, another device) while not typing.
   useEffect(() => {
@@ -147,10 +136,10 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
 
   return (
     <div className="relative rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] focus-within:border-[var(--border-strong)] transition-colors">
-      <NotesToolbar editor={editor} onError={setError} />
+      <NotesToolbar editor={editor} onError={setError} upload={upload} />
       <div
-        className="overflow-y-auto cursor-text"
-        style={{ height }}
+        className={autoHeight ? "cursor-text" : "overflow-y-auto cursor-text"}
+        style={autoHeight ? { minHeight: 120 } : { height }}
         onMouseDown={(e) => {
           // Clicking the empty area under the text puts the caret at the end.
           if (e.target === e.currentTarget) {
@@ -166,6 +155,7 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
           {error}
         </div>
       )}
+      {!autoHeight && (
       <div
         role="separator"
         aria-orientation="horizontal"
@@ -178,6 +168,7 @@ export function NotesEditor({ value, onChange }: NotesEditorProps) {
           <path d="M12.5 7.5 7.5 12.5M12.5 10.5l-2 2" />
         </svg>
       </div>
+      )}
     </div>
   );
 }

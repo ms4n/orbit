@@ -10,9 +10,12 @@ const BTN_ON = "text-[var(--text-primary)] bg-[var(--bg-active)]";
 const MENU_ITEM =
   "w-full flex items-center justify-between gap-3 h-8 px-2.5 rounded-[7px] text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer";
 
+/** Uploads a file and says where it is served from. */
+export type UploadFn = (file: File) => Promise<{ url: string; name: string; contentType: string }>;
+
 /** Inserts an uploaded file: images inline, anything else as a 📎 link. */
-export async function insertAttachment(editor: Editor, file: File, pos?: number) {
-  const up = await uploadAttachment(file);
+export async function insertAttachment(editor: Editor, file: File, pos?: number, upload: UploadFn = uploadAttachment) {
+  const up = await upload(file);
   const chain = editor.chain().focus();
   if (pos !== undefined) chain.setTextSelection(pos);
   if (isImage(up.contentType)) {
@@ -33,7 +36,16 @@ export async function insertAttachment(editor: Editor, file: File, pos?: number)
   }
 }
 
-export function NotesToolbar({ editor, onError }: { editor: Editor; onError: (msg: string) => void }) {
+export function NotesToolbar({
+  editor,
+  onError,
+  upload,
+}: {
+  editor: Editor;
+  onError: (msg: string) => void;
+  /** Replaces the notes attachment upload. */
+  upload?: UploadFn;
+}) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [formatOpen, setFormatOpen] = useState(false);
@@ -221,7 +233,7 @@ export function NotesToolbar({ editor, onError }: { editor: Editor; onError: (ms
           if (files.length === 0) return;
           setUploading(true);
           try {
-            for (const f of files) await insertAttachment(editor, f);
+            for (const f of files) await insertAttachment(editor, f, undefined, upload);
           } catch (err) {
             onError(err instanceof Error ? err.message : "Upload failed.");
           } finally {

@@ -1,0 +1,883 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  REPORT_PRIORITIES,
+  REPORT_STATUSES,
+  REPORT_STATUS_LABELS,
+  REPORT_TYPE_LABELS,
+  type Report,
+  type ReportPage,
+  type ReportPriority,
+  type ReportProject,
+  type ReportUser,
+  type UpdateReportInput,
+} from "@orbit/shared";
+import { NotesEditor } from "./editor/NotesEditor";
+import { Button, FloatingPanel, Popover, PopoverContent, PopoverTrigger, ProgressiveBlurBackdrop, cn } from "./ui";
+import { Check, CheckCircle2, ChevronDown, Copy, Flag, Globe, Pin, PinOff, Plus, Trash2, UserPlus, X } from "./ui/Icon";
+import { OwnerStack, initials } from "../views/ReportBoardView";
+import { cssColor } from "../lib/colors";
+import { haptic } from "../lib/haptics";
+import { reportsApi } from "../lib/reportsApi";
+
+interface ReportPanelProps {
+  /** "overlay" is the wide sheet over the board; "sheet" fills a phone BottomSheet. */
+  variant?: "panel" | "overlay" | "sheet";
+  report: Report;
+  projects: ReportProject[];
+  users: ReportUser[];
+  onUpdate: (id: string, data: UpdateReportInput) => void;
+  onDelete: (id: string) => void;
+  onMakeTask: (report: Report) => void;
+  /** Pinned reports stay open until closed with the X (the wide overlay only). */
+  pinned?: boolean;
+  onTogglePin?: () => void;
+  /** Extra markdown tabs: add (resolves with the new page id), edit, delete. */
+  onAddPage: (reportId: string, title: string) => Promise<string>;
+  onUpdatePage: (reportId: string, pageId: string, data: { title?: string; body?: string }) => void;
+  onDeletePage: (reportId: string, pageId: string) => void;
+  /** Makes a report project and resolves with its id. */
+  onCreateProject: (name: string) => Promise<string>;
+  onClose: () => void;
+}
+
+const TITLE_SAVE_DELAY_MS = 700;
+const PRIORITY_COLOR: Record<ReportPriority, string> = {
+  urgent: "var(--p1-urgent)",
+  high: "var(--p2-high)",
+  medium: "var(--p3-normal)",
+  low: "var(--p4-low)",
+};
+
+const pill =
+  "h-6 max-md:h-8 pl-2 pr-1.5 max-md:pl-2.5 max-md:pr-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] max-md:text-[13px] font-medium leading-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors duration-150 cursor-pointer";
+const option =
+  "w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[13px] text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer";
+
+function Picker({ label, trigger, children, width = 220 }: { label: string; trigger: ReactNode; children: (close: () => void) => ReactNode; width?: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" data-haptic aria-label={label} title={label} className={pill}>
+          {trigger}
+          <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="p-1.5" align="start">
+        <div style={{ width }} className="max-h-[300px] overflow-y-auto">
+          {children(() => setOpen(false))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+const OVERVIEW = "overview";
+const PAGE_SUGGESTIONS = ["Fix notes", "Proof", "Test results"];
+
+/**
+ * Tabs over a report's markdown: Overview (the report itself), then any
+ * pages added for fix notes, proof and so on. The open page's menu renames
+ * or deletes it.
+ */
+function PageTabs(props: PageTabsProps & { dropdown?: boolean }) {
+  return props.dropdown ? <PageDropdown {...props} /> : <PageTabRow {...props} />;
+}
+
+interface PageTabsProps {
+  pages: ReportPage[];
+  active: string;
+  onSelect: (id: string) => void;
+  onAdd: (title: string) => Promise<void>;
+  onRename: (pageId: string, title: string) => void;
+  onDelete: (pageId: string) => void;
+}
+
+/** Phones: one dropdown holds every tab, plus rename, delete and add. */
+function PageDropdown({ pages, active, onSelect, onAdd, onRename, onDelete }: PageTabsProps) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [rename, setRename] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const tabs = [{ id: OVERVIEW, title: "Overview" }, ...pages];
+  const current = tabs.find((t) => t.id === active) ?? tabs[0]!;
+  const isPage = current.id !== OVERVIEW;
+  const used = new Set(pages.map((p) => p.title.toLowerCase()));
+
+  const commitRename = () => {
+    const next = rename.trim();
+    if (isPage && next && next !== current.title) onRename(current.id, next);
+  };
+  const add = async (title: string) => {
+    const next = title.trim();
+    if (!next) return;
+    try {
+      await onAdd(next);
+      setName("");
+      setError(null);
+      setOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't add the tab.");
+    }
+  };
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(o) => {
+        if (o) {
+          setRename(current.title);
+          setConfirmDelete(false);
+          setError(null);
+        } else commitRename();
+        setOpen(o);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button type="button" data-haptic aria-label={`Page: ${current.title}. Switch page`} className={pill}>
+          <span className="max-w-[200px] truncate text-[var(--text-primary)]">{current.title}</span>
+          {pages.length > 0 && <span className="tabular-nums text-[var(--text-tertiary)]">{tabs.length}</span>}
+          <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[260px] p-1.5">
+        <div role="listbox" aria-label="Pages" className="max-h-[220px] overflow-y-auto">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="option"
+              aria-selected={t.id === current.id}
+              className={cn(option, "h-10")}
+              onClick={() => {
+                commitRename();
+                onSelect(t.id);
+                setOpen(false);
+              }}
+            >
+              <span className="flex-1 truncate text-[14px]">{t.title}</span>
+              {t.id === current.id && <Check className="w-4 h-4 text-[var(--accent-primary)]" strokeWidth={2} />}
+            </button>
+          ))}
+        </div>
+
+        {isPage && (
+          <div className="mt-1 pt-1.5 border-t border-[var(--border-hairline)] space-y-1">
+            <input
+              value={rename}
+              maxLength={60}
+              aria-label="Rename this tab"
+              onChange={(e) => setRename(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitRename();
+                  setOpen(false);
+                }
+              }}
+              className="w-full h-9 px-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[14px] text-[var(--text-primary)] outline-none"
+            />
+            {confirmDelete ? (
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="flex-1 h-9 rounded-[8px] text-[13px] bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onDelete(current.id);
+                  }}
+                  className="flex-1 h-9 rounded-[8px] text-[13px] font-medium text-white cursor-pointer"
+                  style={{ backgroundColor: "var(--p1-urgent)" }}
+                >
+                  Delete “{current.title}”
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className={cn(option, "h-10 text-[var(--p1-urgent)]")}
+              >
+                <Trash2 className="w-4 h-4" strokeWidth={1.5} /> Delete this tab
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="mt-1 pt-1.5 border-t border-[var(--border-hairline)] space-y-1.5">
+          <div className="flex items-center gap-2 h-10 px-2.5">
+            <Plus className="w-4 h-4 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.75} />
+            <input
+              value={name}
+              maxLength={60}
+              placeholder="New tab"
+              aria-label="New tab name"
+              enterKeyHint="done"
+              onChange={(e) => {
+                setName(e.target.value);
+                setError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void add(name);
+                }
+              }}
+              className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5 px-2.5 pb-1">
+            {PAGE_SUGGESTIONS.filter((x) => !used.has(x.toLowerCase())).map((x) => (
+              <button
+                key={x}
+                type="button"
+                onClick={() => void add(x)}
+                className="inline-flex items-center h-8 px-2.5 rounded-full text-[13px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
+              >
+                {x}
+              </button>
+            ))}
+          </div>
+          {error && <p className="px-2.5 orbit-meta text-[var(--p1-urgent)]">{error}</p>}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Desktop: a row of tabs; click the open page's tab again to rename or delete it. */
+function PageTabRow({
+  pages,
+  active,
+  onSelect,
+  onAdd,
+  onRename,
+  onDelete,
+}: {
+  pages: ReportPage[];
+  active: string;
+  onSelect: (id: string) => void;
+  onAdd: (title: string) => Promise<void>;
+  onRename: (pageId: string, title: string) => void;
+  onDelete: (pageId: string) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [rename, setRename] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const add = async (title: string) => {
+    const next = title.trim();
+    if (!next) return;
+    try {
+      await onAdd(next);
+      setAdding(false);
+      setName("");
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't add the tab.");
+    }
+  };
+  const tabs = [{ id: OVERVIEW, title: "Overview" }, ...pages];
+  const used = new Set(pages.map((p) => p.title.toLowerCase()));
+
+  return (
+    <div className="space-y-1.5">
+      <div role="tablist" aria-label="Pages" className="flex flex-wrap items-center gap-1.5">
+        {tabs.map((t) => {
+          const on = t.id === active;
+          const isPage = t.id !== OVERVIEW;
+          const tabButton = (
+            <Button
+              key={t.id}
+              role="tab"
+              aria-selected={on}
+              size="sm"
+              variant={on ? "subtle" : "ghost"}
+              className="shrink-0 whitespace-nowrap max-md:h-8 max-w-[180px]"
+              onClick={() => {
+                if (on && isPage) {
+                  setRename(t.title);
+                  setConfirmDelete(false);
+                  setMenuFor(t.id);
+                } else onSelect(t.id);
+              }}
+              title={on && isPage ? "Rename or delete this tab" : undefined}
+            >
+              <span className="truncate">{t.title}</span>
+              {on && isPage && <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />}
+            </Button>
+          );
+          if (!isPage) return tabButton;
+          return (
+            <Popover
+              key={t.id}
+              open={menuFor === t.id}
+              onOpenChange={(o) => {
+                if (!o) {
+                  const next = rename.trim();
+                  if (next && next !== t.title) onRename(t.id, next);
+                  setMenuFor(null);
+                }
+              }}
+            >
+              <PopoverTrigger asChild>{tabButton}</PopoverTrigger>
+              <PopoverContent align="start" className="w-[220px] space-y-2">
+                <input
+                  value={rename}
+                  maxLength={60}
+                  aria-label="Tab name"
+                  onChange={(e) => setRename(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const next = rename.trim();
+                      if (next && next !== t.title) onRename(t.id, next);
+                      setMenuFor(null);
+                    }
+                  }}
+                  className="w-full px-2 py-1.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[13px] text-[var(--text-primary)] outline-none"
+                />
+                <div className="pt-2 border-t border-[var(--border-hairline)]">
+                  {confirmDelete ? (
+                    <div className="space-y-1.5">
+                      <p className="px-1 orbit-meta text-[var(--text-secondary)]">Delete “{t.title}” and its notes?</p>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(false)}
+                          className="flex-1 px-2 py-1 rounded-[7px] text-[12.5px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuFor(null);
+                            onDelete(t.id);
+                          }}
+                          className="flex-1 px-2 py-1 rounded-[7px] text-[12.5px] font-medium text-white cursor-pointer"
+                          style={{ backgroundColor: "var(--p1-urgent)" }}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(true)}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[7px] text-[13px] text-[var(--p1-urgent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} /> Delete tab
+                    </button>
+                  )}
+                </div>
+              </PopoverContent>
+            </Popover>
+          );
+        })}
+        {adding ? (
+          <input
+            autoFocus
+            value={name}
+            maxLength={60}
+            aria-label="New tab name"
+            placeholder="Tab name"
+            onChange={(e) => {
+              setName(e.target.value);
+              setError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void add(name);
+              }
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setAdding(false);
+              }
+            }}
+            onBlur={() => !name.trim() && setAdding(false)}
+            className="h-7 max-md:h-8 w-[140px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+          />
+        ) : (
+          <Button size="icon" variant="ghost" onClick={() => setAdding(true)} aria-label="Add a tab" title="Add a tab (fix notes, proof…)">
+            <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </Button>
+        )}
+      </div>
+      {adding && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {PAGE_SUGGESTIONS.filter((s) => !used.has(s.toLowerCase())).map((s) => (
+            <button
+              key={s}
+              type="button"
+              // Keeps the name field focused, so it doesn't close first.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void add(s)}
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] text-[12px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
+      {error && <p className="orbit-meta text-[var(--p1-urgent)]">{error}</p>}
+    </div>
+  );
+}
+
+/** The last row of the project picker: type a name to make a project and use it. */
+function NewProjectRow({ onCreate }: { onCreate: (name: string) => Promise<void> }) {
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const submit = async () => {
+    const next = name.trim();
+    if (!next) return;
+    try {
+      await onCreate(next);
+      setName("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't add it.");
+    }
+  };
+  return (
+    <div className="mt-1 pt-1 border-t border-[var(--border-hairline)]">
+      <div className="flex items-center gap-2 h-8 px-2.5">
+        <Plus className="w-3.5 h-3.5 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.75} />
+        <input
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+          maxLength={80}
+          placeholder="New project"
+          aria-label="New project name"
+          className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+        />
+      </div>
+      {error && <p className="px-2.5 pb-1 orbit-meta text-[var(--p1-urgent)]">{error}</p>}
+    </div>
+  );
+}
+
+function userLabel(users: ReportUser[], email: string) {
+  return users.find((u) => u.email === email)?.name || email.split("@")[0];
+}
+
+/**
+ * One bug report or feature request, opened from the board: the markdown
+ * rendered in Orbit's notes style and editable in place, plus its stage,
+ * priority, project and owners.
+ */
+export function ReportPanel({
+  variant = "panel",
+  report,
+  projects,
+  users,
+  onUpdate,
+  onDelete,
+  onMakeTask,
+  onCreateProject,
+  onAddPage,
+  onUpdatePage,
+  onDeletePage,
+  pinned,
+  onTogglePin,
+  onClose,
+}: ReportPanelProps) {
+  const [title, setTitle] = useState(report.title);
+  const [copied, setCopied] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [madeTask, setMadeTask] = useState(false);
+  /** The open tab: OVERVIEW (the main body) or a page id. */
+  const [tab, setTab] = useState<string>(OVERVIEW);
+
+  // ---- Title autosave, as in the task inspector ----------------------------
+  const draft = useRef({ id: report.id, title: report.title, saved: report.title });
+  const timer = useRef<number | null>(null);
+  const onUpdateRef = useRef(onUpdate);
+  onUpdateRef.current = onUpdate;
+  const saveTitle = () => {
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = null;
+    const d = draft.current;
+    const trimmed = d.title.trim();
+    if (!trimmed || trimmed === d.saved) return;
+    d.saved = trimmed;
+    onUpdateRef.current(d.id, { title: trimmed });
+  };
+  useEffect(() => {
+    draft.current = { id: report.id, title: report.title, saved: report.title };
+    setTitle(report.title);
+    setConfirmDelete(false);
+    setMadeTask(false);
+    setTab(OVERVIEW);
+    return saveTitle;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [report.id]);
+  useEffect(() => {
+    const d = draft.current;
+    if (d.id !== report.id || timer.current || d.title.trim() !== d.saved || report.title === d.saved) return;
+    d.title = d.saved = report.title;
+    setTitle(report.title);
+  }, [report.id, report.title]);
+
+  const project = projects.find((p) => p.id === report.projectId);
+  const sheet = variant === "sheet";
+  const wide = variant === "overlay";
+  const Shell = sheet ? "div" : FloatingPanel;
+  const actionSize = sheet ? "touch" : "icon";
+  const actionIcon = sheet ? "w-5 h-5" : "w-4 h-4";
+  const update = (data: UpdateReportInput) => {
+    haptic("light");
+    onUpdate(report.id, data);
+  };
+
+  const pages = report.pages ?? [];
+  const page = pages.find((p) => p.id === tab) ?? null;
+  // A tab deleted elsewhere falls back to the overview.
+  useEffect(() => {
+    if (tab !== OVERVIEW && !pages.some((p) => p.id === tab)) setTab(OVERVIEW);
+  }, [tab, pages]);
+
+  const copy = async () => {
+    const text = page ? `# ${report.title}: ${page.title}\n\n${page.body}` : `# ${report.title}\n\n${report.body}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* clipboard refused */
+    }
+  };
+
+  const createdBy = report.reporter || (report.createdBy.startsWith("api:") ? null : report.createdBy.split("@")[0]);
+  const meta = [
+    createdBy && `by ${createdBy}`,
+    report.source && report.source !== "orbit" && `via ${report.source}`,
+    new Date(report.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <Shell
+      aria-label={sheet ? undefined : REPORT_TYPE_LABELS[report.type].one}
+      className={sheet ? "flex-1 min-h-0 flex flex-col overflow-hidden" : "w-full h-full rounded-[12px] shrink-0"}
+    >
+      <div className={sheet ? "shrink-0 pl-5 pr-2.5 pb-1" : cn("progressive-blur-top py-3", wide ? "pl-6 pr-3" : "px-4")}>
+        {!sheet && <ProgressiveBlurBackdrop direction="top" />}
+        <div className="relative z-20 flex items-center justify-between gap-2">
+          <div className={cn("min-w-0 flex items-center gap-1.5 text-[var(--text-tertiary)]", sheet ? "text-[13px]" : "text-[12px]")}>
+            <span className="tabular-nums">#{report.number}</span>
+            <span>·</span>
+            <span className="truncate">{REPORT_TYPE_LABELS[report.type].one}</span>
+          </div>
+          <div className="shrink-0 flex items-center gap-1">
+            <Button variant="ghost" size={actionSize} onClick={copy} aria-label="Copy as markdown" title="Copy as markdown">
+              {copied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Copy className={actionIcon} strokeWidth={1.5} />}
+            </Button>
+            <Button
+              variant="ghost"
+              size={actionSize}
+              onClick={() => {
+                if (madeTask) return;
+                onMakeTask(report);
+                setMadeTask(true);
+              }}
+              aria-label="Make a task in my Inbox"
+              title={madeTask ? "Added to your Inbox" : "Make a task in my Inbox"}
+            >
+              {madeTask ? (
+                <CheckCircle2 className={cn(actionIcon, "text-[var(--status-success)]")} strokeWidth={1.75} />
+              ) : (
+                <Plus className={actionIcon} strokeWidth={1.5} />
+              )}
+            </Button>
+            {confirmDelete ? (
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  onDelete(report.id);
+                  onClose();
+                }}
+                onBlur={() => setConfirmDelete(false)}
+                autoFocus
+              >
+                Delete for everyone
+              </Button>
+            ) : (
+              <Button variant="danger" size={actionSize} onClick={() => setConfirmDelete(true)} aria-label="Delete report" title="Delete">
+                <Trash2 className={actionIcon} strokeWidth={1.5} />
+              </Button>
+            )}
+            {onTogglePin && (
+              <Button
+                variant="ghost"
+                size={actionSize}
+                onClick={onTogglePin}
+                aria-pressed={!!pinned}
+                aria-label={pinned ? "Unpin" : "Pin open"}
+                title={pinned ? "Pinned: only the X closes it. Click to unpin." : "Pin open, so Escape or a click outside won't close it"}
+                className={pinned ? "!text-[var(--accent-primary)] bg-[var(--accent-soft)]" : undefined}
+              >
+                {pinned ? <PinOff className={actionIcon} strokeWidth={1.5} /> : <Pin className={actionIcon} strokeWidth={1.5} />}
+              </Button>
+            )}
+            <Button variant="ghost" size={actionSize} onClick={onClose} aria-label="Close">
+              <X className={actionIcon} strokeWidth={1.5} />
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <div
+        className={cn(
+          "flex-1 overflow-y-auto pb-10 space-y-3.5",
+          sheet ? "px-5 overscroll-contain" : wide ? "px-6 md:px-12 pt-2 [&>*]:max-w-[760px] [&>*]:mx-auto" : "px-4"
+        )}
+      >
+        <textarea
+          value={title}
+          rows={1}
+          onChange={(e) => {
+            setTitle(e.target.value);
+            draft.current.title = e.target.value;
+            if (timer.current) window.clearTimeout(timer.current);
+            timer.current = window.setTimeout(saveTitle, TITLE_SAVE_DELAY_MS);
+          }}
+          onBlur={saveTitle}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              (e.target as HTMLTextAreaElement).blur();
+            }
+          }}
+          ref={(el) => {
+            if (el) {
+              el.style.height = "auto";
+              el.style.height = `${el.scrollHeight}px`;
+            }
+          }}
+          className="block w-full resize-none bg-transparent text-[17px] max-md:!text-[19px] leading-[1.35] font-semibold tracking-[-0.015em] text-[var(--text-primary)] outline-none"
+        />
+
+        {/* Stage */}
+        <div role="radiogroup" aria-label="Stage" className="flex flex-wrap items-center gap-1.5">
+          {REPORT_STATUSES.map((s) => {
+            const on = report.status === s;
+            return (
+              <button
+                key={s}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                onClick={() => !on && update({ status: s })}
+                className={cn(
+                  "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-8 px-2.5 rounded-full text-[12.5px] max-md:text-[13px] font-medium leading-none cursor-pointer transition-colors duration-150 select-none",
+                  on
+                    ? "bg-[var(--text-primary)] text-[var(--bg-canvas)]"
+                    : "bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                )}
+              >
+                {REPORT_STATUS_LABELS[s]}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Project, priority, owners */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Picker
+            label="Project"
+            trigger={
+              <>
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: project ? cssColor(project.color) : "var(--border-strong)" }} />
+                <span className="max-w-[140px] truncate">{project?.name ?? "No project"}</span>
+                {project?.isPublic && <Globe className="w-3 h-3 opacity-70" strokeWidth={1.75} aria-label="Public" />}
+              </>
+            }
+          >
+            {(close) => (
+              <>
+                {[{ id: null as string | null, name: "No project", color: "" }, ...projects].map((p) => (
+                  <button
+                    key={p.id ?? "none"}
+                    type="button"
+                    className={option}
+                    onClick={() => {
+                      close();
+                      if (p.id !== report.projectId) update({ project: p.id });
+                    }}
+                  >
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: p.color ? cssColor(p.color) : "var(--border-strong)" }} />
+                    <span className="flex-1 truncate">{p.name}</span>
+                    {"isPublic" in p && p.isPublic && <Globe className="w-3 h-3 text-[var(--text-tertiary)]" strokeWidth={1.75} />}
+                    {p.id === report.projectId && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                  </button>
+                ))}
+                <NewProjectRow
+                  onCreate={async (name) => {
+                    const id = await onCreateProject(name);
+                    close();
+                    update({ project: id });
+                  }}
+                />
+              </>
+            )}
+          </Picker>
+
+          <Picker
+            label="Priority"
+            width={170}
+            trigger={
+              <>
+                <Flag className="w-3 h-3 shrink-0" strokeWidth={1.75} style={{ color: report.priority ? PRIORITY_COLOR[report.priority] : undefined }} />
+                <span className="capitalize">{report.priority ?? "No priority"}</span>
+              </>
+            }
+          >
+            {(close) =>
+              [...[...REPORT_PRIORITIES].reverse(), null].map((p) => (
+                <button
+                  key={p ?? "none"}
+                  type="button"
+                  className={option}
+                  onClick={() => {
+                    close();
+                    if (p !== report.priority) update({ priority: p });
+                  }}
+                >
+                  <Flag className="w-3.5 h-3.5" strokeWidth={1.75} style={{ color: p ? PRIORITY_COLOR[p] : "var(--text-tertiary)" }} />
+                  <span className="flex-1 capitalize">{p ?? "No priority"}</span>
+                  {p === report.priority && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                </button>
+              ))
+            }
+          </Picker>
+
+          <Picker
+            label="Owners"
+            width={250}
+            trigger={
+              report.owners.length > 0 ? (
+                <>
+                  <OwnerStack owners={report.owners} users={users} size={18} />
+                  <span className="max-w-[140px] truncate">
+                    {report.owners.length === 1 ? userLabel(users, report.owners[0] ?? "") : `${report.owners.length} owners`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <UserPlus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Assign</span>
+                </>
+              )
+            }
+          >
+            {() =>
+              users.map((u) => {
+                const on = report.owners.includes(u.email);
+                return (
+                  <button
+                    key={u.email}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={on}
+                    className={option}
+                    onClick={() =>
+                      update({ owners: on ? report.owners.filter((e) => e !== u.email) : [...report.owners, u.email] })
+                    }
+                  >
+                    <span className="w-6 h-6 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-primary)] text-[10px] font-semibold">
+                      {initials(u)}
+                    </span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block truncate">{u.name || u.email.split("@")[0]}</span>
+                      <span className="block truncate orbit-meta text-[var(--text-tertiary)]">{u.email}</span>
+                    </span>
+                    {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                  </button>
+                );
+              })
+            }
+          </Picker>
+        </div>
+
+        {project?.isPublic && (
+          <label className="flex items-center gap-2 px-3 py-2 rounded-[10px] bg-[var(--bg-hover)] text-[12.5px] text-[var(--text-secondary)] cursor-pointer select-none">
+            <Globe className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+            <span className="flex-1">
+              {report.hiddenFromPublic ? "Hidden from the public board" : "Shown on the public board"}
+              <span className="text-[var(--text-tertiary)]"> (owners and emails stay private)</span>
+            </span>
+            <input
+              type="checkbox"
+              className="accent-[var(--accent-primary)] w-4 h-4 cursor-pointer"
+              checked={!report.hiddenFromPublic}
+              onChange={(e) => update({ hiddenFromPublic: !e.target.checked })}
+              aria-label="Show on the public board"
+            />
+          </label>
+        )}
+
+        {meta && <p className="orbit-meta text-[var(--text-tertiary)]">{meta}</p>}
+
+        <div className="pt-2.5 border-t border-[var(--border-hairline)] space-y-2">
+          <PageTabs
+            dropdown={sheet}
+            pages={pages}
+            active={tab}
+            onSelect={setTab}
+            onAdd={async (title) => setTab(await onAddPage(report.id, title))}
+            onRename={(pageId, title) => onUpdatePage(report.id, pageId, { title })}
+            onDelete={(pageId) => {
+              setTab(OVERVIEW);
+              onDeletePage(report.id, pageId);
+            }}
+          />
+          {page ? (
+            <NotesEditor
+              key={`${report.id}:${page.id}`}
+              value={page.body}
+              onChange={(body) => onUpdatePage(report.id, page.id, { body })}
+              upload={reportsApi.uploadFile}
+              autoHeight
+              placeholder="Write it down: what was fixed, how it was tested, screenshots as proof…"
+              users={users}
+            />
+          ) : (
+            <NotesEditor
+              key={report.id}
+              value={report.body}
+              onChange={(body) => onUpdate(report.id, { body })}
+              upload={reportsApi.uploadFile}
+              autoHeight
+              placeholder="Describe it in markdown: steps, expected, actual, screenshots…"
+              users={users}
+            />
+          )}
+        </div>
+      </div>
+    </Shell>
+  );
+}

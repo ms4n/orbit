@@ -224,3 +224,190 @@
   background: var(--accent-soft);
   pointer-events: none;
 }
+
+/* ---------------------------------------------------------------------------
+   Additions for long markdown documents (reports). Everything above is the
+   notes look and stays as it is; these only cover new pieces, using tokens.
+   --------------------------------------------------------------------------- */
+
+/* h4 (reports only; the toolbar offers h1 to h3). */
+.orbit-notes h4 {
+  font-size: 13.5px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-top: 8px;
+}
+
+/* Code: syntax colours mixed from the palette tokens toward the text colour,
+   so they stay readable on the light and the dark surface. */
+.orbit-notes pre {
+  position: relative;
+}
+.orbit-notes pre[data-language]:not([data-language="mermaid"])::before {
+  content: attr(data-language);
+  position: absolute;
+  top: 5px;
+  right: 8px;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+  user-select: none;
+}
+.orbit-notes .hljs-comment,
+.orbit-notes .hljs-quote {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+.orbit-notes .hljs-keyword,
+.orbit-notes .hljs-selector-tag,
+.orbit-notes .hljs-literal,
+.orbit-notes .hljs-doctag {
+  color: color-mix(in srgb, var(--palette-pink) 70%, var(--text-primary));
+}
+.orbit-notes .hljs-string,
+.orbit-notes .hljs-regexp,
+.orbit-notes .hljs-template-tag,
+.orbit-notes .hljs-template-variable {
+  color: color-mix(in srgb, var(--palette-red) 70%, var(--text-primary));
+}
+.orbit-notes .hljs-number,
+.orbit-notes .hljs-symbol,
+.orbit-notes .hljs-bullet {
+  color: color-mix(in srgb, var(--palette-blue) 70%, var(--text-primary));
+}
+.orbit-notes .hljs-type,
+.orbit-notes .hljs-title.class_,
+.orbit-notes .hljs-built_in,
+.orbit-notes .hljs-class .hljs-title {
+  color: color-mix(in srgb, var(--palette-teal) 65%, var(--text-primary));
+}
+.orbit-notes .hljs-title,
+.orbit-notes .hljs-title.function_,
+.orbit-notes .hljs-section {
+  color: color-mix(in srgb, var(--palette-indigo) 70%, var(--text-primary));
+}
+.orbit-notes .hljs-attr,
+.orbit-notes .hljs-attribute,
+.orbit-notes .hljs-property,
+.orbit-notes .hljs-meta,
+.orbit-notes .hljs-name,
+.orbit-notes .hljs-selector-class,
+.orbit-notes .hljs-selector-id {
+  color: color-mix(in srgb, var(--palette-orange) 65%, var(--text-primary));
+}
+.orbit-notes .hljs-variable,
+.orbit-notes .hljs-params {
+  color: inherit;
+}
+.orbit-notes .hljs-addition {
+  color: color-mix(in srgb, var(--palette-green) 70%, var(--text-primary));
+}
+.orbit-notes .hljs-deletion {
+  color: color-mix(in srgb, var(--palette-red) 70%, var(--text-primary));
+}
+.orbit-notes .hljs-emphasis {
+  font-style: italic;
+}
+.orbit-notes .hljs-strong {
+  font-weight: 600;
+}
+
+/* Mermaid diagrams */
+.orbit-notes .orbit-mermaid {
+  position: relative;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  margin: 6px 0;
+}
+.orbit-notes .orbit-mermaid-bar {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 120ms;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.orbit-notes .orbit-mermaid:hover .orbit-mermaid-bar,
+.orbit-notes .orbit-mermaid[data-mode="source"] .orbit-mermaid-bar,
+.orbit-notes .orbit-mermaid-bar:focus-within {
+  opacity: 1;
+}
+.orbit-notes .orbit-mermaid-toggle {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-control);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+}
+.orbit-notes .orbit-mermaid-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.orbit-notes .orbit-mermaid-diagram {
+  padding: 12px;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+}
+.orbit-notes .orbit-mermaid-diagram:empty {
+  display: none;
+}
+.orbit-notes .orbit-mermaid-diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+.orbit-notes .orbit-mermaid > pre {
+  margin: 0;
+  border-radius: 7px;
+}
+.orbit-notes .orbit-mermaid[data-mode="diagram"]:not(.has-error) > pre {
+  display: none;
+}
+.orbit-notes .orbit-mermaid[data-mode="source"] .orbit-mermaid-diagram {
+  display: none;
+}
+.orbit-notes .orbit-mermaid[data-mode="source"] > pre {
+  padding-top: 30px;
+}
+.orbit-notes .orbit-mermaid-error {
+  padding: 8px 10px 0;
+  font-size: 12px;
+  color: var(--p1-urgent);
+}
+.orbit-notes .orbit-mermaid-error:empty {
+  display: none;
+}
+.orbit-notes .orbit-mermaid.has-error > pre {
+  border-radius: 0 0 7px 7px;
+}
+
+/* @email mentions: a small chip; the raw text stays in the document. */
+.orbit-notes .orbit-person {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  color: var(--text-primary);
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.orbit-notes .orbit-person-src {
+  font-size: 0;
+}
+
+/* Read-only view: checklists show their state but can't be ticked. */
+.orbit-notes-readonly ul[data-type="taskList"] > li input[type="checkbox"] {
+  cursor: default;
+  pointer-events: none;
+}

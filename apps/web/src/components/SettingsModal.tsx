@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Bell, Copy, Download, KeyRound, Trash2, Upload, Activity } from "./ui/Icon";
+import { Bell, Bug, Copy, Download, KeyRound, Trash2, Upload, Activity } from "./ui/Icon";
+import { ReportsSettings } from "./ReportsSettings";
 import type { ActivityLogEntry, ApiToken } from "@orbit/shared";
 import { api } from "../lib/api";
 import { Badge, Button, Input, SpotlightDialog } from "./ui";
@@ -11,7 +12,7 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalProps) {
-  const [tab, setTab] = useState<"mcp" | "data" | "activity" | "push">("mcp");
+  const [tab, setTab] = useState<"mcp" | "reports" | "data" | "activity" | "push">("mcp");
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [newTokenName, setNewTokenName] = useState("");
   const [createdPlaintext, setCreatedPlaintext] = useState<string | null>(null);
@@ -30,7 +31,10 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
 
   const handleCreateToken = async () => {
     if (!newTokenName.trim()) return;
-    const res = await api.createApiToken(newTokenName.trim());
+    const res = await api.createApiToken(
+      newTokenName.trim(),
+      "tasks:read tasks:write projects:read projects:write reports:read reports:write"
+    );
     setCreatedPlaintext(res.plaintext);
     setNewTokenName("");
     setTokens((prev) => [res.token, ...prev]);
@@ -81,6 +85,7 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
           {(
             [
               ["mcp", "MCP & Tokens", KeyRound],
+              ["reports", "Reports", Bug],
               ["data", "Export / Import", Download],
               ["activity", "Activity Log", Activity],
               ["push", "Reminders", Bell],
@@ -167,6 +172,8 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
           </div>
         </div>
       )}
+
+      {tab === "reports" && open && <ReportsSettings />}
 
       {tab === "data" && (
         <div className="space-y-4">
