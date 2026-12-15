@@ -1,5 +1,6 @@
 import type { ReportWebhookEvent } from "@orbit/shared";
 import type { Env } from "../env";
+import { waitUntil } from "../runtime/background";
 import { ReportService, type ReportEventDraft } from "./report-service";
 
 const TIMEOUT_MS = 5_000;
@@ -80,15 +81,15 @@ export async function deliverReportEvents(
 
 /** Sends in the background (after the response), so a slow webhook never slows the API. */
 export function sendReportEvents(
-  ctx: { waitUntil(promise: Promise<unknown>): void },
   env: Parameters<typeof deliverReportEvents>[0],
   drafts: ReportEventDraft[],
   actor: string
 ): void {
   if (drafts.length === 0) return;
-  ctx.waitUntil(
+  waitUntil(
     deliverReportEvents(env, drafts, actor).catch((err) => {
       console.warn("[reports] webhook delivery failed", err instanceof Error ? err.message : err);
-    })
+    }),
+    "report webhook"
   );
 }

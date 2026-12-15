@@ -32,6 +32,7 @@ import {
   tasks,
 } from "../db/schema";
 import type { AccountDb } from "../db/account-db";
+import { READ_SNAPSHOT } from "../db/client";
 import { HttpError, TaskService, nextSortOrder, toLabel, toProject, toSection } from "./task-service";
 
 export async function sha256Hex(input: string): Promise<string> {
@@ -123,8 +124,8 @@ export class ProjectService {
   async deleteSection(id: string): Promise<void> {
     const [row] = await this.db.select(sections, eq(sections.id, id)).limit(1);
     if (!row) throw new HttpError(404, "Section not found");
-    await this.db.batch([
-      this.db.update(
+    await this.db.transaction(async (tx) => {
+      await tx.update(
         tasks,
         {
           sectionId: null,
@@ -132,9 +133,9 @@ export class ProjectService {
           updatedAt: new Date().toISOString(),
         },
         eq(tasks.sectionId, id)
-      ),
-      this.db.delete(sections, eq(sections.id, id)),
-    ]);
+      );
+      await tx.delete(sections, eq(sections.id, id));
+    });
   }
 
   // Labels
@@ -294,14 +295,18 @@ export class ProjectService {
 
   // Export & Import (Phase 3)
   async exportWorkspace() {
-    const [allProjects, allSections, allLabels, allTasks, allViews, allCategories] = await this.db.batch([
-      this.db.select(projects),
-      this.db.select(sections),
-      this.db.select(labels),
-      this.db.select(tasks, isNull(tasks.deletedAt)),
-      this.db.select(savedViews),
-      this.db.select(categories),
-    ]);
+    const [allProjects, allSections, allLabels, allTasks, allViews, allCategories] = await this.db.transaction(
+      async (tx) =>
+        [
+          await tx.select(projects),
+          await tx.select(sections),
+          await tx.select(labels),
+          await tx.select(tasks, isNull(tasks.deletedAt)),
+          await tx.select(savedViews),
+          await tx.select(categories),
+        ] as const,
+      READ_SNAPSHOT
+    );
     const strip = <T extends { userId: string }>({ userId: _u, ...r }: T) => r;
     return {
       exportedAt: new Date().toISOString(),

@@ -67,9 +67,9 @@ export class CategoryService {
     // tasks.category_id is ON DELETE SET NULL too; clearing it here first
     // doesn't depend on foreign keys being enforced.
     const now = new Date().toISOString();
-    await this.db.batch([
-      this.db.update(tasks, { categoryId: null, updatedAt: now }, eq(tasks.categoryId, id)),
-      this.db.delete(categories, eq(categories.id, id)),
-    ]);
+    await this.db.transaction(async (tx) => {
+      await tx.update(tasks, { categoryId: null, updatedAt: now }, eq(tasks.categoryId, id));
+      await tx.delete(categories, eq(categories.id, id));
+    });
   }
 }

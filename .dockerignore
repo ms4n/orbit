@@ -1,0 +1,24 @@
+# Keep the build context small and free of secrets.
+**/node_modules
+**/dist
+**/dev-dist
+.git
+.gitignore
+.claude
+.wrangler
+.pgdata
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.env.example
+orbit-source.zip
+*.zip
+*.log
+*.sqlite
+*.sql.gz
+dump.sql
+.DS_Store
+apps/desktop/src-tauri
+Dockerfile
+docker-compose*.yml

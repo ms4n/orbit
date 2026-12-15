@@ -1,5 +1,5 @@
 import { and, eq, isNull, lte } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
+import type { Executor } from "./client";
 import { apiTokens, reminders } from "./schema";
 
 /**
@@ -9,10 +9,10 @@ import { apiTokens, reminders } from "./schema";
 
 /** The account an API bearer token belongs to, by its SHA-256 hash; null if unknown or revoked. */
 export async function findTokenAccount(
-  d1: D1Database,
+  db: Executor,
   tokenHash: string
 ): Promise<{ tokenId: string; accountId: string; name: string; scopes: string } | null> {
-  const [row] = await drizzle(d1)
+  const [row] = await db
     .select({ id: apiTokens.id, userId: apiTokens.userId, name: apiTokens.name, scopes: apiTokens.scopes })
     .from(apiTokens)
     .where(and(eq(apiTokens.tokenHash, tokenHash), isNull(apiTokens.revokedAt)))
@@ -21,8 +21,8 @@ export async function findTokenAccount(
 }
 
 /** Accounts that have unsent reminders due at or before `nowIso` (for the cron). */
-export async function accountsWithDueReminders(d1: D1Database, nowIso: string): Promise<string[]> {
-  const rows = await drizzle(d1)
+export async function accountsWithDueReminders(db: Executor, nowIso: string): Promise<string[]> {
+  const rows = await db
     .selectDistinct({ userId: reminders.userId })
     .from(reminders)
     .where(and(isNull(reminders.sentAt), lte(reminders.remindAt, nowIso)));
