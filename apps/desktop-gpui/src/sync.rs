@@ -308,6 +308,7 @@ impl Orbit {
     pub fn navigate(&mut self, route: String, cx: &mut Context<Self>) {
         self.select(None, cx);
         self.reports.open = None;
+        self.reports.public_open = None;
         if route.starts_with("reports:") {
             self.load_reports(true, cx)
         }

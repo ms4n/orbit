@@ -215,6 +215,9 @@ impl Orbit {
                     .on_click(cx.listener(|a, _, _, cx| a.toggle_sidebar(cx))),
             )
         }
+        if let Some(sheet) = self.report_overlay(window, cx) {
+            main = main.child(sheet)
+        }
         if let Some(toast) = self.toast_view(p, cx) {
             main = main.child(toast)
         }

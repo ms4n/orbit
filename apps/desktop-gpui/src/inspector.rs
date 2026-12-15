@@ -1,6 +1,6 @@
 //! The inspector owns a single editing session. Inputs and their subscriptions
 //! survive task refreshes and are discarded as a unit when selection changes.
-mod attachments;
+pub(crate) mod attachments;
 mod details;
 mod notes;
 

@@ -47,8 +47,10 @@ fn markdown(file: &Value) -> String {
 }
 
 fn attachment(url: &str) -> bool {
-    let Some((id, name)) = url
-        .strip_prefix("/api/v1/attachments/")
+    // Task attachments, and report screenshots (signed in or public).
+    let Some((id, name)) = ["/api/v1/attachments/", "/api/v1/reports/files/", "/api/public/report-files/"]
+        .iter()
+        .find_map(|prefix| url.strip_prefix(prefix))
         .and_then(|v| v.split_once('/'))
     else {
         return false;
@@ -114,7 +116,7 @@ impl Asset for NoteImage {
     }
 }
 
-pub(super) fn resolve_image(
+pub(crate) fn resolve_image(
     api: Api,
     account: String,
 ) -> impl Fn(&SharedUri) -> ImageSource + Send + Sync {

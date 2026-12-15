@@ -150,7 +150,9 @@ impl Api {
 
     fn builder(&self, method: &str, path: &str) -> Result<RequestBuilder> {
         ensure!(
-            path.starts_with("/api/v1/") || path.starts_with("/auth/"),
+            path.starts_with("/api/v1/")
+                || path.starts_with("/api/public/")
+                || path.starts_with("/auth/"),
             "Expected a relative Orbit API path"
         );
         // Take the identity and cookie together. An account switch cannot pair

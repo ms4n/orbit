@@ -225,6 +225,9 @@ impl Orbit {
     }
 
     pub(crate) fn views(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.route == "roadmap" {
+            return self.roadmap(cx);
+        }
         if let Some(kind) = self.route.strip_prefix("reports:") {
             let kind = kind.to_string();
             return self.report_board(&kind, cx);

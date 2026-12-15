@@ -5,6 +5,8 @@
 use super::*;
 mod board;
 mod new;
+mod roadmap;
+mod sheet;
 
 pub const STATUSES: [(&str, &str); 3] = [
     ("new", "New"),
@@ -34,6 +36,18 @@ pub(crate) struct ReportsState {
     pub error: Option<String>,
     /// The report open in the sheet.
     pub open: Option<String>,
+    /// In the Works, as visitors see it: { reports, projects }.
+    pub public: Value,
+    public_loading: bool,
+    public_loaded: Option<Instant>,
+    public_error: bool,
+    public_kind: String,
+    public_project: Option<String>,
+    /// The public report open in the sheet, by number, and its tab.
+    pub public_open: Option<i64>,
+    pub public_tab: Option<String>,
+    /// The read-only Markdown view in the sheet: key, text, view.
+    reader: Option<(String, String, Entity<markdown_editor::BlockEditorState>)>,
 }
 
 fn parse_time(iso: &str) -> Option<chrono::DateTime<chrono::Utc>> {
