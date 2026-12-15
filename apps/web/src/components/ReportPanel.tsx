@@ -37,7 +37,7 @@ import { OwnerStack, initials } from "../views/ReportBoardView";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
 import { publicReportUrl, reportsApi } from "../lib/reportsApi";
-import { clearRawNotesExcept, clearTidyNote, firstLine, getTidyNote, setTidyNote, tidyKey, tidyUp, useTidyNote, type TidyNote } from "../lib/reportTidy";
+import { clearRawNotesExcept, clearTidyNote, firstLine, getTidyNote, sameText, setTidyNote, tidyKey, tidyUp, useTidyNoteFor, type TidyNote } from "../lib/reportTidy";
 import { ReportTimeline } from "./ReportTimeline";
 
 interface ReportPanelProps {
@@ -977,21 +977,23 @@ export function ReportPanel({
 
   // ---- AI tidy-up: a quiet line with Undo, this session only (lib/reportTidy) ----
   const tidyNoteKey = page ? tidyKey.page(report.id, page.id) : tidyKey.report(report.id);
-  const tidyNote = useTidyNote(tidyNoteKey);
-  /** The user's own edit hides the line; a body that still matches the AI's (the editor echoing it) doesn't. */
+  // Gone as soon as the saved text is no longer what the AI wrote (an edit here, a teammate, MCP, another device).
+  const tidyNote = useTidyNoteFor(tidyNoteKey, page ?? report);
+  /** The user's own edit hides the line; the editor echoing the AI's text (spacing only) doesn't. */
   const forgetTidy = (key: string, body?: string) => {
     const note = getTidyNote(key);
     if (!note) return;
-    // The editor rewrites Markdown spacing and bullet marks on load, so compare without them.
-    const loose = (s: string) => s.replace(/[\s*+\-_]+/g, "");
-    if (note.kind === "tidied" && body !== undefined && loose(body) === loose(note.tidied.body)) return;
+    if (note.kind === "tidied" && body !== undefined && sameText(body, note.tidied.body)) return;
     clearTidyNote(key);
   };
   const undoTidy = () => {
     const note = getTidyNote(tidyNoteKey);
     if (note?.kind !== "tidied") return;
-    haptic("light");
     clearTidyNote(tidyNoteKey);
+    // Never put the old text over a change made since.
+    const saved = page ?? report;
+    if (!sameText(saved.title, note.tidied.title) || !sameText(saved.body, note.tidied.body)) return;
+    haptic("light");
     if (page) onUpdatePage(report.id, page.id, { title: note.raw.title, body: note.raw.body });
     else onUpdate(report.id, { title: note.raw.title, body: note.raw.body });
   };

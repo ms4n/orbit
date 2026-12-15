@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { ComposeReportInput } from "@orbit/shared";
 import { reportsApi } from "./reportsApi";
 
@@ -103,4 +103,23 @@ export function useTidyNote(key: string | null): TidyNote | undefined {
     },
     () => (key ? notes.get(key) : undefined)
   );
+}
+
+/** Same text apart from whitespace (the editor re-spaces Markdown when it loads it). */
+export function sameText(a: string, b: string): boolean {
+  return a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
+}
+
+/**
+ * The note for a report or tab, dropped for good as soon as its saved title
+ * or body is no longer what the AI wrote, so Undo never overwrites a later change.
+ */
+export function useTidyNoteFor(key: string | null, saved: Draft | null): TidyNote | undefined {
+  const note = useTidyNote(key);
+  const stale =
+    note?.kind === "tidied" && !!saved && !(sameText(saved.title, note.tidied.title) && sameText(saved.body, note.tidied.body));
+  useEffect(() => {
+    if (stale && key) clearTidyNote(key);
+  }, [stale, key]);
+  return stale ? undefined : note;
 }
