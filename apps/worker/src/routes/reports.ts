@@ -114,6 +114,18 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
   });
 });
 
+/*
+ * The shared schemas are gaining these fields (packages/shared, updated
+ * separately); extending here accepts them either way.
+ */
+const updateReportBodySchema = updateReportSchema.extend({
+  /** A page of this report (id or exact title), or null for the Overview. */
+  pinnedPageId: z.string().trim().min(1).max(100).nullable().optional(),
+});
+const updateReportPageBodySchema = updateReportPageSchema.extend({
+  isPublic: z.boolean().optional(),
+});
+
 function requireOwnerSession(c: Context<ReportBindings>) {
   if (!c.get("actor").isOwnerSession) {
     throw new HttpError(403, "Only the owner account, signed in to Orbit, can do this.");
@@ -309,7 +321,7 @@ reportRoutes.post("/", zValidator("json", createReportSchema, onInvalid), async 
 
 reportRoutes.get("/:ref", async (c) => c.json({ report: await new ReportService(c.env).get(c.req.param("ref")) }));
 
-reportRoutes.patch("/:ref", zValidator("json", updateReportSchema, onInvalid), async (c) => {
+reportRoutes.patch("/:ref", zValidator("json", updateReportBodySchema, onInvalid), async (c) => {
   const actor = c.get("actor");
   const { report, events } = await new ReportService(c.env).update(c.req.param("ref") ?? "", c.req.valid("json"), {
     byPerson: actor.defaultSource === "orbit",
@@ -333,9 +345,12 @@ reportRoutes.post("/:ref/pages", zValidator("json", createReportPageSchema, onIn
   return c.json({ page }, 201);
 });
 
-reportRoutes.patch("/:ref/pages/:pageId", zValidator("json", updateReportPageSchema, onInvalid), async (c) => {
+reportRoutes.patch("/:ref/pages/:pageId", zValidator("json", updateReportPageBodySchema, onInvalid), async (c) => {
   const svc = new ReportService(c.env);
-  const { page, events } = await svc.updatePage(c.req.param("ref") ?? "", c.req.param("pageId") ?? "", c.req.valid("json"));
+  // Making a page public is a person's call: tokens get 403 (making one private is fine).
+  const { page, events } = await svc.updatePage(c.req.param("ref") ?? "", c.req.param("pageId") ?? "", c.req.valid("json"), {
+    byPerson: c.get("actor").defaultSource === "orbit",
+  });
   sendReportEvents(c.env, events, c.get("actor").name);
   return c.json({ page });
 });

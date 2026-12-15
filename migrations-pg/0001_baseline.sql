@@ -211,6 +211,9 @@ CREATE TABLE reports (
   reporter text COLLATE "C",
   source text COLLATE "C",
   hidden_from_public integer NOT NULL DEFAULT 0,
+  -- The page shown first, as the report's readme; null: the body (Overview).
+  -- Its foreign key is added after report_pages, below.
+  pinned_page_id text COLLATE "C",
   sort_order text COLLATE "C" NOT NULL,
   created_by text COLLATE "C" NOT NULL,
   created_at text COLLATE "C" NOT NULL,
@@ -234,18 +237,24 @@ CREATE TABLE report_settings (
 );
 INSERT INTO report_settings (key, value) VALUES ('last_report_number', '0');
 
--- Extra markdown tabs on a report. Never public.
+-- Extra markdown tabs on a report. Private unless a signed-in person makes
+-- one public (it then shows on the public board with its report).
 CREATE TABLE report_pages (
   id text COLLATE "C" PRIMARY KEY,
   report_id text COLLATE "C" NOT NULL REFERENCES reports (id) ON DELETE CASCADE DEFERRABLE,
   title text COLLATE "C" NOT NULL,
   body text COLLATE "C" NOT NULL DEFAULT '',
+  is_public integer NOT NULL DEFAULT 0,
   sort_order text COLLATE "C" NOT NULL,
   created_by text COLLATE "C" NOT NULL,
   created_at text COLLATE "C" NOT NULL,
   updated_at text COLLATE "C" NOT NULL
 );
 CREATE INDEX idx_report_pages_report ON report_pages (report_id, sort_order);
+
+-- Deleting the pinned page puts the Overview back as the readme.
+ALTER TABLE reports ADD CONSTRAINT reports_pinned_page_id_fkey
+  FOREIGN KEY (pinned_page_id) REFERENCES report_pages (id) ON DELETE SET NULL DEFERRABLE;
 
 -- A report's timeline: one row each time it enters a status (new on create,
 -- then every change, moves back included).

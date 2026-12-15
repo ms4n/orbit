@@ -38,9 +38,35 @@ export interface ReportTimelineEntry {
   status: ReportStatus;
   at: string;
 }
-/** Every report the API returns carries its timeline, oldest first. */
-export type TimelinedReport = Report & { timeline: ReportTimelineEntry[] };
-export type TimelinedPublicReport = PublicReport & { timeline: ReportTimelineEntry[] };
+/*
+ * Fields the shared report types are gaining (packages/shared/src/reports.ts
+ * is being updated separately); spelled out here until they land, then these
+ * intersections simply restate them.
+ */
+/** A page as the API returns it: private unless a signed-in person made it public. */
+export type ReportPageOut = ReportPage & { isPublic: boolean };
+/** A public page on the public board (masked like the report body). */
+export interface PublicReportPage {
+  id: string;
+  title: string;
+  body: string;
+}
+export type UpdateReportPageFields = UpdateReportPageInput & { isPublic?: boolean };
+export type UpdateReportFields = UpdateReportInput & { pinnedPageId?: string | null };
+
+/** Every report the API returns: its pages (with isPublic), readme page and timeline, oldest first. */
+export type TimelinedReport = Omit<Report, "pages"> & {
+  pages: ReportPageOut[];
+  /** The page shown first as the readme; null: the body (Overview). */
+  pinnedPageId: string | null;
+  timeline: ReportTimelineEntry[];
+};
+export type TimelinedPublicReport = PublicReport & {
+  /** Only a public page; null otherwise (the Overview is the readme). */
+  pinnedPageId: string | null;
+  pages: PublicReportPage[];
+  timeline: ReportTimelineEntry[];
+};
 type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL">;
 
 /** A webhook event before the sender adds actor, url and sentAt. */
@@ -52,7 +78,7 @@ export interface ReportChange {
 
 /** A page change: the page, plus its report (pages included) for the response and webhook. */
 export interface ReportPageChange extends ReportChange {
-  page: ReportPage;
+  page: ReportPageOut;
 }
 
 export interface ReportFilters {
@@ -84,11 +110,12 @@ export function toReportProject(row: ProjectRow): ReportProject {
   };
 }
 
-function toReportPage(row: PageRow): ReportPage {
+function toReportPage(row: PageRow): ReportPageOut {
   return {
     id: row.id,
     title: row.title,
     body: row.body,
+    isPublic: row.isPublic === 1,
     sortOrder: row.sortOrder,
     createdBy: row.createdBy,
     createdAt: row.createdAt,
@@ -115,6 +142,7 @@ function toReport(row: ReportRow, owners: string[], pages: PageRow[], events: Ev
     reporter: row.reporter,
     source: row.source,
     hiddenFromPublic: row.hiddenFromPublic === 1,
+    pinnedPageId: row.pinnedPageId,
     sortOrder: row.sortOrder,
     createdBy: row.createdBy,
     createdAt: row.createdAt,
@@ -377,7 +405,7 @@ export class ReportService {
    * un-hide one, and one they move into a public project arrives hidden, so
    * a person decides whether it shows.
    */
-  async update(ref: string, input: UpdateReportInput, opts: { byPerson: boolean }): Promise<ReportChange> {
+  async update(ref: string, input: UpdateReportFields, opts: { byPerson: boolean }): Promise<ReportChange> {
     const row = await this.#findRow(ref);
     if (!row) throw new HttpError(404, `Report ${ref} not found`);
     if (!opts.byPerson && input.hiddenFromPublic === false && row.hiddenFromPublic === 1) {
@@ -397,6 +425,24 @@ export class ReportService {
       const project = input.project === null ? null : await this.resolveProject(input.project);
       set.projectId = project?.id ?? null;
       if (!opts.byPerson && project?.isPublic && project.id !== row.projectId) set.hiddenFromPublic = 1;
+    }
+    if (input.pinnedPageId !== undefined) {
+      // A page of this report (by id, or exact title ignoring case), or null for the Overview.
+      if (input.pinnedPageId === null) set.pinnedPageId = null;
+      else {
+        const wanted = input.pinnedPageId.trim();
+        const page =
+          before.pages.find((p) => p.id === wanted) ??
+          before.pages.find((p) => p.title.toLowerCase() === wanted.toLowerCase());
+        if (!page) {
+          const titles = before.pages.map((p) => `"${p.title}"`).join(", ");
+          throw new HttpError(
+            400,
+            `pinnedPageId: report #${before.number} has no page "${wanted}".${titles ? ` Its pages: ${titles}.` : " It has no pages."}`
+          );
+        }
+        set.pinnedPageId = page.id;
+      }
     }
     if (input.status !== undefined && input.status !== row.status) {
       set.status = input.status;
@@ -429,7 +475,7 @@ export class ReportService {
       events.push({ event: "report.owners_changed", report, previous: { owners: before.owners } });
     }
     // Reordering within a column (sortOrder alone) is not news for a webhook.
-    const fields = ["type", "title", "body", "priority", "projectId", "reporter", "hiddenFromPublic"] as const;
+    const fields = ["type", "title", "body", "priority", "projectId", "reporter", "hiddenFromPublic", "pinnedPageId"] as const;
     if (fields.some((f) => report[f] !== before[f])) events.push({ event: "report.updated", report });
     return { report, events };
   }
@@ -470,7 +516,19 @@ export class ReportService {
     return this.#pageChange(before.id, id);
   }
 
-  async updatePage(ref: string, pageRef: string, input: UpdateReportPageInput): Promise<ReportPageChange> {
+  /**
+   * `byPerson`: a signed-in Orbit user. Only a person can put a page on the
+   * public board; tokens and MCP may only make one private again.
+   */
+  async updatePage(
+    ref: string,
+    pageRef: string,
+    input: UpdateReportPageFields,
+    opts: { byPerson: boolean }
+  ): Promise<ReportPageChange> {
+    if (input.isPublic === true && !opts.byPerson) {
+      throw new HttpError(403, "Only a person signed in to Orbit can make a report page public.");
+    }
     const before = await this.get(ref);
     const page = this.#findPage(before, pageRef);
     const now = new Date().toISOString();
@@ -480,6 +538,7 @@ export class ReportService {
         .set({
           title: input.title ?? page.title,
           body: input.body ?? page.body,
+          isPublic: (input.isPublic ?? page.isPublic) ? 1 : 0,
           sortOrder: input.sortOrder ?? page.sortOrder,
           updatedAt: now,
         })
@@ -543,8 +602,11 @@ export class ReportService {
       .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
       .where(and(eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0)))
       .orderBy(asc(reports.sortOrder), desc(reports.number));
+    const ids = rows.map((r) => r.report.id);
     // Statuses and times only: safe for the public board.
-    const events = groupBy(await this.#events(rows.map((r) => r.report.id)), (e) => e.reportId);
+    const events = groupBy(await this.#events(ids), (e) => e.reportId);
+    // Public pages only, masked like the body.
+    const pages = groupBy(await this.#publicPages(ids), (p) => p.reportId);
     return {
       reports: rows.map(({ report: r, project }) => ({
         number: r.number,
@@ -556,22 +618,33 @@ export class ReportService {
         project,
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
+        pinnedPageId: r.pinnedPageId && (pages.get(r.id) ?? []).some((p) => p.id === r.pinnedPageId) ? r.pinnedPageId : null,
+        pages: (pages.get(r.id) ?? []).map((p) => ({ id: p.id, title: maskEmails(p.title), body: publicReportBody(p.body) })),
         timeline: toTimeline(events.get(r.id) ?? []),
       })),
       projects: projects.map((p) => ({ name: p.name, color: p.color })),
     };
   }
 
-  /** Whether some report now on the public board links to this uploaded file. */
+  /** Whether some report on the public board, or a public page of one, links to this uploaded file. */
   async isPublicFile(fileId: string): Promise<boolean> {
     const needle = `${PRIVATE_FILE_PATH}${fileId}/`;
-    const [hit] = await this.#db
+    const visible = and(eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0));
+    const [inBody] = await this.#db
       .select({ id: reports.id })
       .from(reports)
       .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
-      .where(and(eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0), sql`strpos(${reports.body}, ${needle}) > 0`))
+      .where(and(visible, sql`strpos(${reports.body}, ${needle}) > 0`))
       .limit(1);
-    return Boolean(hit);
+    if (inBody) return true;
+    const [inPage] = await this.#db
+      .select({ id: reportPages.id })
+      .from(reportPages)
+      .innerJoin(reports, eq(reportPages.reportId, reports.id))
+      .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
+      .where(and(visible, eq(reportPages.isPublic, 1), sql`strpos(${reportPages.body}, ${needle}) > 0`))
+      .limit(1);
+    return Boolean(inPage);
   }
 
   // Helpers
@@ -601,6 +674,21 @@ export class ReportService {
     );
   }
 
+  /** The public pages of these reports, in tab order (one query, in chunks for long lists). */
+  async #publicPages(reportIds: string[]): Promise<PageRow[]> {
+    const rows: PageRow[] = [];
+    for (let i = 0; i < reportIds.length; i += 500) {
+      rows.push(
+        ...(await this.#db
+          .select()
+          .from(reportPages)
+          .where(and(inArray(reportPages.reportId, reportIds.slice(i, i + 500)), eq(reportPages.isPublic, 1)))
+          .orderBy(asc(reportPages.sortOrder)))
+      );
+    }
+    return rows;
+  }
+
   /** Status events of these reports, oldest first (one query, in chunks for long lists). */
   async #events(reportIds: string[], db: Executor = this.#db): Promise<EventRow[]> {
     const rows: EventRow[] = [];
@@ -617,7 +705,7 @@ export class ReportService {
   }
 
   /** A report's page by id, or by exact title ignoring case (handy for an AI: "Proof"). */
-  #findPage(report: Report, pageRef: string): ReportPage {
+  #findPage(report: TimelinedReport, pageRef: string): ReportPageOut {
     const wanted = pageRef.trim();
     const page =
       report.pages.find((p) => p.id === wanted) ?? report.pages.find((p) => p.title.toLowerCase() === wanted.toLowerCase());

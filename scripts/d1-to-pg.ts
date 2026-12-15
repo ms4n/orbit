@@ -18,7 +18,9 @@
  * Tables are loaded in foreign-key order (read from the target), with FK
  * checks deferred to COMMIT so self-references (tasks.parent_task_id) load
  * in any order. report_status_events has no D1 source: it is backfilled from
- * reports. Row counts are compared before COMMIT; any mismatch rolls back.
+ * reports. Columns D1 never had take their defaults (report_pages.is_public
+ * 0, reports.pinned_page_id null). Row counts are compared before COMMIT;
+ * any mismatch rolls back.
  * Skipped: _cf_* (Cloudflare internals), d1_migrations, sqlite_*.
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -49,7 +51,7 @@ function openSource(path: string): DatabaseSync {
 
 const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
-/** Tables ordered so every referenced table comes first (self-references ignored). */
+/** Tables ordered so every referenced table comes first (self-references and cycles aside). */
 function dependencyOrder(tables: string[], edges: Array<{ child: string; parent: string }>): string[] {
   const deps = new Map(tables.map((t) => [t, new Set<string>()]));
   for (const { child, parent } of edges) if (child !== parent && deps.has(child) && deps.has(parent)) deps.get(child)!.add(parent);
@@ -57,7 +59,9 @@ function dependencyOrder(tables: string[], edges: Array<{ child: string; parent:
   const visiting = new Set<string>();
   const visit = (t: string) => {
     if (ordered.includes(t)) return;
-    if (visiting.has(t)) throw new Error(`foreign key cycle through ${t}`);
+    // A cycle (reports.pinned_page_id <-> report_pages.report_id): any order
+    // works, since foreign keys are only checked at COMMIT.
+    if (visiting.has(t)) return;
     visiting.add(t);
     for (const p of [...deps.get(t)!].sort()) visit(p);
     visiting.delete(t);

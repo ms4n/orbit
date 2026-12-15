@@ -486,7 +486,10 @@ mcpRoutes.post("/", async (c) => {
         case "update_report_page": {
           const input = updateReportPageSchema.safeParse({ title: str(args.title), body: str(args.body) });
           if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
-          const { page, events } = await reportSvc.updatePage(String(args.report ?? ""), String(args.page ?? ""), input.data);
+          // Never sets isPublic: only a signed-in person can publish a page.
+          const { page, events } = await reportSvc.updatePage(String(args.report ?? ""), String(args.page ?? ""), input.data, {
+            byPerson: false,
+          });
           sendReportEvents(c.env, events, actor);
           data = page;
           break;

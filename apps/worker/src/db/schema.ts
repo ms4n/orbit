@@ -241,6 +241,8 @@ export const reports = pgTable(
     reporter: text("reporter"),
     source: text("source"),
     hiddenFromPublic: integer("hidden_from_public").notNull().default(0),
+    /** The readme page (a report_pages id, ON DELETE SET NULL); null: the body. */
+    pinnedPageId: text("pinned_page_id"),
     sortOrder: text("sort_order").notNull(),
     createdBy: text("created_by").notNull(),
     createdAt: text("created_at").notNull(),
@@ -273,7 +275,7 @@ export const reportSettings = pgTable("report_settings", {
   value: text("value"),
 });
 
-/** Extra markdown tabs on a report. Never public. */
+/** Extra markdown tabs on a report. Private unless a signed-in person makes one public. */
 export const reportPages = pgTable(
   "report_pages",
   {
@@ -283,6 +285,7 @@ export const reportPages = pgTable(
       .references(() => reports.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     body: text("body").notNull().default(""),
+    isPublic: integer("is_public").notNull().default(0),
     sortOrder: text("sort_order").notNull(),
     createdBy: text("created_by").notNull(),
     createdAt: text("created_at").notNull(),
