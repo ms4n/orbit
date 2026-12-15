@@ -7,6 +7,7 @@ import type {
   CreateProjectInput,
   CreateSectionInput,
   CreateTaskInput,
+  CreateTaskPageInput,
   FilterGroup,
   ImportPayloadInput,
   Label,
@@ -15,8 +16,10 @@ import type {
   SavedView,
   Section,
   Task,
+  TaskPage,
   UpdateProjectInput,
   UpdateTaskInput,
+  UpdateTaskPageInput,
 } from "@orbit/shared";
 import type { AccountProfile } from "@orbit/shared";
 import { enqueueOfflineMutation } from "./offline-queue";
@@ -126,6 +129,24 @@ export const api = {
       throw err;
     }
   },
+
+  /** Extra Markdown tabs after a task's notes. Each change bumps the task's version. */
+  addTaskPage: (taskId: string, input: CreateTaskPageInput) =>
+    request<{ page: TaskPage }>(`/api/v1/tasks/${taskId}/pages`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  /** Offline, an edit waits in the queue like the notes do. */
+  updateTaskPage: (taskId: string, pageId: string, input: UpdateTaskPageInput) =>
+    request<{ page: TaskPage } | { queued: true }>(`/api/v1/tasks/${taskId}/pages/${pageId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+      queueOffline: true,
+    }),
+
+  deleteTaskPage: (taskId: string, pageId: string) =>
+    request<void>(`/api/v1/tasks/${taskId}/pages/${pageId}`, { method: "DELETE", queueOffline: true }),
 
   bulkUpdateTasks: (input: BulkUpdateTasksInput) =>
     request<{ ok: boolean; count: number }>("/api/v1/tasks/bulk", {

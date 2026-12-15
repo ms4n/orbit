@@ -5,6 +5,7 @@ import {
   formatFriendlyDate,
   formatRecurrenceLabel,
   getLocalToday,
+  MAX_TASK_PAGES,
   parseLinearUrl,
   parseRecurrenceRule,
   type CreateTaskInput,
@@ -22,6 +23,7 @@ import { SubtaskItem } from "./TaskRow";
 import { LabelChips } from "./LabelChips";
 import { ProjectPicker } from "./ProjectPicker";
 import { NotesEditor } from "./editor/NotesEditor";
+import { PageTabs } from "./PageTabs";
 import { PANEL_TRANSITION } from "../lib/motion";
 import { Badge, Button, FieldLabel, FloatingPanel, Input, ProgressiveBlurBackdrop, ProjectDot, Select } from "./ui";
 
@@ -47,10 +49,18 @@ interface TaskInspectorProps {
   onAddReminder: (taskId: string, remindAtIso: string) => void;
   onDeleteReminder: (id: string) => void;
   onDelete: (id: string) => void;
+  /** Extra Markdown tabs after Notes: add (resolves with the new tab's id, rejects with the reason), edit, delete. */
+  onAddPage: (taskId: string, title: string) => Promise<string>;
+  onUpdatePage: (taskId: string, pageId: string, data: { title?: string; body?: string; sortOrder?: number }) => void;
+  onDeletePage: (taskId: string, pageId: string) => void;
 }
 
 /** How long after the last keystroke the title saves itself. */
 const TITLE_SAVE_DELAY_MS = 700;
+
+/** The first tab: the task's own notes (its description). */
+const NOTES = "notes";
+const PAGE_SUGGESTIONS = ["Plan", "Research", "Meeting notes"];
 
 export function TaskInspector({
   variant = "panel",
@@ -71,8 +81,13 @@ export function TaskInspector({
   onAddReminder,
   onDeleteReminder,
   onDelete,
+  onAddPage,
+  onUpdatePage,
+  onDeletePage,
 }: TaskInspectorProps) {
   const [title, setTitle] = useState("");
+  /** The open tab: NOTES or a page id. */
+  const [tab, setTab] = useState<string>(NOTES);
   // Details always starts folded; the summary line shows what is inside.
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [externalUrl, setExternalUrl] = useState("");
@@ -112,6 +127,7 @@ export function TaskInspector({
 
   useEffect(() => {
     setDetailsOpen(false);
+    setTab(NOTES);
     if (task) {
       setTitle(task.title);
       setExternalUrl(task.externalUrl ?? "");
@@ -146,7 +162,28 @@ export function TaskInspector({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Older servers and cached data have no pages.
+  const pages = task?.pages ?? [];
+  // A tab deleted elsewhere (another device, the assistant) falls back to Notes.
+  useEffect(() => {
+    if (tab !== NOTES && !pages.some((p) => p.id === tab)) setTab(NOTES);
+  }, [tab, pages]);
+
   if (!task) return null;
+  const page = pages.find((p) => p.id === tab) ?? null;
+
+  /** Moves a tab one place: the tabs are renumbered in their new order, and only those that changed are saved. */
+  const movePage = (pageId: string, direction: -1 | 1) => {
+    const from = pages.findIndex((p) => p.id === pageId);
+    const to = from + direction;
+    if (from < 0 || to < 0 || to >= pages.length) return;
+    const order = [...pages];
+    const [moved] = order.splice(from, 1);
+    order.splice(to, 0, moved!);
+    order.forEach((p, i) => {
+      if (p.sortOrder !== i) onUpdatePage(task.id, p.id, { sortOrder: i });
+    });
+  };
 
   const projectSections = sections.filter((s) => s.projectId === task.projectId);
   const linearChip = parseLinearUrl(task.externalUrl);
@@ -303,15 +340,46 @@ export function TaskInspector({
           </div>
         )}
 
-        {/* Notes: Apple Notes-style rich text, stored as markdown */}
-        <NotesEditor
-          key={task.id}
-          // In a phone sheet the notes grow with the text and the sheet scrolls, instead of a box scrolling inside a scroll.
-          autoHeight={sheet}
-          value={task.description ?? ""}
-          // No version check: the notes text is last-write-wins, so typing never conflicts.
-          onChange={(md) => onUpdate(task.id, { description: md || null })}
-        />
+        {/* Notes, then any extra tabs: Apple Notes-style rich text, stored as markdown */}
+        <div className="pt-2.5 border-t border-[var(--border-hairline)] space-y-2">
+          <PageTabs
+            dropdown={sheet}
+            tabs={[{ id: NOTES, title: "Notes" }, ...pages]}
+            mainId={NOTES}
+            active={page ? page.id : NOTES}
+            maxPages={MAX_TASK_PAGES}
+            suggestions={PAGE_SUGGESTIONS}
+            addHint="Add a tab"
+            menuHint={() => "Rename, move or delete this tab"}
+            onSelect={setTab}
+            onAdd={async (name) => setTab(await onAddPage(task.id, name))}
+            onRename={(pageId, name) => onUpdatePage(task.id, pageId, { title: name })}
+            onMove={movePage}
+            onDelete={(pageId) => {
+              setTab(NOTES);
+              onDeletePage(task.id, pageId);
+            }}
+          />
+          {page ? (
+            <NotesEditor
+              key={`${task.id}:${page.id}`}
+              autoHeight={sheet}
+              value={page.body}
+              // Like the notes: last-write-wins, so typing never conflicts.
+              onChange={(body) => onUpdatePage(task.id, page.id, { body })}
+              placeholder="Write it down in Markdown"
+            />
+          ) : (
+            <NotesEditor
+              key={task.id}
+              // In a phone sheet the notes grow with the text and the sheet scrolls, instead of a box scrolling inside a scroll.
+              autoHeight={sheet}
+              value={task.description ?? ""}
+              // No version check: the notes text is last-write-wins, so typing never conflicts.
+              onChange={(md) => onUpdate(task.id, { description: md || null })}
+            />
+          )}
+        </div>
 
         {/* Details: dates, status, project and the rest, folded away by default */}
         <div className="border-t border-[var(--border-hairline)] pt-1">

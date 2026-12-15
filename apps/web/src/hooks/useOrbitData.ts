@@ -8,10 +8,13 @@ import {
   type CreateProjectInput,
   type CreateSectionInput,
   type CreateTaskInput,
+  type CreateTaskPageInput,
   type FilterGroup,
   type Task,
+  type TaskPage,
   type UpdateProjectInput,
   type UpdateTaskInput,
+  type UpdateTaskPageInput,
 } from "@orbit/shared";
 import { api, ConflictError, UnauthorizedError } from "../lib/api";
 import { ACCOUNT_MISMATCH_EVENT, AccountMismatchError, getActiveAccount, setActiveAccount } from "../lib/account";
@@ -586,6 +589,82 @@ export function useOrbitData() {
     onSettled: afterCategoryChange,
   });
 
+  // ---- Task pages (extra tabs after the notes) ------------------------------
+  // The server bumps the task's version on each change; the cached task
+  // follows (+1), so the next edit of the task doesn't trip the conflict check.
+
+  /** Applies a page change to the cached task, optionally bumping its version. */
+  const patchTaskPages = (taskId: string, fn: (pages: TaskPage[]) => TaskPage[], bump: boolean) => {
+    qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, (prev) =>
+      prev
+        ? {
+            ...prev,
+            tasks: prev.tasks.map((t) =>
+              t.id === taskId
+                ? {
+                    ...t,
+                    pages: fn(t.pages ?? []),
+                    ...(bump ? { version: t.version + 1, updatedAt: new Date().toISOString() } : {}),
+                  }
+                : t
+            ),
+          }
+        : prev
+    );
+  };
+  const sortPages = (pages: TaskPage[]) =>
+    [...pages].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
+
+  /** Resolves with the new page, or rejects with the server's message (duplicate name, 20 tabs). */
+  const addTaskPage = useMutation({
+    mutationFn: ({ taskId, input }: { taskId: string; input: CreateTaskPageInput }) => api.addTaskPage(taskId, input),
+    onSuccess: ({ page }, { taskId }) => {
+      patchTaskPages(taskId, (pages) => sortPages([...pages.filter((p) => p.id !== page.id), page]), true);
+      announceTasksChanged();
+    },
+  });
+
+  const updateTaskPage = useMutation({
+    mutationFn: ({ taskId, pageId, input }: { taskId: string; pageId: string; input: UpdateTaskPageInput }) =>
+      api.updateTaskPage(taskId, pageId, input),
+    onMutate: async ({ taskId, pageId, input }) => {
+      // Body edits autosave while typing: only the editor shows them, so no refetch.
+      const bodyOnly = input.title === undefined && input.sortOrder === undefined;
+      if (!bodyOnly) await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === pageId ? { ...p, ...input } : p))), false);
+      return { prev, bodyOnly };
+    },
+    onSuccess: (res, { taskId }) => {
+      if (!res || !("page" in res)) return;
+      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === res.page.id ? res.page : p))), true);
+      announceTasksChanged();
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev && !ctx.bodyOnly) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+      if (navigator.onLine) qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+    },
+    onSettled: async () => setQueuedCount(await countQueuedForActive()),
+  });
+
+  const deleteTaskPage = useMutation({
+    mutationFn: ({ taskId, pageId }: { taskId: string; pageId: string }) => api.deleteTaskPage(taskId, pageId),
+    onMutate: async ({ taskId, pageId }) => {
+      await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
+      const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
+      patchTaskPages(taskId, (pages) => pages.filter((p) => p.id !== pageId), false);
+      return { prev };
+    },
+    onSuccess: (_res, { taskId }) => {
+      patchTaskPages(taskId, (pages) => pages, navigator.onLine);
+      announceTasksChanged();
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(BOOTSTRAP_KEY, ctx.prev);
+    },
+    onSettled: async () => setQueuedCount(await countQueuedForActive()),
+  });
+
   const createReminder = useMutation({
     mutationFn: ({ taskId, remindAt }: { taskId: string; remindAt: string }) =>
       api.createReminder(taskId, remindAt),
@@ -636,6 +715,9 @@ export function useOrbitData() {
     sortWithAI,
     createReminder,
     deleteReminder,
+    addTaskPage,
+    updateTaskPage,
+    deleteTaskPage,
   };
 }
 

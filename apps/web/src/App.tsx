@@ -80,6 +80,9 @@ export function App() {
     updateCategory,
     deleteCategory,
     sortWithAI,
+    addTaskPage,
+    updateTaskPage,
+    deleteTaskPage,
   } = useOrbitData();
 
   const { preference: themePref, resolved: resolvedTheme, cycleTheme } = useTheme();
@@ -475,6 +478,9 @@ export function App() {
           onAddReminder={(taskId, remindAt) => createReminder.mutate({ taskId, remindAt })}
           onDeleteReminder={(id) => deleteReminder.mutate(id)}
           onDelete={(id) => deleteTask.mutate(id)}
+          onAddPage={async (taskId, title) => (await addTaskPage.mutateAsync({ taskId, input: { title } })).page.id}
+          onUpdatePage={(taskId, pageId, input) => updateTaskPage.mutate({ taskId, pageId, input })}
+          onDeletePage={(taskId, pageId) => deleteTaskPage.mutate({ taskId, pageId })}
         />
     ) : null;
 
