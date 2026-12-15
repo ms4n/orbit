@@ -9,6 +9,7 @@ import {
   type CreateReportProjectInput,
   type PublicReport,
   type Report,
+  type ReportStatusEvent,
   type ReportPage,
   type ReportPriority,
   type ReportProject,
@@ -33,52 +34,18 @@ type ProjectRow = typeof reportProjects.$inferSelect;
 type PageRow = typeof reportPages.$inferSelect;
 type EventRow = typeof reportStatusEvents.$inferSelect;
 
-/** One step of a report's history: it entered `status` at `at` (ISO-8601 UTC). */
-export interface ReportTimelineEntry {
-  status: ReportStatus;
-  at: string;
-}
-/*
- * Fields the shared report types are gaining (packages/shared/src/reports.ts
- * is being updated separately); spelled out here until they land, then these
- * intersections simply restate them.
- */
-/** A page as the API returns it: private unless a signed-in person made it public. */
-export type ReportPageOut = ReportPage & { isPublic: boolean };
-/** A public page on the public board (masked like the report body). */
-export interface PublicReportPage {
-  id: string;
-  title: string;
-  body: string;
-}
-export type UpdateReportPageFields = UpdateReportPageInput & { isPublic?: boolean };
-export type UpdateReportFields = UpdateReportInput & { pinnedPageId?: string | null };
-
-/** Every report the API returns: its pages (with isPublic), readme page and timeline, oldest first. */
-export type TimelinedReport = Omit<Report, "pages"> & {
-  pages: ReportPageOut[];
-  /** The page shown first as the readme; null: the body (Overview). */
-  pinnedPageId: string | null;
-  timeline: ReportTimelineEntry[];
-};
-export type TimelinedPublicReport = PublicReport & {
-  /** Only a public page; null otherwise (the Overview is the readme). */
-  pinnedPageId: string | null;
-  pages: PublicReportPage[];
-  timeline: ReportTimelineEntry[];
-};
 type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL">;
 
 /** A webhook event before the sender adds actor, url and sentAt. */
 export type ReportEventDraft = Pick<ReportWebhookEvent, "event" | "report" | "previous">;
 export interface ReportChange {
-  report: TimelinedReport;
+  report: Report;
   events: ReportEventDraft[];
 }
 
 /** A page change: the page, plus its report (pages included) for the response and webhook. */
 export interface ReportPageChange extends ReportChange {
-  page: ReportPageOut;
+  page: ReportPage;
 }
 
 export interface ReportFilters {
@@ -110,7 +77,7 @@ export function toReportProject(row: ProjectRow): ReportProject {
   };
 }
 
-function toReportPage(row: PageRow): ReportPageOut {
+function toReportPage(row: PageRow): ReportPage {
   return {
     id: row.id,
     title: row.title,
@@ -123,12 +90,12 @@ function toReportPage(row: PageRow): ReportPageOut {
   };
 }
 
-function toTimeline(events: EventRow[]): ReportTimelineEntry[] {
+function toTimeline(events: EventRow[]): ReportStatusEvent[] {
   return events.map((e) => ({ status: e.status as ReportStatus, at: e.at }));
 }
 
 /** Pages and events come in sorted (callers query them that way). */
-function toReport(row: ReportRow, owners: string[], pages: PageRow[], events: EventRow[]): TimelinedReport {
+function toReport(row: ReportRow, owners: string[], pages: PageRow[], events: EventRow[]): Report {
   return {
     id: row.id,
     number: row.number,
@@ -302,7 +269,7 @@ export class ReportService {
 
   // Reports
 
-  async list(filters: ReportFilters = {}): Promise<TimelinedReport[]> {
+  async list(filters: ReportFilters = {}): Promise<Report[]> {
     const conds: SQL[] = [];
     if (filters.type) {
       if (!(REPORT_TYPES as readonly string[]).includes(filters.type)) {
@@ -355,7 +322,7 @@ export class ReportService {
   }
 
   /** By id, or by number ("12" or "#12"). */
-  async get(ref: string): Promise<TimelinedReport> {
+  async get(ref: string): Promise<Report> {
     const row = await this.#findRow(ref);
     if (!row) throw new HttpError(404, `Report ${ref} not found`);
     return this.#withDetails(row);
@@ -405,7 +372,7 @@ export class ReportService {
    * un-hide one, and one they move into a public project arrives hidden, so
    * a person decides whether it shows.
    */
-  async update(ref: string, input: UpdateReportFields, opts: { byPerson: boolean }): Promise<ReportChange> {
+  async update(ref: string, input: UpdateReportInput, opts: { byPerson: boolean }): Promise<ReportChange> {
     const row = await this.#findRow(ref);
     if (!row) throw new HttpError(404, `Report ${ref} not found`);
     if (!opts.byPerson && input.hiddenFromPublic === false && row.hiddenFromPublic === 1) {
@@ -523,7 +490,7 @@ export class ReportService {
   async updatePage(
     ref: string,
     pageRef: string,
-    input: UpdateReportPageFields,
+    input: UpdateReportPageInput,
     opts: { byPerson: boolean }
   ): Promise<ReportPageChange> {
     if (input.isPublic === true && !opts.byPerson) {
@@ -593,7 +560,7 @@ export class ReportService {
 
   // Public notice board
 
-  async publicBoard(): Promise<{ reports: TimelinedPublicReport[]; projects: { name: string; color: string }[] }> {
+  async publicBoard(): Promise<{ reports: PublicReport[]; projects: { name: string; color: string }[] }> {
     const projects = (await this.listProjects()).filter((p) => p.isPublic);
     if (projects.length === 0) return { reports: [], projects: [] };
     const rows = await this.#db
@@ -656,7 +623,7 @@ export class ReportService {
     return row;
   }
 
-  async #withDetails(row: ReportRow): Promise<TimelinedReport> {
+  async #withDetails(row: ReportRow): Promise<Report> {
     const [owners, pages, events] = await this.#db.transaction(
       async (tx) =>
         [
@@ -705,7 +672,7 @@ export class ReportService {
   }
 
   /** A report's page by id, or by exact title ignoring case (handy for an AI: "Proof"). */
-  #findPage(report: TimelinedReport, pageRef: string): ReportPageOut {
+  #findPage(report: Report, pageRef: string): ReportPage {
     const wanted = pageRef.trim();
     const page =
       report.pages.find((p) => p.id === wanted) ?? report.pages.find((p) => p.title.toLowerCase() === wanted.toLowerCase());
