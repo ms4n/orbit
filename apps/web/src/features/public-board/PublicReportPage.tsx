@@ -34,14 +34,17 @@ export function PublicReportPage({ number }: { number: number }) {
     <div className="h-full flex md:p-2 surface-z0 overflow-hidden">
       <TaskSheet>
         <StickyBlurHeader>
-          <a href={report ? `/board?type=${report.type}` : "/board"} className="inline-flex items-center gap-2.5 min-w-0">
+          <a
+            href={report ? `/board?type=${report.type}` : "/board"}
+            className="inline-flex items-center gap-2.5 min-w-0 max-md:min-h-10 touch-manipulation [-webkit-tap-highlight-color:transparent]"
+          >
             <img src="/icons/orbit-logo-64.png" alt="" width={22} height={22} className="w-[22px] h-[22px] shrink-0" draggable={false} />
             <span className="orbit-view-title truncate">In the Works</span>
           </a>
         </StickyBlurHeader>
 
-        <div className="px-4 md:px-6">
-          <div className="max-w-[760px] mx-auto space-y-3">
+        <div className="px-4 md:px-6 max-md:px-5 max-md:pb-[env(safe-area-inset-bottom)]">
+          <div className="max-w-[760px] mx-auto space-y-3 max-md:space-y-3.5">
             {query.isLoading ? (
               <p className="py-14 text-center orbit-meta text-[var(--text-tertiary)]">Loading…</p>
             ) : query.error ? (
@@ -60,7 +63,7 @@ export function PublicReportPage({ number }: { number: number }) {
               </div>
             ) : (
               <>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 max-md:-mr-2">
                   <PublicReportLabel report={report} />
                   <CopyLinkButton number={report.number} touch={!isDesktop} />
                 </div>

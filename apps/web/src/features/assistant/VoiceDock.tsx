@@ -79,6 +79,8 @@ interface VoiceDockProps {
   attachedReport?: AttachedReport | null;
   /** The chip's x was pressed. */
   onDetach?: () => void;
+  /** The typing box's hint, when the screen suggests a better one (the Reports boards). */
+  placeholder?: string;
   /** Renders the dock inside this element (a modal sheet), so it stays usable over it. */
   container?: HTMLElement | null;
   /** Hide while other bottom UI (bulk actions, mobile sheet) is showing. */
@@ -100,6 +102,7 @@ export function VoiceDock({
   onSettled,
   attachedReport,
   onDetach,
+  placeholder,
   container,
   hidden,
   shortcutsEnabled = true,
@@ -767,7 +770,7 @@ export function VoiceDock({
                     onPointerDown={(e) => e.preventDefault()}
                     aria-label={`Leave #${attached.number} out of this command`}
                     title="Leave it out of this command"
-                    className="w-5 h-5 max-md:w-7 max-md:h-7 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="w-5 h-5 max-md:w-7 max-md:h-7 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation"
                   >
                     <X className="w-3 h-3" strokeWidth={2} />
                   </button>
@@ -784,7 +787,7 @@ export function VoiceDock({
                     e.preventDefault();
                     submitText();
                   }}
-                  className={`pointer-events-auto surface-z3 ${multiline ? "rounded-[18px]" : "rounded-full"} min-h-11 py-1.5 w-[min(380px,calc(100vw-32px))] flex items-end gap-2 pl-4 pr-1.5`}
+                  className={`pointer-events-auto surface-z3 ${multiline ? "rounded-[18px] max-md:rounded-[22px]" : "rounded-full"} min-h-11 max-md:min-h-12 py-1.5 w-[min(380px,calc(100vw-32px))] flex items-end gap-2 pl-4 pr-1.5`}
                   initial={{ opacity: 0, y: 8, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 6, scale: 0.97 }}
@@ -811,16 +814,19 @@ export function VoiceDock({
                     onBlur={() => {
                       if (!text.trim()) setTyping(false);
                     }}
-                    placeholder="tell orbit what to do"
+                    placeholder={placeholder ?? "tell orbit what to do"}
                     aria-label="Type a command"
                     enterKeyHint="send"
-                    className="flex-1 min-w-0 py-1.5 resize-none bg-transparent text-[14px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+                    // 16px on phones: iOS Safari zooms the page into any focused field under 16px.
+                    // The 20px line stays as is: the grow-with-text math above is measured in it.
+                    // A long Reports hint stays on one line with an ellipsis instead of clipping.
+                    className="flex-1 min-w-0 py-1.5 resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none"
                   />
                   <button
                     type="submit"
                     aria-label="Send"
                     disabled={!text.trim()}
-                    className="w-8 h-8 shrink-0 rounded-full inline-flex items-center justify-center bg-[var(--accent-primary)] text-[var(--accent-contrast)] disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                    className="w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center bg-[var(--accent-primary)] text-[var(--accent-contrast)] disabled:opacity-30 cursor-pointer disabled:cursor-default touch-manipulation active:scale-[0.94] transition-transform"
                   >
                     <ArrowUp className="w-4 h-4" strokeWidth={2} />
                   </button>
@@ -851,7 +857,7 @@ export function VoiceDock({
               {status && (
                 <motion.div
                   key="status"
-                  className="pointer-events-auto surface-z3 rounded-full h-8 pl-3 pr-1 flex items-center gap-1.5 text-[12.5px] tabular-nums text-[var(--text-secondary)]"
+                  className="pointer-events-auto surface-z3 rounded-full h-8 max-md:h-10 pl-3 max-md:pl-3.5 pr-1 flex items-center gap-1.5 text-[12.5px] max-md:text-[13.5px] tabular-nums text-[var(--text-secondary)]"
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 4 }}
@@ -864,7 +870,7 @@ export function VoiceDock({
                     onClick={cancel}
                     aria-label="Cancel"
                     title="Cancel (Esc)"
-                    className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="w-6 h-6 max-md:w-8 max-md:h-8 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation"
                   >
                     {phase === "thinking" ? (
                       <Square className="w-2.5 h-2.5" strokeWidth={2.25} />
@@ -919,7 +925,7 @@ export function VoiceDock({
                     onClick={() => setUnsent({ ...unsent, open: true })}
                     aria-label="A recording didn't send. Show retry"
                     title="A recording didn't send"
-                    className="absolute -top-1 -right-1 w-5 h-5 rounded-full inline-flex items-center justify-center bg-[var(--p2-high)] text-white ring-2 ring-[var(--bg-surface)] cursor-pointer"
+                    className="absolute -top-1 -right-1 w-5 h-5 max-md:w-6 max-md:h-6 rounded-full inline-flex items-center justify-center bg-[var(--p2-high)] text-white ring-2 ring-[var(--bg-surface)] cursor-pointer touch-manipulation after:absolute after:-inset-2 after:content-['']"
                     initial={{ scale: 0 }}
                     animate={{ scale: 1 }}
                     exit={{ scale: 0 }}

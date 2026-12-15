@@ -1,14 +1,14 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { Highlighter, ListChecks, Loader2, Paperclip, Table2 } from "../ui/Icon";
 import { Popover, PopoverContent, PopoverTrigger, cn } from "../ui";
 import { isImage, uploadAttachment } from "./attachments";
 
 const BTN =
-  "inline-flex items-center justify-center h-7 min-w-7 px-1.5 rounded-[7px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-default";
+  "inline-flex shrink-0 items-center justify-center h-7 min-w-7 px-1.5 rounded-[7px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation disabled:opacity-40 disabled:cursor-default pointer-coarse:h-9 pointer-coarse:min-w-9 pointer-coarse:rounded-[var(--radius-row)]";
 const BTN_ON = "text-[var(--text-primary)] bg-[var(--bg-active)]";
 const MENU_ITEM =
-  "w-full flex items-center justify-between gap-3 h-8 px-2.5 rounded-[7px] text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer";
+  "w-full flex items-center justify-between gap-3 h-8 px-2.5 rounded-[7px] text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation pointer-coarse:h-10 pointer-coarse:text-[14.5px]";
 
 /** Uploads a file and says where it is served from. */
 export type UploadFn = (file: File) => Promise<{ url: string; name: string; contentType: string }>;
@@ -40,11 +40,17 @@ export function NotesToolbar({
   editor,
   onError,
   upload,
+  disabled = false,
+  trailing,
 }: {
   editor: Editor;
   onError: (msg: string) => void;
   /** Replaces the notes attachment upload. */
   upload?: UploadFn;
+  /** Formatting is off (while the raw Markdown source is shown). */
+  disabled?: boolean;
+  /** Quiet controls at the right end: the quick-insert and source toggles. */
+  trailing?: ReactNode;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -79,7 +85,14 @@ export function NotesToolbar({
   ];
 
   return (
-    <div className="flex items-center gap-0.5 px-1.5 py-1 border-b border-[var(--border-hairline)]">
+    <div className="orbit-notes-toolbar flex items-center gap-0.5 px-1.5 py-1 border-b border-[var(--border-hairline)]">
+      {/* One fieldset, so the raw source view can switch every format control off at once.
+          It scrolls sideways on a narrow phone; the trailing toggles stay pinned at the right. */}
+      <fieldset
+        disabled={disabled}
+        aria-label="Format"
+        className="orbit-notes-toolbar-scroll flex-1 min-w-0 m-0 p-0 border-0 flex items-center gap-0.5"
+      >
       <Popover open={formatOpen} onOpenChange={setFormatOpen}>
         <PopoverTrigger asChild>
           <button type="button" className={cn(BTN, "font-medium text-[13px] tracking-[-0.01em]")} title="Format" aria-label="Format">
@@ -241,6 +254,8 @@ export function NotesToolbar({
           }
         }}
       />
+      </fieldset>
+      {trailing && <div className="ml-auto shrink-0 flex items-center gap-0.5">{trailing}</div>}
     </div>
   );
 }

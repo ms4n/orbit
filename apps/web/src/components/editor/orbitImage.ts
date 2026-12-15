@@ -63,11 +63,42 @@ function visibleCaption(alt: string | null | undefined, layoutCaption: string): 
   return cleanAlt;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** A 14px line glyph (stroke paths on a 16px grid), drawn in currentColor like Orbit's icons. */
+function glyph(paths: string[]): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.4");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+const GLYPHS = {
+  alignLeft: ["M2.5 4h11", "M2.5 7h7", "M2.5 10h11", "M2.5 13h7"],
+  alignCenter: ["M2.5 4h11", "M4.5 7h7", "M2.5 10h11", "M4.5 13h7"],
+  alignRight: ["M2.5 4h11", "M6.5 7h7", "M2.5 10h11", "M6.5 13h7"],
+  expand: ["M9.5 2.5h4v4", "M13.5 2.5 9.5 6.5", "M6.5 13.5h-4v-4", "M2.5 13.5l4-4"],
+};
+
 /** Shared accessible lightbox overlay for clicking any image to inspect full size. */
 let activeLightbox: (() => void) | null = null;
 
 function openLightbox(src: string, caption: string) {
   if (activeLightbox) activeLightbox();
+  // Focus goes back to whatever opened it (the image or its zoom button).
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   const overlay = document.createElement("div");
   overlay.className = "orbit-lightbox";
@@ -116,6 +147,7 @@ function openLightbox(src: string, caption: string) {
     window.removeEventListener("keydown", onKeyDown);
     overlay.remove();
     if (activeLightbox === close) activeLightbox = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -180,12 +212,17 @@ function orbitImageView(initial: PmNode, editor: Editor, getPos: () => number | 
     );
   };
 
-  const mkBtn = (text: string, title: string, onClick: () => void) => {
+  const mkBtn = (content: string | SVGSVGElement, title: string, onClick: () => void) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "orbit-image-btn";
-    b.textContent = text;
+    if (typeof content === "string") b.textContent = content;
+    else {
+      b.classList.add("is-icon");
+      b.append(content);
+    }
     b.title = title;
+    b.setAttribute("aria-label", title);
     b.addEventListener("mousedown", (e) => e.preventDefault());
     b.addEventListener("click", (e) => {
       e.preventDefault();
@@ -200,23 +237,29 @@ function orbitImageView(initial: PmNode, editor: Editor, getPos: () => number | 
   const sizeFull = mkBtn("Full", "Full width", () => updateLayout({ width: null }));
   const sep = document.createElement("span");
   sep.className = "orbit-image-sep";
-  const alignLeft = mkBtn("L", "Align left", () => updateLayout({ align: "left" }));
-  const alignCenter = mkBtn("C", "Align center", () => updateLayout({ align: "center" }));
-  const alignRight = mkBtn("R", "Align right", () => updateLayout({ align: "right" }));
+  sep.setAttribute("aria-hidden", "true");
+  const alignLeft = mkBtn(glyph(GLYPHS.alignLeft), "Align left", () => updateLayout({ align: "left" }));
+  const alignCenter = mkBtn(glyph(GLYPHS.alignCenter), "Align center", () => updateLayout({ align: "center" }));
+  const alignRight = mkBtn(glyph(GLYPHS.alignRight), "Align right", () => updateLayout({ align: "right" }));
   const sep2 = document.createElement("span");
   sep2.className = "orbit-image-sep";
-  const zoomBtn = mkBtn("Zoom", "View full size", () => {
+  sep2.setAttribute("aria-hidden", "true");
+  const zoomBtn = mkBtn(glyph(GLYPHS.expand), "View full size", () => {
     const layout = parseImageLayout(node.attrs.title);
     openLightbox(String(node.attrs.src ?? ""), visibleCaption(node.attrs.alt, layout.caption) || String(node.attrs.alt ?? ""));
   });
 
   if (editable) {
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-label", "Image layout");
+    handle.setAttribute("aria-hidden", "true");
     bar.append(sizeSmall, sizeMed, sizeFull, sep, alignLeft, alignCenter, alignRight, sep2, zoomBtn);
     frame.append(img, fallback, bar, handle);
   } else {
     frame.append(img, fallback);
     img.tabIndex = 0;
     img.setAttribute("role", "button");
+    img.setAttribute("aria-label", "View full size");
     img.addEventListener("click", () => {
       const layout = parseImageLayout(node.attrs.title);
       openLightbox(String(node.attrs.src ?? ""), visibleCaption(node.attrs.alt, layout.caption) || String(node.attrs.alt ?? ""));
@@ -295,12 +338,16 @@ function orbitImageView(initial: PmNode, editor: Editor, getPos: () => number | 
     captionEl.hidden = !cap;
 
     if (editable) {
-      sizeSmall.dataset.active = layout.width === 320 ? "true" : "false";
-      sizeMed.dataset.active = layout.width === 520 ? "true" : "false";
-      sizeFull.dataset.active = layout.width === null ? "true" : "false";
-      alignLeft.dataset.active = layout.align === "left" ? "true" : "false";
-      alignCenter.dataset.active = layout.align === "center" ? "true" : "false";
-      alignRight.dataset.active = layout.align === "right" ? "true" : "false";
+      const mark = (b: HTMLButtonElement, on: boolean) => {
+        b.dataset.active = on ? "true" : "false";
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      };
+      mark(sizeSmall, layout.width === 320);
+      mark(sizeMed, layout.width === 520);
+      mark(sizeFull, layout.width === null);
+      mark(alignLeft, layout.align === "left");
+      mark(alignCenter, layout.align === "center");
+      mark(alignRight, layout.align === "right");
     }
   };
 
