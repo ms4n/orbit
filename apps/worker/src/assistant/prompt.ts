@@ -21,12 +21,12 @@ export interface PromptContext {
 
 const IST = "Asia/Kolkata";
 
-/** "16 Dec" and "16 Dec 2026, 3:42 pm" in India time, for report update tabs and headings. */
+/** "16 Dec" and "16 Dec 2026, 3:42 PM" in India time (as the report timeline shows it), for report update tabs and headings. */
 export function istStamps(now: Date): { day: string; dateTime: string } {
   const part = (opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: IST, ...opts }).format(now);
   const day = part({ day: "numeric", month: "short" });
   const year = part({ year: "numeric" });
-  const time = part({ hour: "numeric", minute: "2-digit", hour12: true }).replace(/\s+/g, " ").toLowerCase();
+  const time = part({ hour: "numeric", minute: "2-digit", hour12: true }).replace(/\s+/g, " ").toUpperCase();
   return { day, dateTime: `${day} ${year}, ${time}` };
 }
 
