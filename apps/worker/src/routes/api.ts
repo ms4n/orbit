@@ -139,8 +139,8 @@ apiRoutes.delete("/tasks/:id/permanent", async (c) => {
   return c.json({ ok: true });
 });
 
-// Task pages: extra Markdown tabs after a task's notes. Each change bumps
-// the task's version and updatedAt, like any task edit.
+// Task pages: extra Markdown tabs after a task's notes. Each change touches
+// the task's updatedAt (not its version: see TaskService.touchTaskForPages).
 apiRoutes.post("/tasks/:id/pages", zValidator("json", createTaskPageSchema), async (c) => {
   const svc = new TaskService(c.get("db"));
   return c.json({ page: await svc.addPage(c.req.param("id"), c.req.valid("json"), "manual") }, 201);

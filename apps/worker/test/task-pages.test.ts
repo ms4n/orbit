@@ -214,29 +214,35 @@ describe("task pages", { skip }, () => {
     assert.equal(mine!.pages.length, 1);
   });
 
-  test("page changes bump the task's version and updatedAt", async () => {
+  test("page changes touch updatedAt but leave the task's version alone", async () => {
     const task = await newTask();
     assert.equal(task.version, 1);
     const page = (await addPage(task.id, { title: "A" })).json!.page as TaskPage;
     let t = (await getTask(task.id))!;
-    assert.equal(t.version, 2);
-    assert.ok(t.updatedAt >= task.updatedAt);
+    assert.equal(t.version, 1);
+    assert.ok(t.updatedAt > task.updatedAt);
 
+    const touched = t.updatedAt;
     await call("PATCH", `/api/v1/tasks/${task.id}/pages/${page.id}`, { body: { body: "b" } });
     t = (await getTask(task.id))!;
-    assert.equal(t.version, 3);
+    assert.equal(t.version, 1);
+    assert.ok(t.updatedAt > touched);
     await call("DELETE", `/api/v1/tasks/${task.id}/pages/${page.id}`);
-    t = (await getTask(task.id))!;
-    assert.equal(t.version, 4);
+    assert.equal((await getTask(task.id))!.version, 1);
+  });
 
-    // A stale version on a task edit is a conflict now.
-    const stale = await call("PATCH", `/api/v1/tasks/${task.id}`, { body: { title: "x", version: 1 } });
-    assert.equal(stale.status, 409);
-    // A failed page change (duplicate) leaves the version alone.
-    await addPage(task.id, { title: "Dup" });
+  test("a task edit with the version read before a tab edit still saves", async () => {
+    const task = await newTask("Edit after tab");
+    const page = (await addPage(task.id, { title: "Draft" })).json!.page as TaskPage;
     const before = (await getTask(task.id))!.version;
-    assert.equal((await addPage(task.id, { title: "dup" })).status, 400);
-    assert.equal((await getTask(task.id))!.version, before);
+    const edit = await call("PATCH", `/api/v1/tasks/${task.id}/pages/${page.id}`, { body: { body: "typed" } });
+    assert.equal(edit.status, 200);
+    const res = await call("PATCH", `/api/v1/tasks/${task.id}`, { body: { priority: 2, version: before } });
+    assert.equal(res.status, 200, res.text);
+    assert.equal((res.json!.task as Task).priority, 2);
+    // A real conflict is still one.
+    const stale = await call("PATCH", `/api/v1/tasks/${task.id}`, { body: { priority: 1, version: before } });
+    assert.equal(stale.status, 409);
   });
 
   test("every task response carries pages: bootstrap, list, update, complete, search", async () => {

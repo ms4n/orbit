@@ -590,11 +590,11 @@ export function useOrbitData() {
   });
 
   // ---- Task pages (extra tabs after the notes) ------------------------------
-  // The server bumps the task's version on each change; the cached task
-  // follows (+1), so the next edit of the task doesn't trip the conflict check.
+  // A page change never bumps the task's version (the server only touches
+  // updatedAt), so the next edit of the task's own fields can't conflict.
 
-  /** Applies a page change to the cached task, optionally bumping its version. */
-  const patchTaskPages = (taskId: string, fn: (pages: TaskPage[]) => TaskPage[], bump: boolean) => {
+  /** Applies a page change to the cached task. */
+  const patchTaskPages = (taskId: string, fn: (pages: TaskPage[]) => TaskPage[]) => {
     qc.setQueryData<BootstrapPayload>(BOOTSTRAP_KEY, (prev) =>
       prev
         ? {
@@ -604,7 +604,6 @@ export function useOrbitData() {
                 ? {
                     ...t,
                     pages: fn(t.pages ?? []),
-                    ...(bump ? { version: t.version + 1, updatedAt: new Date().toISOString() } : {}),
                   }
                 : t
             ),
@@ -619,7 +618,7 @@ export function useOrbitData() {
   const addTaskPage = useMutation({
     mutationFn: ({ taskId, input }: { taskId: string; input: CreateTaskPageInput }) => api.addTaskPage(taskId, input),
     onSuccess: ({ page }, { taskId }) => {
-      patchTaskPages(taskId, (pages) => sortPages([...pages.filter((p) => p.id !== page.id), page]), true);
+      patchTaskPages(taskId, (pages) => sortPages([...pages.filter((p) => p.id !== page.id), page]));
       announceTasksChanged();
     },
   });
@@ -632,12 +631,12 @@ export function useOrbitData() {
       const bodyOnly = input.title === undefined && input.sortOrder === undefined;
       if (!bodyOnly) await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
       const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
-      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === pageId ? { ...p, ...input } : p))), false);
+      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === pageId ? { ...p, ...input } : p))));
       return { prev, bodyOnly };
     },
     onSuccess: (res, { taskId }) => {
       if (!res || !("page" in res)) return;
-      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === res.page.id ? res.page : p))), true);
+      patchTaskPages(taskId, (pages) => sortPages(pages.map((p) => (p.id === res.page.id ? res.page : p))));
       announceTasksChanged();
     },
     onError: (_err, _vars, ctx) => {
@@ -652,11 +651,10 @@ export function useOrbitData() {
     onMutate: async ({ taskId, pageId }) => {
       await qc.cancelQueries({ queryKey: BOOTSTRAP_KEY });
       const prev = qc.getQueryData<BootstrapPayload>(BOOTSTRAP_KEY);
-      patchTaskPages(taskId, (pages) => pages.filter((p) => p.id !== pageId), false);
+      patchTaskPages(taskId, (pages) => pages.filter((p) => p.id !== pageId));
       return { prev };
     },
     onSuccess: (_res, { taskId }) => {
-      patchTaskPages(taskId, (pages) => pages, navigator.onLine);
       announceTasksChanged();
     },
     onError: (_err, _vars, ctx) => {

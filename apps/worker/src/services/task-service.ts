@@ -566,17 +566,19 @@ export class TaskService {
   }
 
   // Pages: extra Markdown tabs after a task's notes. Each change locks the
-  // task row, so the tab limit and title check can't race, and bumps the
-  // task's version and updatedAt, so other devices see the task changed.
+  // task row, so the tab limit and title check can't race, and touches the
+  // task's updatedAt, so other devices see the task changed. The version is
+  // left alone: a tab autosave must not make the next edit of the task's own
+  // fields a conflict (tab text is last-write-wins, like the notes).
 
   /**
-   * Locks this account's task row (not in Trash) for the rest of `tx`, bumps
-   * its version and updatedAt, and returns it. 404 when there is no such task.
+   * Locks this account's task row (not in Trash) for the rest of `tx`, sets
+   * its updatedAt, and returns it. 404 when there is no such task.
    */
   private async touchTaskForPages(tx: AccountDb, taskId: string, now: string) {
     const [row] = await tx.select(tasks, eq(tasks.id, taskId), isNull(tasks.deletedAt)).limit(1).for("update");
     if (!row) throw new HttpError(404, "Task not found");
-    await tx.update(tasks, { version: row.version + 1, updatedAt: now }, eq(tasks.id, taskId));
+    await tx.update(tasks, { updatedAt: now }, eq(tasks.id, taskId));
     return row;
   }
 
