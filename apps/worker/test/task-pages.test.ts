@@ -166,6 +166,12 @@ describe("task pages", { skip }, () => {
     const self = await call("PATCH", `/api/v1/tasks/${task.id}/pages/${other.id}`, { body: { title: "OTHER" } });
     assert.equal(self.status, 200, self.text);
 
+    // Case folds ASCII only, like lower() on COLLATE "C": "Über" and "über" are two tabs,
+    // and "ÜBER" is the same as "Über".
+    assert.equal((await addPage(task.id, { title: "Über" })).status, 201);
+    assert.equal((await addPage(task.id, { title: "über" })).status, 201);
+    assert.equal((await addPage(task.id, { title: "ÜBER" })).status, 400);
+
     // The same title on another task is fine.
     const task2 = await newTask();
     assert.equal((await addPage(task2.id, { title: "Notes 2" })).status, 201);
@@ -392,6 +398,15 @@ describe("task pages", { skip }, () => {
 
     const dup = await rpc("add_task_page", { task: task.id, title: "PLAN", body: "x" });
     assert.equal(dup.isError, true);
+    // Found by title the way the index compares them (ASCII case only).
+    await rpc("add_task_page", { task: task.id, title: "Über", body: "upper" });
+    await rpc("add_task_page", { task: task.id, title: "über", body: "lower" });
+    const byFold = await rpc("update_task_page", { task: task.id, page: "ÜBER", body: "upper 2" });
+    assert.equal(byFold.isError, false, byFold.text);
+    assert.equal((JSON.parse(byFold.text) as TaskPage).title, "Über");
+    const exact = await rpc("update_task_page", { task: task.id, page: "über", body: "lower 2" });
+    assert.equal((JSON.parse(exact.text) as TaskPage).title, "über");
+
     const missing = await rpc("update_task_page", { task: task.id, page: "nope", body: "x" });
     assert.equal(missing.isError, true);
   });

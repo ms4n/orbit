@@ -667,7 +667,7 @@ export class TaskService {
     const task = await this.getTaskById(taskId);
     if (!task) throw new HttpError(404, "Task not found");
     const r = ref.trim();
-    const page = task.pages.find((p) => p.id === r) ?? task.pages.find((p) => p.title.toLowerCase() === r.toLowerCase());
+    const page = task.pages.find((p) => p.id === r) ?? task.pages.find((p) => foldTitle(p.title) === foldTitle(r));
     if (!page) throw new HttpError(404, `The task has no tab "${r}".`);
     return page;
   }
@@ -683,7 +683,7 @@ export class TaskService {
     const rows: Omit<typeof taskPages.$inferInsert, "userId">[] = [];
     for (const p of pages) {
       const title = p.title.trim();
-      const key = title.toLowerCase();
+      const key = foldTitle(title);
       if (!title || seen.has(key) || rows.length >= MAX_TASK_PAGES) continue;
       seen.add(key);
       rows.push({
@@ -725,6 +725,15 @@ export class TaskService {
 
     return rows.map((r) => ({ ...toTask(r), labels: map.get(r.id) ?? [], pages: pagesByTask.get(r.id) ?? [] }));
   }
+}
+
+/**
+ * Tab titles compare like the unique index on (task_id, lower(title)): on
+ * COLLATE "C" text, Postgres lower() folds ASCII letters only, so "Über" and
+ * "über" are different titles. JS toLowerCase() would fold both; this doesn't.
+ */
+export function foldTitle(title: string): string {
+  return title.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
 /** The unique index on (task_id, lower(title)) caught a clash the check missed: a 400, not a 500. */
