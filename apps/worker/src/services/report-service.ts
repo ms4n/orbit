@@ -433,7 +433,17 @@ export class ReportService {
         if (input.hiddenFromPublic !== undefined) set.hiddenFromPublic = input.hiddenFromPublic ? 1 : 0;
         if (project !== undefined) {
           set.projectId = project?.id ?? null;
-          if (!opts.byPerson && project?.isPublic && project.id !== row.projectId) set.hiddenFromPublic = 1;
+          if (!opts.byPerson && project && project.id !== row.projectId) {
+            // Read the flag under a share lock: a project made public at this
+            // moment waits for this commit, so the move can't slip past the rule.
+            const [target] = await tx
+              .select({ isPublic: reportProjects.isPublic })
+              .from(reportProjects)
+              .where(eq(reportProjects.id, project.id))
+              .for("share");
+            if (!target) throw new HttpError(400, `Project "${project.name}" no longer exists.`);
+            if (target.isPublic) set.hiddenFromPublic = 1;
+          }
         }
         // Belt and braces: whatever the input, a token or MCP never un-hides a report.
         if (!opts.byPerson && row.hiddenFromPublic === 1) delete set.hiddenFromPublic;
