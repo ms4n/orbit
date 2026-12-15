@@ -36,6 +36,14 @@ Other scripts: `pnpm typecheck`, `pnpm build` (shared, web, then the server bund
 2. Point your MCP client at `https://<your-orbit-domain>/mcp` (Streamable HTTP) with header `Authorization: Bearer <token>`.
 3. All 12 core tools (`create_task`, `list_tasks`, `get_daily_agenda`, `update_task`, `complete_task`, `reschedule_task`, `search_tasks`, `delete_task`, `list_projects`, `create_project`, `list_labels`, `run_view`) execute through the same `TaskService` / `ProjectService` and log to `activity_log` with `source: "mcp"`.
 
+## Reports API (bug reports and feature requests)
+
+Other services and AI agents can file and maintain reports with a reports-only service key (**Settings > Reports > API key**):
+
+- Guide: [`docs/reports-api.md`](docs/reports-api.md), served at `/docs/reports-api.md`
+- Writing rules for services and agents: [`docs/reports-writing-guide.md`](docs/reports-writing-guide.md), served at `/docs/reports-writing-guide.md`
+- OpenAPI 3.1 spec: [`docs/reports-openapi.json`](docs/reports-openapi.json), served at `/api/v1/reports/openapi.json`; `/llms.txt` lists all three
+
 ## macOS Desktop App (Tauri v2)
 
 ```bash
