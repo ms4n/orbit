@@ -104,7 +104,20 @@ export function useReports(enabled = true) {
     mutationFn: ({ reportId, pageId }: { reportId: string; pageId: string }) => reportsApi.deletePage(reportId, pageId),
     onMutate: async ({ reportId, pageId }) => {
       await qc.cancelQueries({ queryKey: REPORTS_KEY });
-      return { prev: patchPages(reportId, (pages) => pages.filter((p) => p.id !== pageId)) };
+      // A deleted pinned page leaves Overview as the readme.
+      const prev = patchCache((d) => ({
+        ...d,
+        reports: d.reports.map((r) =>
+          r.id === reportId
+            ? {
+                ...r,
+                pages: (r.pages ?? []).filter((p) => p.id !== pageId),
+                pinnedPageId: r.pinnedPageId === pageId ? null : (r.pinnedPageId ?? null),
+              }
+            : r
+        ),
+      }));
+      return { prev };
     },
     onError: rollback,
   });
