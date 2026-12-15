@@ -206,7 +206,7 @@ export class TaskService {
 
     if (params.projectId) {
       conditions.push(eq(tasks.projectId, params.projectId));
-      if (params.view !== "completed") conditions.push(ne(tasks.status, "completed"));
+      conditions.push(params.view === "completed" ? eq(tasks.status, "completed") : ne(tasks.status, "completed"));
     } else if (params.view === "completed") {
       conditions.push(eq(tasks.status, "completed"));
     } else {
@@ -359,36 +359,45 @@ export class TaskService {
           ? null
           : existing.completedAt;
 
-    await this.db.update(
-      tasks,
-      {
-        title: input.title ?? existing.title,
-        description: input.description !== undefined ? input.description : existing.description,
-        status: nextStatus,
-        priority: input.priority ?? existing.priority,
-        projectId: input.projectId !== undefined ? input.projectId : existing.projectId,
-        categoryId: input.categoryId !== undefined ? input.categoryId : existing.categoryId,
-        sectionId: input.sectionId !== undefined ? input.sectionId : existing.sectionId,
-        parentTaskId: input.parentTaskId !== undefined ? input.parentTaskId : existing.parentTaskId,
-        scheduledDate:
-          input.scheduledDate !== undefined ? input.scheduledDate : existing.scheduledDate,
-        scheduledTime:
-          input.scheduledTime !== undefined ? input.scheduledTime : existing.scheduledTime,
-        deadline: input.deadline !== undefined ? input.deadline : existing.deadline,
-        estimatedMinutes:
-          input.estimatedMinutes !== undefined
-            ? input.estimatedMinutes
-            : existing.estimatedMinutes,
-        externalUrl: input.externalUrl !== undefined ? input.externalUrl : existing.externalUrl,
-        recurrenceRule:
-          input.recurrenceRule !== undefined ? input.recurrenceRule : existing.recurrenceRule,
-        sortOrder: input.sortOrder ?? existing.sortOrder,
-        version: existing.version + 1,
-        updatedAt: now,
-        completedAt,
-      },
-      eq(tasks.id, id)
-    );
+    // The version can change during reference checks. Check it again in the
+    // same SQL statement that writes the note, before replacing any labels.
+    const written = await this.db
+      .update(
+        tasks,
+        {
+          title: input.title ?? existing.title,
+          description: input.description !== undefined ? input.description : existing.description,
+          status: nextStatus,
+          priority: input.priority ?? existing.priority,
+          projectId: input.projectId !== undefined ? input.projectId : existing.projectId,
+          categoryId: input.categoryId !== undefined ? input.categoryId : existing.categoryId,
+          sectionId: input.sectionId !== undefined ? input.sectionId : existing.sectionId,
+          parentTaskId: input.parentTaskId !== undefined ? input.parentTaskId : existing.parentTaskId,
+          scheduledDate:
+            input.scheduledDate !== undefined ? input.scheduledDate : existing.scheduledDate,
+          scheduledTime:
+            input.scheduledTime !== undefined ? input.scheduledTime : existing.scheduledTime,
+          deadline: input.deadline !== undefined ? input.deadline : existing.deadline,
+          estimatedMinutes:
+            input.estimatedMinutes !== undefined
+              ? input.estimatedMinutes
+              : existing.estimatedMinutes,
+          externalUrl: input.externalUrl !== undefined ? input.externalUrl : existing.externalUrl,
+          recurrenceRule:
+            input.recurrenceRule !== undefined ? input.recurrenceRule : existing.recurrenceRule,
+          sortOrder: input.sortOrder ?? existing.sortOrder,
+          version: existing.version + 1,
+          updatedAt: now,
+          completedAt,
+        },
+        eq(tasks.id, id),
+        isNull(tasks.deletedAt),
+        !input.force && input.version !== undefined ? eq(tasks.version, input.version) : undefined
+      )
+      .returning({ id: tasks.id });
+    if (written.length === 0) {
+      throw new HttpError(409, "Version conflict: task was modified on another device");
+    }
 
     if (input.labelIds !== undefined) {
       await this.db.delete(taskLabels, eq(taskLabels.taskId, id));

@@ -1,6 +1,6 @@
-# Orbit — Personal Task OS (Full P0 & P1 Implementation, v2.0)
+# Orbit
 
-Airy, pre-Liquid Glass macOS-inspired Personal Task OS built on React 19 + Vite (PWA), Tailwind CSS v4, Radix UI, a Hono server on Node with Postgres (Drizzle ORM) and S3 for files, and a Tauri v2 macOS desktop wrapper. It ran on Cloudflare Workers (D1, R2) until the Postgres port; see "Moving off Cloudflare" below.
+Airy, pre-Liquid Glass macOS-inspired Personal Task OS built on React 19 + Vite (PWA), Tailwind CSS v4, Radix UI, a Hono server on Node with Postgres (Drizzle ORM) and S3 for files, a Tauri v2 macOS desktop wrapper, and a native Rust GPUI desktop client (`apps/desktop-gpui`). It ran on Cloudflare Workers (D1, R2) until the Postgres port; see "Moving off Cloudflare" below.
 
 ## Repository Layout
 
@@ -9,7 +9,8 @@ orbit/
 ├── apps/
 │   ├── web/          # React 19 + Vite PWA + Orbit Design System (components/ui)
 │   ├── worker/       # Hono API on Node: Postgres (Drizzle), OAuth, /mcp, reminder cron, S3 files
-│   └── desktop/      # Tauri v2 macOS wrapper (native vibrancy + Option+Space)
+│   ├── desktop/      # Tauri v2 macOS wrapper (native vibrancy + Option+Space)
+│   └── desktop-gpui/ # Native Rust GPUI desktop client (separate from Tauri)
 ├── packages/
 │   └── shared/       # Zod schemas, Quick Capture parser, Recurrence, Filter AST, Linear URL parser
 ├── migrations-pg/    # Postgres migrations (pnpm db:migrate)
@@ -20,7 +21,7 @@ orbit/
 └── docker-compose.example.yml
 ```
 
-## Quick Start (Local Development)
+## Web development
 
 1. Install dependencies: `pnpm install`
 2. Start a local Postgres: `pnpm dev:db` (Homebrew `postgresql@16`; it prints the `DATABASE_URL`). Docker works too: `docker run -d -p 5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=orbit postgres:16`.
@@ -29,6 +30,13 @@ orbit/
 5. Run tests and the dev servers: `pnpm test`, then `pnpm dev` (API on :8787, Vite on :5173 proxying `/api`, `/auth`, `/mcp` and `/.well-known` to it).
 
 Other scripts: `pnpm typecheck`, `pnpm build` (shared, web, then the server bundle in `apps/worker/dist`), `pnpm start` (the built server, which also serves `apps/web/dist`).
+
+## Native Desktop App (GPUI)
+
+- Lives in `apps/desktop-gpui/` (separate from the Tauri wrapper in `apps/desktop/`).
+- Defaults to `https://orbit.liwip.com` (override with `ORBIT_API_URL`).
+- On macOS, see [`apps/desktop-gpui/MACOS.md`](apps/desktop-gpui/MACOS.md); on Linux, see [`apps/desktop-gpui/README.md`](apps/desktop-gpui/README.md).
+- Hosted sign-in uses `/auth/desktop` and Postgres migration `migrations-pg/0004_desktop_login.sql` (see [`apps/desktop-gpui/AUTH.md`](apps/desktop-gpui/AUTH.md)).
 
 ## Connecting Claude Code / Cursor via MCP (`/mcp`)
 
