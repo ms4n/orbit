@@ -21,6 +21,7 @@ import {
 import type { AppBindings } from "../env";
 import { requireAuth } from "../middleware/auth";
 import { idempotencyMiddleware } from "../middleware/idempotency";
+import { stripNulFromBody } from "../middleware/request-limits";
 import { ProjectService } from "../services/project-service";
 import { HttpError, TaskService } from "../services/task-service";
 import { CategoryService } from "../services/category-service";
@@ -294,7 +295,8 @@ apiRoutes.get("/export", async (c) => {
   });
 });
 
-apiRoutes.post("/import", zValidator("json", importPayloadSchema), async (c) => {
+// Up to 10 MB, so the global NUL cleaning skips it (it runs before sign-in); cleaned here.
+apiRoutes.post("/import", stripNulFromBody, zValidator("json", importPayloadSchema), async (c) => {
   const svc = new ProjectService(c.get("db"));
   return c.json(await svc.importWorkspace(c.req.valid("json")));
 });

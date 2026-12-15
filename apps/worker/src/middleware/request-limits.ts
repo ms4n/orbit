@@ -1,4 +1,5 @@
 import { createMiddleware } from "hono/factory";
+import type { Context } from "hono";
 import type { AppBindings } from "../env";
 import { MAX_AUDIO_BYTES, MAX_COMMAND_BYTES } from "../routes/assistant";
 import { MAX_ATTACHMENT_BYTES } from "../routes/attachments";
@@ -70,45 +71,73 @@ export const requestBodyLimit = createMiddleware<AppBindings>(async (c, next) =>
   if (over) c.res = c.json(tooLarge(max), 413);
 });
 
-/** Drops U+0000 from every string in parsed JSON: Postgres text can't hold it (SQLite could). */
-function withoutNul(value: unknown): unknown {
-  if (typeof value === "string") return value.replaceAll("\u0000", "");
-  if (Array.isArray(value)) return value.map(withoutNul);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k.replaceAll("\u0000", ""), withoutNul(v)]));
+const NUL_IN_BODY = "The request contains a NUL character.";
+
+class NulInKey extends Error {}
+
+/**
+ * JSON.parse that drops U+0000 from every string value (Postgres text can't
+ * hold it; SQLite could). A key with one is refused: throws NulInKey.
+ */
+export function parseJsonWithoutNul(text: string): unknown {
+  return JSON.parse(text, (key, value) => {
+    if (key.includes("\u0000")) throw new NulInKey();
+    return typeof value === "string" ? value.replaceAll("\u0000", "") : value;
+  });
+}
+
+/**
+ * Cleans NUL characters out of a JSON body before any route parses it.
+ * Routes parse with c.req.json(), which ignores Content-Type, so besides
+ * JSON this covers text/plain and no Content-Type when the body looks like
+ * JSON. Returns the response to answer with instead, if any.
+ */
+async function cleanJsonBody(c: Context<AppBindings>): Promise<Response | undefined> {
+  const type = (c.req.header("Content-Type") ?? "").toLowerCase();
+  const declaredJson = type.includes("json");
+  if (!declaredJson && type !== "" && !type.startsWith("text/plain")) return;
+  let text: string;
+  try {
+    text = await c.req.text();
+  } catch (err) {
+    if (err instanceof BodyTooLarge || (err instanceof Error && err.cause instanceof BodyTooLarge)) {
+      return c.json(tooLarge(bodyLimitFor(c.req.method, c.req.path)), 413);
+    }
+    throw err;
   }
-  return value;
+  // In JSON a NUL can only appear escaped, as \u0000.
+  if (!text.includes("\\u0000")) return;
+  if (!declaredJson && !/^\s*[[{]/.test(text)) return;
+  let cleaned: string;
+  try {
+    cleaned = JSON.stringify(parseJsonWithoutNul(text));
+  } catch (err) {
+    // Not valid JSON: the route answers its usual 400.
+    if (err instanceof SyntaxError) return;
+    // A NUL in a key, or anything else (nesting too deep): never let the NUL through.
+    return c.json({ error: NUL_IN_BODY }, 400);
+  }
+  // Later c.req.json() / c.req.text() calls read this instead of the raw body.
+  // (Hono keeps promises in bodyCache, though its type says string.)
+  (c.req.bodyCache as Record<string, unknown>).text = Promise.resolve(cleaned);
 }
 
 /**
  * NUL characters: refused in the URL (a path or query value with %00 would
  * only fail later, in the database), stripped from JSON bodies. Runs after
  * requestBodyLimit, so the read is capped.
+ *
+ * Runs before sign-in, so it never buffers the big bodies (routes over 1 MB:
+ * the workspace import and uploads). Uploads can't carry a NUL into a text
+ * column (files are bytes, base64 has none, file names are sanitized); the
+ * import cleans its body itself, after sign-in, with stripNulFromBody.
  */
 export const stripNul = createMiddleware<AppBindings>(async (c, next) => {
   if (/%00/i.test(c.req.url)) return c.json({ error: "The URL contains a NUL character." }, 400);
-  if (c.req.method === "GET" || c.req.method === "HEAD") return next();
-  if (!(c.req.header("Content-Type") ?? "").toLowerCase().includes("application/json")) return next();
-  let text: string;
-  try {
-    text = await c.req.text();
-  } catch (err) {
-    if (err instanceof BodyTooLarge || (err instanceof Error && err.cause instanceof BodyTooLarge)) {
-      const max = bodyLimitFor(c.req.method, c.req.path);
-      return c.json(tooLarge(max), 413);
-    }
-    throw err;
-  }
-  // In JSON a NUL can only appear escaped, as \u0000.
-  if (text.includes("\\u0000")) {
-    try {
-      const cleaned = JSON.stringify(withoutNul(JSON.parse(text)));
-      // Later c.req.json() / c.req.text() calls read this instead of the raw body.
-      // (Hono keeps promises in bodyCache, though its type says string.)
-      (c.req.bodyCache as Record<string, unknown>).text = Promise.resolve(cleaned);
-    } catch {
-      // Not valid JSON: the route answers its usual 400.
-    }
-  }
-  return next();
+  if (c.req.method === "GET" || c.req.method === "HEAD" || c.req.method === "OPTIONS") return next();
+  if (bodyLimitFor(c.req.method, c.req.path) > MB) return next();
+  return (await cleanJsonBody(c)) ?? next();
 });
+
+/** stripNul's body cleaning, for a route over 1 MB that takes JSON; put it after requireAuth. */
+export const stripNulFromBody = createMiddleware<AppBindings>(async (c, next) => (await cleanJsonBody(c)) ?? next());

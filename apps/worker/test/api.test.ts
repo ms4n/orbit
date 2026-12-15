@@ -337,4 +337,56 @@ describe("api", { skip }, () => {
       assert.equal((shown.json!.report as { hiddenFromPublic: boolean }).hiddenFromPublic, false);
     });
   });
+
+  describe("NUL characters", () => {
+    test("are stripped from JSON strings", async () => {
+      const res = await call("POST", "/api/v1/tasks", {
+        raw: '{"title":"mi\\u0000lk","categoryId":null}',
+        headers: { "Content-Type": "application/json" },
+      });
+      assert.equal(res.status, 201, res.text);
+      assert.equal((res.json!.task as { title: string }).title, "milk");
+    });
+
+    test("are stripped from JSON sent as text/plain or with no Content-Type", async () => {
+      const body = `{"email":"${OWNER.replace("@", "\\u0000@")}"}`;
+      const plain = await call("POST", "/auth/switch", { raw: body, headers: { "Content-Type": "text/plain" } });
+      assert.equal(plain.status, 200, plain.text);
+      // A byte body gets no Content-Type from fetch.
+      const untyped = await call("POST", "/auth/switch", { raw: new TextEncoder().encode(body) });
+      assert.equal(untyped.status, 200, untyped.text);
+    });
+
+    test("in a key, the request is refused", async () => {
+      const res = await call("POST", "/api/v1/tasks", {
+        raw: '{"title":"x","a\\u0000b":1}',
+        headers: { "Content-Type": "application/json" },
+      });
+      assert.equal(res.status, 400);
+      assert.deepEqual(res.json, { error: "The request contains a NUL character." });
+    });
+
+    test("invalid JSON still gets the route's own 400", async () => {
+      const res = await call("POST", "/auth/switch", {
+        raw: '{"email":"x\\u0000"',
+        headers: { "Content-Type": "application/json" },
+      });
+      assert.equal(res.status, 400);
+      assert.deepEqual(res.json, { error: "Send the email of the account to switch to." });
+    });
+
+    test("the workspace import (over 1 MB) is cleaned after sign-in", async () => {
+      const name = `Imported ${crypto.randomUUID().slice(0, 8)}`;
+      const raw = JSON.stringify({ dryRun: false, projects: [{ name: name.replace(" ", "\u0000 ") }] });
+      const res = await call("POST", "/api/v1/import", { raw, headers: { "Content-Type": "application/json" } });
+      assert.equal(res.status, 200, res.text);
+      const projects = await call("GET", "/api/v1/projects", { origin: false });
+      assert.ok((projects.json!.projects as { name: string }[]).some((p) => p.name === name));
+      const key = await call("POST", "/api/v1/import", {
+        raw: '{"dryRun":true,"a\\u0000":1}',
+        headers: { "Content-Type": "application/json" },
+      });
+      assert.equal(key.status, 400);
+    });
+  });
 });
