@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, ne, sql, type SQL } from "drizzle-orm";
 import type { ZodError } from "zod";
 import {
   REPORT_STATUSES,
@@ -18,6 +18,7 @@ import {
   type ReportType,
   type ReportUser,
   type ReportWebhookEvent,
+  type SimilarReportMatch,
   type UpdateReportInput,
   type UpdateReportPageInput,
   type UpdateReportProjectInput,
@@ -26,15 +27,27 @@ import type { Env } from "../env";
 import { allowedEmails, devBypassAccounts, isDevBypass } from "../accounts";
 import { reportOwners, reportPages, reportProjects, reportSettings, reportStatusEvents, reports } from "../db/schema";
 import { isUniqueViolation, READ_SNAPSHOT, type Db, type Executor } from "../db/client";
+import { waitUntil } from "../runtime/background";
 import { HttpError, nextSortOrder } from "./task-service";
 import { CATEGORY_COLORS } from "./category-service";
+import {
+  EMBEDDING_MODEL,
+  cosineSimilarity,
+  embeddingTextForReport,
+  fetchOpenAiEmbedding,
+  lexicalSimilarity,
+  refreshReportEmbedding,
+  type EmbeddingFetcher,
+} from "./report-embeddings";
 
 type ReportRow = typeof reports.$inferSelect;
 type ProjectRow = typeof reportProjects.$inferSelect;
 type PageRow = typeof reportPages.$inferSelect;
 type EventRow = typeof reportStatusEvents.$inferSelect;
 
-type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL">;
+type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL"> & {
+  OPENAI_API_KEY?: string;
+};
 
 /** A webhook event before the sender adds actor, url and sentAt. */
 export type ReportEventDraft = Pick<ReportWebhookEvent, "event" | "report" | "previous">;
@@ -55,6 +68,16 @@ export interface ReportFilters {
   project?: string;
   /** Owner email. */
   owner?: string;
+  /** Free-text search across number, title, body, tabs, reporter, and target. */
+  q?: string;
+  /** Case-insensitive match against reporter name. */
+  reporter?: string;
+  /** Filter by needsInfo flag ("true" / "false" or boolean). */
+  needsInfo?: boolean;
+  /** ISO date or timestamp: only reports updated at or after this instant. */
+  updatedSince?: string;
+  /** ISO date or timestamp: only Done reports completed at or after this instant. */
+  completedSince?: string;
 }
 
 /** Where screenshots live for signed-in users, and the same file on the public board. */
@@ -109,6 +132,8 @@ function toReport(row: ReportRow, owners: string[], pages: PageRow[], events: Ev
     reporter: row.reporter,
     source: row.source,
     hiddenFromPublic: row.hiddenFromPublic === 1,
+    needsInfo: row.needsInfo === 1,
+    target: row.target ?? null,
     pinnedPageId: row.pinnedPageId,
     sortOrder: row.sortOrder,
     createdBy: row.createdBy,
@@ -293,6 +318,17 @@ export class ReportService {
         .where(eq(reportOwners.email, filters.owner.trim().toLowerCase()));
       conds.push(inArray(reports.id, owned));
     }
+    if (filters.needsInfo !== undefined) {
+      conds.push(eq(reports.needsInfo, filters.needsInfo ? 1 : 0));
+    }
+    const updatedSinceIso = filters.updatedSince ? parseSinceIso(filters.updatedSince, "updatedSince") : null;
+    if (updatedSinceIso) {
+      conds.push(gte(reports.updatedAt, updatedSinceIso));
+    }
+    const completedSinceIso = filters.completedSince ? parseSinceIso(filters.completedSince, "completedSince") : null;
+    if (completedSinceIso) {
+      conds.push(eq(reports.status, "done"));
+    }
     // One shared board, small enough to read the owner table whole.
     const [rows, ownerRows, pageRows, eventRows] = await this.#db.transaction(
       async (tx) =>
@@ -311,7 +347,7 @@ export class ReportService {
     const owners = groupBy(ownerRows, (o) => o.reportId);
     const pages = groupBy(pageRows, (p) => p.reportId);
     const events = groupBy(eventRows, (e) => e.reportId);
-    return rows.map((r) =>
+    let list = rows.map((r) =>
       toReport(
         r,
         (owners.get(r.id) ?? []).map((o) => o.email),
@@ -319,6 +355,154 @@ export class ReportService {
         events.get(r.id) ?? []
       )
     );
+    if (completedSinceIso) {
+      list = list.filter((r) => {
+        if (r.status !== "done") return false;
+        if (r.statusChangedAt >= completedSinceIso) return true;
+        return (r.timeline ?? []).some((e) => e.status === "done" && e.at >= completedSinceIso);
+      });
+    }
+    const reporterNeedle = filters.reporter?.trim().toLowerCase();
+    if (reporterNeedle) {
+      list = list.filter((r) => (r.reporter ?? "").toLowerCase().includes(reporterNeedle));
+    }
+    const queryNeedle = filters.q?.trim().toLowerCase();
+    if (queryNeedle) {
+      const refNum = queryNeedle.replace(/^#/, "");
+      const words = queryNeedle.split(/\s+/).filter(Boolean);
+      list = list.filter((r) => {
+        if (String(r.number) === refNum) return true;
+        const haystack = [
+          r.title,
+          r.body,
+          r.reporter ?? "",
+          r.target ?? "",
+          ...r.pages.flatMap((p) => [p.title, p.body]),
+        ]
+          .join("\n")
+          .toLowerCase();
+        return words.every((w) => haystack.includes(w));
+      });
+    }
+    return list;
+  }
+
+  /**
+   * Hybrid semantic + lexical duplicate search.
+   * Uses OpenAI text-embedding-3-small (512 dims, stored in reports.embedding)
+   * when OPENAI_API_KEY is configured, and degrades cleanly to lexical scoring
+   * whenever embeddings are unavailable.
+   */
+  async findSimilar(
+    params: { query: string; type?: string; project?: string; limit?: number; minScore?: number },
+    opts?: { embed?: EmbeddingFetcher }
+  ): Promise<SimilarReportMatch[]> {
+    const query = params.query.trim();
+    if (query.length < 2) return [];
+    const limit = Math.min(Math.max(params.limit ?? 5, 1), 10);
+
+    const conds: SQL[] = [];
+    if (params.type) {
+      if (!(REPORT_TYPES as readonly string[]).includes(params.type)) {
+        throw new HttpError(400, `Unknown type "${params.type}". Use one of: ${REPORT_TYPES.join(", ")}.`);
+      }
+      conds.push(eq(reports.type, params.type));
+    }
+    if (params.project) {
+      conds.push(eq(reports.projectId, (await this.resolveProject(params.project)).id));
+    }
+
+    const [rows, projectRows, ownerRows, pageRows, eventRows] = await this.#db.transaction(
+      async (tx) =>
+        [
+          await tx
+            .select()
+            .from(reports)
+            .where(and(...conds))
+            .orderBy(desc(reports.updatedAt)),
+          await tx.select().from(reportProjects),
+          await tx.select().from(reportOwners),
+          await tx.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
+          await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.seq)),
+        ] as const,
+      READ_SNAPSHOT
+    );
+    if (rows.length === 0) return [];
+
+    const apiKey = this.env.OPENAI_API_KEY;
+    const embedFn = opts?.embed ?? (apiKey ? fetchOpenAiEmbedding : null);
+    const queryVec = embedFn ? await embedFn(query, apiKey ?? "custom") : null;
+
+    const vectors = new Map<string, number[]>();
+    const missing: ReportRow[] = [];
+    for (const row of rows) {
+      if (Array.isArray(row.embedding) && row.embedding.length > 0 && row.embeddingModel === EMBEDDING_MODEL) {
+        vectors.set(row.id, row.embedding);
+      } else {
+        missing.push(row);
+      }
+    }
+
+    // Lazily backfill up to 12 missing embeddings on demand so older reports get semantic recall.
+    if (queryVec && embedFn && missing.length > 0) {
+      const toBackfill = missing.slice(0, 12);
+      for (let i = 0; i < toBackfill.length; i += 4) {
+        const batch = toBackfill.slice(i, i + 4);
+        await Promise.all(
+          batch.map(async (row) => {
+            const vec = await embedFn(embeddingTextForReport(row), apiKey ?? "custom");
+            if (!vec) return;
+            vectors.set(row.id, vec);
+            await this.#db
+              .update(reports)
+              .set({ embedding: vec, embeddingModel: EMBEDDING_MODEL })
+              .where(eq(reports.id, row.id))
+              .catch(() => undefined);
+          })
+        );
+      }
+    }
+
+    const publicProjectIds = new Set(projectRows.filter((p) => p.isPublic === 1).map((p) => p.id));
+    const appUrl = this.env.APP_URL.replace(/\/+$/, "");
+    const owners = groupBy(ownerRows, (o) => o.reportId);
+    const pages = groupBy(pageRows, (p) => p.reportId);
+    const events = groupBy(eventRows, (e) => e.reportId);
+
+    const scored: SimilarReportMatch[] = [];
+    for (const row of rows) {
+      const lex = lexicalSimilarity(query, row.title, row.body);
+      const vec = queryVec ? vectors.get(row.id) : undefined;
+      let score: number;
+      let matchType: "semantic" | "lexical";
+      if (queryVec && vec && vec.length === queryVec.length) {
+        const cos = cosineSimilarity(queryVec, vec);
+        // Semantic similarity carries 80% weight; lexical overlap reinforces exact phrasing.
+        score = Math.min(1, cos * 0.8 + lex * 0.2 + (lex >= 0.95 ? 0.15 : 0));
+        matchType = "semantic";
+      } else {
+        score = lex;
+        matchType = "lexical";
+      }
+      const threshold = params.minScore ?? (matchType === "semantic" ? 0.42 : 0.25);
+      if (score < threshold) continue;
+      const report = toReport(
+        row,
+        (owners.get(row.id) ?? []).map((o) => o.email),
+        pages.get(row.id) ?? [],
+        events.get(row.id) ?? []
+      );
+      const isPublicReport = Boolean(row.projectId && publicProjectIds.has(row.projectId) && row.hiddenFromPublic === 0);
+      scored.push({
+        report,
+        score: Number(score.toFixed(4)),
+        matchType,
+        publicUrl: isPublicReport ? `${appUrl}/r/${row.number}` : null,
+      });
+    }
+
+    scored.sort((a, b) => b.score - a.score || b.report.updatedAt.localeCompare(a.report.updatedAt));
+    return scored.slice(0, limit);
   }
 
   /** By id, or by number ("12" or "#12"). */
@@ -335,8 +519,11 @@ export class ReportService {
    */
   async create(
     input: CreateReportInput & { pages?: { title: string; body: string }[]; pinnedPage?: string },
-    by: { actor: string; source: string }
+    by: { actor: string; source: string; byPerson?: boolean }
   ): Promise<ReportChange> {
+    if (by.byPerson === false && input.target !== undefined && input.target !== null && input.target.trim() !== "") {
+      throw new HttpError(403, "Only a person signed in to Orbit can set a target window.");
+    }
     const owners = this.#checkOwners(input.owners ?? []);
     const projectId = input.project ? (await this.resolveProject(input.project)).id : null;
     const now = new Date().toISOString();
@@ -376,6 +563,8 @@ export class ReportService {
         reporter: input.reporter || null,
         source: input.source || by.source,
         hiddenFromPublic: input.hiddenFromPublic ? 1 : 0,
+        needsInfo: input.needsInfo ? 1 : 0,
+        target: input.target?.trim() || null,
         sortOrder,
         createdBy: by.actor,
         createdAt: now,
@@ -390,6 +579,7 @@ export class ReportService {
     });
 
     const report = await this.get(id);
+    this.#scheduleEmbedding(report);
     return { report, events: [{ event: "report.created", report }] };
   }
 
@@ -405,7 +595,10 @@ export class ReportService {
    * change goes on the timeline once, and a check passed before someone
    * else's change can't be written over it.
    */
-  async update(ref: string, input: UpdateReportInput, opts: { byPerson: boolean }): Promise<ReportChange> {
+  async update(ref: string, input: UpdateReportInput, opts: { byPerson: boolean; allowTarget?: boolean }): Promise<ReportChange> {
+    if (!(opts.allowTarget ?? opts.byPerson) && input.target !== undefined) {
+      throw new HttpError(403, "Only a person signed in to Orbit can set a target window.");
+    }
     const found = await this.#findRow(ref);
     if (!found) throw new HttpError(404, `Report ${ref} not found`);
     // Checks that don't depend on the report itself.
@@ -431,6 +624,8 @@ export class ReportService {
         if (input.priority !== undefined) set.priority = input.priority;
         if (input.reporter !== undefined) set.reporter = input.reporter || null;
         if (input.hiddenFromPublic !== undefined) set.hiddenFromPublic = input.hiddenFromPublic ? 1 : 0;
+        if (input.needsInfo !== undefined) set.needsInfo = input.needsInfo ? 1 : 0;
+        if (input.target !== undefined) set.target = input.target?.trim() || null;
         if (project !== undefined) {
           set.projectId = project?.id ?? null;
           if (!opts.byPerson && project && project.id !== row.projectId) {
@@ -488,8 +683,22 @@ export class ReportService {
       events.push({ event: "report.owners_changed", report, previous: { owners: before.owners } });
     }
     // Reordering within a column (sortOrder alone) is not news for a webhook.
-    const fields = ["type", "title", "body", "priority", "projectId", "reporter", "hiddenFromPublic", "pinnedPageId"] as const;
+    const fields = [
+      "type",
+      "title",
+      "body",
+      "priority",
+      "projectId",
+      "reporter",
+      "hiddenFromPublic",
+      "needsInfo",
+      "target",
+      "pinnedPageId",
+    ] as const;
     if (fields.some((f) => report[f] !== before[f])) events.push({ event: "report.updated", report });
+    if (report.type !== before.type || report.title !== before.title || report.body !== before.body) {
+      this.#scheduleEmbedding(report);
+    }
     return { report, events };
   }
 
@@ -637,6 +846,8 @@ export class ReportService {
         status: r.status as ReportStatus,
         priority: (r.priority as ReportPriority | null) ?? null,
         project,
+        needsInfo: r.needsInfo === 1,
+        target: r.target ? maskEmails(r.target) : null,
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
         pinnedPageId: r.pinnedPageId && (pages.get(r.id) ?? []).some((p) => p.id === r.pinnedPageId) ? r.pinnedPageId : null,
@@ -777,6 +988,23 @@ export class ReportService {
     if (!Number.isInteger(number) || number < 1) throw new Error("Report number allocation failed");
     return number;
   }
+
+  #scheduleEmbedding(report: { id: string; type: string; title: string; body: string }): void {
+    const apiKey = this.env.OPENAI_API_KEY;
+    if (!apiKey) return;
+    waitUntil(refreshReportEmbedding(this.#db, apiKey, report), "report embedding");
+  }
+}
+
+/** Validates an ISO-8601 date (YYYY-MM-DD) or timestamp query filter and normalizes to UTC ISO string. */
+function parseSinceIso(raw: string, field: string): string {
+  const trimmed = raw.trim();
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T00:00:00.000Z` : trimmed;
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms)) {
+    throw new HttpError(400, `${field}: expected an ISO date (YYYY-MM-DD) or ISO timestamp.`);
+  }
+  return new Date(ms).toISOString();
 }
 
 /** The page `wanted` names (id, or exact title ignoring case), or a 400 listing the report's pages. */

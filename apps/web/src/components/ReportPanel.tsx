@@ -3,6 +3,7 @@ import {
   REPORT_PRIORITIES,
   REPORT_STATUSES,
   REPORT_STATUS_LABELS,
+  REPORT_TARGET_PRESETS,
   REPORT_TYPE_LABELS,
   type Report,
   type ReportPage,
@@ -13,7 +14,25 @@ import {
 } from "@orbit/shared";
 import { NotesEditor } from "./editor/NotesEditor";
 import { Button, FloatingPanel, Popover, PopoverContent, PopoverTrigger, ProgressiveBlurBackdrop, cn } from "./ui";
-import { Check, CheckCircle2, ChevronDown, Copy, Flag, Globe, Pin, PinOff, Plus, Sparkles, Trash2, UserPlus, X } from "./ui/Icon";
+import {
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Copy,
+  Flag,
+  Globe,
+  HelpCircle,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Sparkles,
+  Trash2,
+  UserPlus,
+  X,
+} from "./ui/Icon";
+import { NEEDS_INFO_STYLE } from "./ReportSignals";
 import { OwnerStack, initials } from "../views/ReportBoardView";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
@@ -58,12 +77,12 @@ const PRIORITY_COLOR: Record<ReportPriority, string> = {
 };
 
 const pill =
-  "h-6 max-md:h-8 pl-2 pr-1.5 max-md:pl-2.5 max-md:pr-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] max-md:text-[13px] font-medium leading-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors duration-150 cursor-pointer";
+  "h-6 max-md:h-9 pl-2 pr-1.5 max-md:pl-3 max-md:pr-2.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] max-md:text-[13.5px] font-medium leading-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] active:bg-[var(--bg-hover)] max-md:active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer touch-manipulation select-none";
 /** A pill without the picker's chevron, for on/off toggles. */
-const pillToggle = pill.replace("pr-1.5", "pr-2").replace("max-md:pr-2", "max-md:pr-2.5");
+const pillToggle = pill.replace("pr-1.5", "pr-2").replace("max-md:pr-2.5", "max-md:pr-3");
 const pillOn = "!text-[var(--accent-primary)] !bg-[var(--accent-soft)] !border-transparent";
 const option =
-  "w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[13px] text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer";
+  "w-full flex items-center gap-2 px-2.5 py-1.5 max-md:px-3 max-md:min-h-[42px] max-md:gap-2.5 rounded-[8px] text-[13px] max-md:text-[14.5px] text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation";
 
 /** Public or Private, as a chip beside the pickers (and in a tab's menu). */
 export function PublicToggle({ on, onToggle, title, label }: { on: boolean; onToggle: () => void; title: string; label: string }) {
@@ -84,18 +103,38 @@ export function PublicToggle({ on, onToggle, title, label }: { on: boolean; onTo
   );
 }
 
-function Picker({ label, trigger, children, width = 220 }: { label: string; trigger: ReactNode; children: (close: () => void) => ReactNode; width?: number }) {
+function Picker({
+  label,
+  trigger,
+  children,
+  width = 220,
+  title,
+}: {
+  label: string;
+  trigger: ReactNode;
+  children: (close: () => void) => ReactNode;
+  width?: number;
+  /** Hover text, when it should say more than the label. */
+  title?: string;
+}) {
   const [open, setOpen] = useState(false);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) haptic("light");
+        setOpen(next);
+      }}
+    >
       <PopoverTrigger asChild>
-        <button type="button" data-haptic aria-label={label} title={label} className={pill}>
+        <button type="button" data-haptic aria-label={label} title={title ?? label} className={pill}>
           {trigger}
           <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
         </button>
       </PopoverTrigger>
-      <PopoverContent className="p-1.5" align="start">
-        <div style={{ width }} className="max-h-[300px] overflow-y-auto">
+      <PopoverContent className="p-1.5 max-w-[calc(100vw-2rem)]" align="start" collisionPadding={16}>
+        {/* Clamped to the phone's width; momentum scroll that never drags the sheet behind. */}
+        <div style={{ width }} className="max-w-full max-h-[300px] max-md:max-h-[min(380px,55dvh)] overflow-y-auto overscroll-contain">
           {children(() => setOpen(false))}
         </div>
       </PopoverContent>
@@ -283,7 +322,7 @@ function PageDropdown({
           <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[260px] p-1.5">
+      <PopoverContent align="start" className="w-[280px] max-w-[calc(100vw-2rem)] p-1.5">
         <div role="listbox" aria-label="Pages" className="max-h-[220px] overflow-y-auto">
           {tabs.map((t) => (
             <button
@@ -321,7 +360,7 @@ function PageDropdown({
                     setOpen(false);
                   }
                 }}
-                className="w-full h-9 px-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[14px] text-[var(--text-primary)] outline-none"
+                className="w-full h-10 px-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[16px] text-[var(--text-primary)] outline-none"
               />
             )}
             <TabSettings
@@ -387,7 +426,7 @@ function PageDropdown({
                   void add(name);
                 }
               }}
-              className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+              className="flex-1 min-w-0 bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
             />
           </div>
           <div className="flex flex-wrap gap-1.5 px-2.5 pb-1">
@@ -491,7 +530,7 @@ function PageTabRow({
               }}
             >
               <PopoverTrigger asChild>{tabButton}</PopoverTrigger>
-              <PopoverContent align="start" className="w-[240px] space-y-2">
+              <PopoverContent align="start" className="w-[240px] max-w-[calc(100vw-2rem)] space-y-2">
                 {isPage && (
                   <input
                     value={rename}
@@ -506,7 +545,7 @@ function PageTabRow({
                         setMenuFor(null);
                       }
                     }}
-                    className="w-full px-2 py-1.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[13px] text-[var(--text-primary)] outline-none"
+                    className="w-full px-2 py-1.5 max-md:h-10 max-md:px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[13px] max-md:text-[16px] text-[var(--text-primary)] outline-none"
                   />
                 )}
                 <TabSettings
@@ -580,7 +619,7 @@ function PageTabRow({
               }
             }}
             onBlur={() => !name.trim() && setAdding(false)}
-            className="h-7 max-md:h-8 w-[140px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+            className="h-7 max-md:h-9 w-[140px] max-md:w-[168px] px-2 max-md:px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
           />
         ) : (
           <Button size="icon" variant="ghost" onClick={() => setAdding(true)} aria-label="Add a tab" title="Add a tab (fix notes, proof…)">
@@ -609,6 +648,79 @@ function PageTabRow({
   );
 }
 
+/** Waiting on the reporter: one click to flag it, one to clear it. Warm amber while on. */
+function NeedsInfoToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      data-haptic
+      role="switch"
+      aria-checked={on}
+      aria-label="Needs info from the reporter"
+      title={on ? "Waiting on the reporter. Click when the details are in." : "Flag as waiting on more information from the reporter"}
+      onClick={onToggle}
+      className={cn(pillToggle, on && "!border-transparent")}
+      style={on ? NEEDS_INFO_STYLE : undefined}
+    >
+      <HelpCircle className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+      <span>Needs info</span>
+    </button>
+  );
+}
+
+const TARGET_MAX = 60;
+
+/** The target picker's list: the presets, a short custom window, and Clear. */
+function TargetOptions({ value, onPick }: { value: string | null; onPick: (target: string | null) => void }) {
+  const presets: readonly string[] = REPORT_TARGET_PRESETS;
+  const custom = value && !presets.includes(value) ? value : "";
+  const [text, setText] = useState(custom);
+  const submit = () => {
+    const next = text.trim().slice(0, TARGET_MAX);
+    if (next) onPick(next);
+  };
+  return (
+    <>
+      <p className="px-2.5 pt-1 pb-1.5 orbit-meta text-[var(--text-tertiary)]">When engineering plans to pick it up</p>
+      {presets.map((t) => (
+        <button key={t} type="button" className={option} onClick={() => onPick(t)}>
+          <span className="flex-1">{t}</span>
+          {t === value && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+        </button>
+      ))}
+      <div className="mt-1 pt-1 border-t border-[var(--border-hairline)]">
+        <div className="flex items-center gap-2 h-8 px-2.5 max-md:h-[42px] max-md:px-3 max-md:gap-2.5">
+          <Pencil className="w-3.5 h-3.5 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.5} />
+          <input
+            value={text}
+            maxLength={TARGET_MAX}
+            placeholder="Custom, e.g. Before launch"
+            aria-label="Custom target"
+            enterKeyHint="done"
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            className="flex-1 min-w-0 bg-transparent text-[13px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+          />
+          {custom && text.trim() === custom && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" strokeWidth={2} />}
+        </div>
+      </div>
+      {value && (
+        <div className="mt-1 pt-1 border-t border-[var(--border-hairline)]">
+          <button type="button" className={cn(option, "text-[var(--text-secondary)]")} onClick={() => onPick(null)}>
+            <X className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+            <span className="flex-1">Clear target</span>
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** The last row of the project picker: type a name to make a project and use it. */
 function NewProjectRow({ onCreate }: { onCreate: (name: string) => Promise<void> }) {
   const [name, setName] = useState("");
@@ -625,7 +737,7 @@ function NewProjectRow({ onCreate }: { onCreate: (name: string) => Promise<void>
   };
   return (
     <div className="mt-1 pt-1 border-t border-[var(--border-hairline)]">
-      <div className="flex items-center gap-2 h-8 px-2.5">
+      <div className="flex items-center gap-2 h-8 px-2.5 max-md:h-[42px] max-md:px-3 max-md:gap-2.5">
         <Plus className="w-3.5 h-3.5 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.75} />
         <input
           value={name}
@@ -642,7 +754,7 @@ function NewProjectRow({ onCreate }: { onCreate: (name: string) => Promise<void>
           maxLength={80}
           placeholder="New project"
           aria-label="New project name"
-          className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+          className="flex-1 min-w-0 bg-transparent text-[13px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
         />
       </div>
       {error && <p className="px-2.5 pb-1 orbit-meta text-[var(--p1-urgent)]">{error}</p>}
@@ -879,8 +991,10 @@ export function ReportPanel({
 
       <div
         className={cn(
-          "flex-1 overflow-y-auto pb-10 space-y-3.5",
-          sheet ? "px-5 overscroll-contain" : wide ? "px-6 md:px-12 pt-2 [&>*]:max-w-[760px] [&>*]:mx-auto" : "px-4"
+          "flex-1 overflow-y-auto space-y-3.5",
+          // On a phone the last lines of the notes scroll clear of the voice orb and the home indicator.
+          sheet ? "px-5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] overscroll-contain [-webkit-overflow-scrolling:touch]" : "pb-10",
+          sheet ? null : wide ? "px-6 md:px-12 pt-2 [&>*]:max-w-[760px] [&>*]:mx-auto" : "px-4"
         )}
       >
         <textarea
@@ -920,7 +1034,7 @@ export function ReportPanel({
                 aria-checked={on}
                 onClick={() => !on && update({ status: s })}
                 className={cn(
-                  "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-8 px-2.5 rounded-full text-[12.5px] max-md:text-[13px] font-medium leading-none cursor-pointer transition-colors duration-150 select-none",
+                  "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-9 px-2.5 max-md:px-3.5 rounded-full text-[12.5px] max-md:text-[13.5px] font-medium leading-none cursor-pointer touch-manipulation max-md:active:scale-[0.97] transition-[color,background-color,transform] duration-150 select-none",
                   on
                     ? "bg-[var(--text-primary)] text-[var(--bg-canvas)]"
                     : "bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1048,6 +1162,36 @@ export function ReportPanel({
               })
             }
           </Picker>
+
+          <Picker
+            label="Target"
+            width={232}
+            title={report.target ? `Target: ${report.target}` : "Set a target pickup window"}
+            trigger={
+              <>
+                <CalendarDays
+                  className="w-3 h-3 shrink-0"
+                  strokeWidth={1.75}
+                  style={{ color: report.target ? undefined : "var(--text-tertiary)" }}
+                />
+                <span className={cn("max-w-[140px] truncate", report.target && "text-[var(--text-primary)]")}>
+                  {report.target ?? "Target"}
+                </span>
+              </>
+            }
+          >
+            {(close) => (
+              <TargetOptions
+                value={report.target ?? null}
+                onPick={(target) => {
+                  close();
+                  if (target !== (report.target ?? null)) update({ target });
+                }}
+              />
+            )}
+          </Picker>
+
+          <NeedsInfoToggle on={!!report.needsInfo} onToggle={() => update({ needsInfo: !report.needsInfo })} />
 
           {project?.isPublic && (
             <PublicToggle

@@ -33,7 +33,8 @@ import {
 } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
 import { Badge, Button, SectionHeader, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
-import { Globe, Layers, ListChecks, Lock, Paperclip, Plus } from "../components/ui/Icon";
+import { Globe, HelpCircle, Layers, ListChecks, Lock, Paperclip, Plus } from "../components/ui/Icon";
+import { NEEDS_INFO_STYLE, ReportSignals } from "../components/ReportSignals";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
 import { perAccountKey } from "../lib/account";
@@ -150,7 +151,9 @@ function ReportCard({
   return (
     <div
       className={cn(
-        "rounded-[var(--radius-row)] p-3 bg-[var(--bg-surface)] border space-y-2 select-none",
+        "rounded-[var(--radius-row)] p-3 max-md:p-3.5 bg-[var(--bg-surface)] border space-y-2 select-none transition-[transform,border-color] duration-150 ease-[var(--ease-orbit)]",
+        // A crisp press on a phone, like a native list cell.
+        !lifted && "max-md:active:scale-[0.985] motion-reduce:active:scale-100",
         selected ? "border-[color-mix(in_srgb,var(--text-primary)_22%,transparent)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--text-primary)_5%,transparent)]" : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
         lifted ? "cursor-grabbing" : "cursor-pointer"
       )}
@@ -164,6 +167,7 @@ function ReportCard({
           </Badge>
         )}
       </div>
+      <ReportSignals report={report} />
       <div className="flex items-center gap-2 min-w-0 orbit-meta text-[var(--text-tertiary)]">
         <span className="tabular-nums shrink-0">#{report.number}</span>
         {project && (
@@ -223,6 +227,8 @@ function SortableCard(props: {
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn(
         "rounded-[var(--radius-row)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]",
+        // Press and hold drags on a phone: no grey tap flash, no iOS link callout.
+        "touch-manipulation [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]",
         isDragging && "bg-[var(--bg-hover)] outline outline-1 outline-dashed outline-[var(--border-strong)] -outline-offset-1"
       )}
     >
@@ -259,7 +265,7 @@ function Column({
         compact ? "min-h-[88px]" : "min-h-[160px]",
         " bg-[var(--bg-canvas)]",
         // One swipe moves one column; it can't fling past the next.
-        "max-md:snap-start max-md:snap-always max-md:shrink-0 max-md:w-[82vw]",
+        "max-md:snap-start max-md:snap-always max-md:shrink-0 max-md:w-[82vw] max-md:max-w-[360px]",
         // No outline at rest (it would double the card's at the corners); an accent one while a card is over it.
         isOver && "outline outline-1 -outline-offset-1 outline-[var(--accent-primary)]"
       )}
@@ -280,20 +286,28 @@ function useBoardFilter(type: ReportType) {
   const key = perAccountKey(`orbit_report_filter:${type}`);
   const read = () => {
     try {
-      const raw = JSON.parse(localStorage.getItem(key) ?? "{}") as { projects?: string[]; mine?: boolean; grouped?: boolean };
-      return { projects: new Set(raw.projects ?? []), mine: !!raw.mine, grouped: !!raw.grouped };
+      const raw = JSON.parse(localStorage.getItem(key) ?? "{}") as {
+        projects?: string[];
+        mine?: boolean;
+        grouped?: boolean;
+        needsInfo?: boolean;
+      };
+      return { projects: new Set(raw.projects ?? []), mine: !!raw.mine, grouped: !!raw.grouped, needsInfo: !!raw.needsInfo };
     } catch {
-      return { projects: new Set<string>(), mine: false, grouped: false };
+      return { projects: new Set<string>(), mine: false, grouped: false, needsInfo: false };
     }
   };
   const [state, setState] = useState(read);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => setState(read()), [key]);
-  const save = (patch: Partial<{ projects: Set<string>; mine: boolean; grouped: boolean }>) => {
+  const save = (patch: Partial<{ projects: Set<string>; mine: boolean; grouped: boolean; needsInfo: boolean }>) => {
     const next = { ...state, ...patch };
     setState(next);
     try {
-      localStorage.setItem(key, JSON.stringify({ projects: [...next.projects], mine: next.mine, grouped: next.grouped }));
+      localStorage.setItem(
+        key,
+        JSON.stringify({ projects: [...next.projects], mine: next.mine, grouped: next.grouped, needsInfo: next.needsInfo })
+      );
     } catch {
       /* storage unavailable */
     }
@@ -302,7 +316,7 @@ function useBoardFilter(type: ReportType) {
 }
 
 const chip =
-  "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-8 px-2.5 rounded-full text-[12.5px] max-md:text-[13px] font-medium leading-none cursor-pointer transition-colors duration-150 select-none";
+  "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-9 px-2.5 max-md:px-3.5 rounded-full text-[12.5px] max-md:text-[13.5px] font-medium leading-none whitespace-nowrap cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent] max-md:snap-start max-md:active:scale-[0.97] motion-reduce:active:scale-100 transition-[color,background-color,transform] duration-150 select-none";
 const chipOff = "bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]";
 
 /**
@@ -326,15 +340,19 @@ export function ReportBoardView({
   const filter = useBoardFilter(type);
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const ofType = useMemo(() => reports.filter((r) => r.type === type), [reports, type]);
+  const needsInfoCount = useMemo(() => ofType.filter((r) => r.needsInfo).length, [ofType]);
+  // A remembered filter with nothing left to match quietly lets go, so the board never looks empty for no reason.
+  const needsInfoOn = filter.needsInfo && needsInfoCount > 0;
   const shown = useMemo(
     () =>
       ofType.filter((r) => {
         if (filter.mine && !(me && r.owners.includes(me))) return false;
+        if (needsInfoOn && !r.needsInfo) return false;
         if (filter.projects.size === 0) return true;
         const key = r.projectId && projectById.has(r.projectId) ? r.projectId : NO_PROJECT;
         return filter.projects.has(key);
       }),
-    [ofType, filter.mine, filter.projects, me, projectById]
+    [ofType, filter.mine, filter.projects, me, projectById, needsInfoOn]
   );
   const projectCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -479,7 +497,7 @@ export function ReportBoardView({
 
   const active = activeId ? byId.get(activeId) : undefined;
   const label = REPORT_TYPE_LABELS[type];
-  const filtering = filter.mine || filter.projects.size > 0;
+  const filtering = filter.mine || needsInfoOn || filter.projects.size > 0;
   const toggleProject = (key: string) => {
     const next = new Set(filter.projects);
     if (next.has(key)) next.delete(key);
@@ -507,7 +525,7 @@ export function ReportBoardView({
               onClick={() => openExternal(`${window.location.origin}/board`)}
               title="Open In the Works, the public board"
               aria-label="Open In the Works, the public board"
-              className="w-8 h-8 inline-flex items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              className="w-8 h-8 max-md:w-10 max-md:h-10 inline-flex items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation"
             >
               <Globe className="w-4 h-4" strokeWidth={1.5} />
             </button>
@@ -515,6 +533,7 @@ export function ReportBoardView({
               variant="primary"
               size="sm"
               data-haptic
+              className="max-md:h-9 max-md:px-3.5 max-md:rounded-full max-md:text-[14px] touch-manipulation"
               onClick={() => {
                 haptic("light");
                 onCreate();
@@ -529,12 +548,17 @@ export function ReportBoardView({
           <div
             role="group"
             aria-label="Filter reports"
-            className="mt-2.5 -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            // Phones: the strip runs edge to edge with a soft fade at the right, so it reads as scrollable.
+            className="mt-2.5 max-md:mt-3 -mx-1 max-md:-mx-4 flex items-center gap-1.5 max-md:gap-2 overflow-x-auto overscroll-x-contain px-1 max-md:pl-4 max-md:pr-8 py-0.5 max-md:snap-x max-md:snap-proximity max-md:scroll-px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-md:[mask-image:linear-gradient(to_right,#000_calc(100%_-_28px),transparent)]"
           >
             <button
               type="button"
               aria-pressed={!filtering}
-              onClick={() => filter.save({ projects: new Set(), mine: false })}
+              data-haptic
+              onClick={() => {
+                haptic("light");
+                filter.save({ projects: new Set(), mine: false, needsInfo: false });
+              }}
               title="Show every report"
               className={cn(chip, !filtering ? "bg-[var(--text-primary)] text-[var(--bg-canvas)]" : chipOff)}
             >
@@ -543,6 +567,7 @@ export function ReportBoardView({
             <button
               type="button"
               aria-pressed={filter.mine}
+              data-haptic
               onClick={() => {
                 haptic("light");
                 filter.save({ mine: !filter.mine });
@@ -551,9 +576,27 @@ export function ReportBoardView({
             >
               Assigned to me
             </button>
+            {needsInfoCount > 0 && (
+              <button
+                type="button"
+                aria-pressed={needsInfoOn}
+                data-haptic
+                onClick={() => {
+                  haptic("light");
+                  filter.save({ needsInfo: !needsInfoOn });
+                }}
+                title="Only reports waiting on more information from the reporter"
+                className={cn(chip, !needsInfoOn && chipOff)}
+                style={needsInfoOn ? NEEDS_INFO_STYLE : undefined}
+              >
+                <HelpCircle className="w-3.5 h-3.5" strokeWidth={1.75} />
+                Needs info <span className="tabular-nums opacity-60">{needsInfoCount}</span>
+              </button>
+            )}
             <button
               type="button"
               aria-pressed={filter.grouped}
+              data-haptic
               onClick={() => {
                 haptic("light");
                 filter.save({ grouped: !filter.grouped });
@@ -575,6 +618,7 @@ export function ReportBoardView({
                   key={p.id}
                   type="button"
                   aria-pressed={on}
+                  data-haptic
                   onClick={() => toggleProject(p.id)}
                   className={cn(chip, !on && chipOff)}
                   style={on ? { color, backgroundColor: `color-mix(in srgb, ${color} 16%, transparent)` } : undefined}
@@ -590,6 +634,7 @@ export function ReportBoardView({
               <button
                 type="button"
                 aria-pressed={filter.projects.has(NO_PROJECT)}
+                data-haptic
                 onClick={() => toggleProject(NO_PROJECT)}
                 className={cn(
                   chip,
@@ -639,7 +684,7 @@ export function ReportBoardView({
                       className="mb-2.5"
                     />
                   )}
-                  <div className="grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:snap-x max-md:snap-mandatory max-md:[scrollbar-width:none]">
+                  <div className="grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
                     {REPORT_STATUSES.map((status) => {
                       const container = `${lane.key}|${status}`;
                       const ids = columns[container] ?? [];

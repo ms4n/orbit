@@ -65,6 +65,11 @@ import {
   PinIcon,
   PinOffIcon,
   LockIcon,
+  Heading02Icon,
+  CodeIcon,
+  FlowchartIcon,
+  Image01Icon,
+  HourglassIcon,
 } from "@hugeicons/core-free-icons";
 
 /**
@@ -171,3 +176,8 @@ export const Globe = makeIcon(Globe02Icon, "Globe");
 export const Pin = makeIcon(PinIcon, "Pin");
 export const PinOff = makeIcon(PinOffIcon, "PinOff");
 export const Lock = makeIcon(LockIcon, "Lock");
+export const Heading = makeIcon(Heading02Icon, "Heading");
+export const Code = makeIcon(CodeIcon, "Code");
+export const Flowchart = makeIcon(FlowchartIcon, "Flowchart");
+export const ImageIcon = makeIcon(Image01Icon, "ImageIcon");
+export const Hourglass = makeIcon(HourglassIcon, "Hourglass");

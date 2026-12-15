@@ -28,6 +28,21 @@ export const REPORT_TYPE_LABELS: Record<ReportType, { one: string; many: string 
   feature: { one: "Feature request", many: "Feature Requests" },
 };
 
+export const REPORT_TARGET_PRESETS = ["This week", "Next week", "This month", "Later"] as const;
+
+/** Days a report can sit untouched in New before showing a quiet stale cue. */
+export const REPORT_STALE_DAYS = 7;
+
+export function isReportStale(
+  r: { status: ReportStatus; needsInfo?: boolean; updatedAt: string },
+  nowMs = Date.now()
+): boolean {
+  if (r.status !== "new" || r.needsInfo) return false;
+  const updatedMs = Date.parse(r.updatedAt);
+  if (!Number.isFinite(updatedMs)) return false;
+  return nowMs - updatedMs >= REPORT_STALE_DAYS * 24 * 60 * 60 * 1000;
+}
+
 export interface ReportProject {
   id: string;
   name: string;
@@ -88,6 +103,10 @@ export interface Report {
   source: string | null;
   /** In a public project, keeps this one report off the public board. */
   hiddenFromPublic: boolean;
+  /** Quiet flag: waiting on more information from the reporter. */
+  needsInfo?: boolean;
+  /** Optional target pickup window or ETA (e.g. "This week", "Next week"). Set by Orbit users only. */
+  target?: string | null;
   /** Order within its column (same scheme as tasks: midpointOrder). */
   sortOrder: string;
   /** Who created it: an Orbit user's email, or "api:<key name>". */
@@ -117,6 +136,10 @@ export interface PublicReport {
   status: ReportStatus;
   priority: ReportPriority | null;
   project: { name: string; color: string } | null;
+  /** True when engineering is waiting on details from the reporter. */
+  needsInfo?: boolean;
+  /** Optional target window set by engineering (e.g. "This week"). */
+  target?: string | null;
   createdAt: string;
   updatedAt: string;
   /** Same as Report.timeline: stages and times only. */
@@ -164,6 +187,15 @@ export interface ReportsPayload {
   users: ReportUser[];
 }
 
+export interface SimilarReportMatch {
+  report: Report;
+  /** Similarity score in [0, 1]. */
+  score: number;
+  matchType: "semantic" | "lexical";
+  /** Public share link (/r/<number>) when visible on In the Works, otherwise null. */
+  publicUrl: string | null;
+}
+
 /** Settings only the owner account can see and change. */
 export interface ReportSettings {
   /** Called on report.created, report.status_changed, report.owners_changed, report.updated, report.deleted. */
@@ -199,6 +231,8 @@ export const createReportSchema = z.object({
   reporter: z.string().trim().max(120).nullable().optional(),
   source: z.string().trim().max(40).nullable().optional(),
   hiddenFromPublic: z.boolean().optional(),
+  needsInfo: z.boolean().optional(),
+  target: z.string().trim().max(60).nullable().optional(),
 });
 
 export const updateReportSchema = z.object({
@@ -212,6 +246,8 @@ export const updateReportSchema = z.object({
   owners: z.array(email).max(20).optional(),
   reporter: z.string().trim().max(120).nullable().optional(),
   hiddenFromPublic: z.boolean().optional(),
+  needsInfo: z.boolean().optional(),
+  target: z.string().trim().max(60).nullable().optional(),
   sortOrder: z.string().min(1).max(1024).optional(),
   /** A page id to pin as the readme; null pins Overview again. */
   pinnedPageId: z.string().nullable().optional(),

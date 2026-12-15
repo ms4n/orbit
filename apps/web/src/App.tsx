@@ -1,7 +1,15 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { REPORT_TYPE_LABELS, getLocalToday, type Report, type ReportType, type Task, type TaskPriority } from "@orbit/shared";
+import {
+  REPORT_TYPE_LABELS,
+  getLocalToday,
+  type Report,
+  type ReportType,
+  type ReportsPayload,
+  type Task,
+  type TaskPriority,
+} from "@orbit/shared";
 import { useOrbitData } from "./hooks/useOrbitData";
 import { REPORTS_KEY, useReports } from "./hooks/useReports";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
@@ -411,7 +419,18 @@ export function App() {
       announceTasksChanged();
     }
     if (reportActions.length === 0) return;
-    void queryClient.invalidateQueries({ queryKey: REPORTS_KEY });
+    const refreshed = queryClient.invalidateQueries({ queryKey: REPORTS_KEY });
+    // Desktop, on a board with nothing open: a report filed by voice opens once it's
+    // loaded, ready for screenshots or a target. The dock moves into its sheet, so the reply stays in view.
+    const created = [...reportActions].reverse().find((a) => a.type === "report_created");
+    if (created && isDesktop && route.kind === "reports" && !selectedReportId) {
+      void refreshed.then(() => {
+        const r = queryClient.getQueryData<ReportsPayload>(REPORTS_KEY)?.reports.find((x) => x.id === created.reportId);
+        if (!r) return;
+        setRoute((cur) => (cur.kind === "reports" && cur.type !== r.type ? { kind: "reports", type: r.type } : cur));
+        setSelectedReportId((cur) => cur ?? r.id);
+      });
+    }
     const target = attachedReportId ?? selectedReportId;
     const mine = reportActions.filter((a) => a.reportId === target);
     const pageAction = [...mine].reverse().find((a) => a.pageId);
@@ -727,6 +746,15 @@ export function App() {
         onApplied={onAssistantApplied}
         onSettled={() => setAskReportId(null)}
         attachedReport={attachedReport ? { id: attachedReport.id, number: attachedReport.number, title: attachedReport.title } : null}
+        placeholder={
+          route.kind !== "reports"
+            ? undefined
+            : attachedReport
+              ? `update #${attachedReport.number}, flag needs info, set a target`
+              : route.type === "bug"
+                ? "file a bug, or ask what needs info"
+                : "request a feature, or ask what needs info"
+        }
         onDetach={() => setAskReportId(null)}
         container={isDesktop && route.kind === "reports" && reportEl ? dockHost : null}
         hidden={multiSelectedIds.size > 0 || (!isDesktop && !!selectedTask)}

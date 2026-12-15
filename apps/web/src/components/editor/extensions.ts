@@ -4,12 +4,12 @@ import { Markdown } from "@tiptap/markdown";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import Highlight from "@tiptap/extension-highlight";
-import Image from "@tiptap/extension-image";
 import Link from "@tiptap/extension-link";
 import { Placeholder } from "@tiptap/extensions";
 import { TabIndent } from "./tabIndent";
 import { BackslashHardBreak, BlankLineParagraph } from "./blankLines";
 import { OrbitCodeBlock } from "./codeBlock";
+import { OrbitImage } from "./orbitImage";
 import { PersonChips, type PersonUser } from "./personChips";
 
 export const DEFAULT_NOTES_PLACEHOLDER = "Notes, context or links…  Type - for a list, [ ] for a checklist";
@@ -63,7 +63,7 @@ export function markdownExtensions({ editable, placeholder, getUsers }: Options)
     TableHeader,
     TableCell,
     Highlight,
-    Image.configure({ inline: false, allowBase64: false }),
+    OrbitImage,
     ...(editable ? [Placeholder.configure({ placeholder: placeholder ?? DEFAULT_NOTES_PLACEHOLDER }), TabIndent] : []),
     PersonChips.configure({ getUsers: getUsers ?? (() => undefined) }),
     Markdown,

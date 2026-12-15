@@ -1,4 +1,4 @@
-import { bigint, index, integer, pgTable, primaryKey, text, unique } from "drizzle-orm/pg-core";
+import { bigint, index, integer, jsonb, pgTable, primaryKey, text, unique } from "drizzle-orm/pg-core";
 
 /**
  * Postgres tables (the DDL is migrations-pg/; this file only types queries).
@@ -241,6 +241,10 @@ export const reports = pgTable(
     reporter: text("reporter"),
     source: text("source"),
     hiddenFromPublic: integer("hidden_from_public").notNull().default(0),
+    needsInfo: integer("needs_info").notNull().default(0),
+    target: text("target"),
+    embedding: jsonb("embedding").$type<number[]>(),
+    embeddingModel: text("embedding_model"),
     /** The readme page (a report_pages id, ON DELETE SET NULL); null: the body. */
     pinnedPageId: text("pinned_page_id"),
     sortOrder: text("sort_order").notNull(),

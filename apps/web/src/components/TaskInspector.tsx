@@ -220,7 +220,12 @@ export function TaskInspector({
       </div>
       </div>
 
-      <div className={`flex-1 overflow-y-auto pb-6 space-y-4 ${sheet ? "px-5 overscroll-contain" : "px-4"}`}>
+      <div
+        className={`flex-1 overflow-y-auto space-y-4 ${
+          // On a phone the notes and the Quick Insert row scroll clear of the voice orb and the home indicator.
+          sheet ? "px-5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] overscroll-contain [-webkit-overflow-scrolling:touch]" : "px-4 pb-6"
+        }`}
+      >
         <input
           type="text"
           value={title}
@@ -284,7 +289,7 @@ export function TaskInspector({
                 });
                 setNewSubtask("");
               }}
-              className="flex items-center gap-2.5 h-8 -mx-2 px-2 rounded-[8px] focus-within:bg-[var(--bg-hover)]"
+              className="flex items-center gap-2.5 h-8 max-md:h-10 -mx-2 px-2 rounded-[8px] focus-within:bg-[var(--bg-hover)]"
             >
               <Plus className="w-[18px] h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
               <input
@@ -292,7 +297,7 @@ export function TaskInspector({
                 onChange={(e) => setNewSubtask(e.target.value)}
                 placeholder="Add subtask"
                 aria-label="Add subtask"
-                className="flex-1 min-w-0 bg-transparent text-[13px] max-md:!text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[13px] max-md:!text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
               />
             </form>
           </div>
@@ -301,6 +306,8 @@ export function TaskInspector({
         {/* Notes: Apple Notes-style rich text, stored as markdown */}
         <NotesEditor
           key={task.id}
+          // In a phone sheet the notes grow with the text and the sheet scrolls, instead of a box scrolling inside a scroll.
+          autoHeight={sheet}
           value={task.description ?? ""}
           // No version check: the notes text is last-write-wins, so typing never conflicts.
           onChange={(md) => onUpdate(task.id, { description: md || null })}
@@ -312,7 +319,7 @@ export function TaskInspector({
             type="button"
             onClick={() => setDetailsOpen((v) => !v)}
             aria-expanded={detailsOpen}
-            className="w-full flex items-center gap-1.5 h-8 -mx-1 px-1 rounded-[7px] text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="w-full flex items-center gap-1.5 h-8 max-md:h-10 -mx-1 px-1 rounded-[7px] text-left hover:bg-[var(--bg-hover)] cursor-pointer touch-manipulation"
           >
             <motion.span
               className="inline-flex text-[var(--text-tertiary)]"

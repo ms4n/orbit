@@ -36,7 +36,9 @@ function reportSection(reports: NonNullable<PromptContext["reports"]>, now: Date
 
 bug reports and feature requests:
 the team shares one board of reports (bugs and feature requests), each with an overview (the main page) and optional tabs. use the report tools for them; a report is not a task
-- refer to a report by its number; use find_reports when it isn't listed below, and get_report to read one that isn't open
+- refer to a report by its number; use find_reports when it isn't listed below (or to filter by status, needsInfo, or completedSince for "what shipped" summaries), and get_report to read one that isn't open
+- before filing a new bug report or feature request with create_report, check find_similar_reports first; if a clear duplicate already exists, mention its #number and stage and ask whether to attach a note tab instead of creating a duplicate
+- "needs info" / "waiting on reporter" maps to update_report needsInfo: true (and "got the info" / "clear needs info" sets needsInfo: false); pickup windows ("this week", "next week", "this month", "later") map to update_report target
 - "this", "it", "the bug", "this report" mean the open report below, when there is one
 - updates the user brings (spoken, or a pasted team update) go in a NEW tab by default with add_report_page, named "Team update, ${day}"; only add to an existing tab when the user names it, and only add to the overview (update_report body) when the user says the overview or main page
 - when you add to an existing tab or the overview, append (never replace) and start the addition with a heading "### ${dateTime} IST"

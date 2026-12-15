@@ -10,17 +10,21 @@ export function PopoverContent({
   className,
   align = "start",
   sideOffset = 6,
+  collisionPadding = 12,
 }: {
   children: ReactNode;
   className?: string;
   align?: "start" | "center" | "end";
   sideOffset?: number;
+  /** Keeps the popover this far from the screen edges (phones). */
+  collisionPadding?: number;
 }) {
   return (
     <RadixPopover.Portal>
       <RadixPopover.Content
         align={align}
         sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
         className={cn(
           "surface-z3 animate-spotlight-in z-50 rounded-[12px] p-2 focus:outline-none",
           className

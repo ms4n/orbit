@@ -6,6 +6,8 @@ import { MarkdownView } from "../../components/editor/MarkdownView";
 import { ReportTimeline } from "../../components/ReportTimeline";
 import { cssColor } from "../../lib/colors";
 import { publicReportUrl } from "../../lib/reportsApi";
+import { NeedsInfoPill, TargetChip } from "../../components/ReportSignals";
+import { haptic } from "../../lib/haptics";
 
 /**
  * The read-only report a visitor sees, shared by the In the Works sheet and
@@ -16,9 +18,9 @@ const PRIORITY_TONE = { urgent: "urgent", high: "high", medium: "neutral", low: 
 
 // Same look as the tab dropdown in the report sheet (ReportPanel).
 const pill =
-  "h-6 max-md:h-8 pl-2 pr-1.5 max-md:pl-2.5 max-md:pr-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] max-md:text-[13px] font-medium leading-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors duration-150 cursor-pointer";
+  "h-6 max-md:h-9 pl-2 pr-1.5 max-md:pl-3 max-md:pr-2.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] max-md:text-[13.5px] font-medium leading-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] active:bg-[var(--bg-hover)] max-md:active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer touch-manipulation select-none";
 const option =
-  "w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[13px] text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer";
+  "w-full flex items-center gap-2 px-2.5 py-1.5 max-md:px-3 max-md:min-h-[42px] max-md:gap-2.5 rounded-[8px] text-[13px] max-md:text-[14.5px] text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation";
 
 const OVERVIEW = "overview";
 
@@ -83,13 +85,13 @@ function PublicTabs({
       <PopoverTrigger asChild>
         <button type="button" data-haptic aria-label={`Page: ${active.title}. Switch page`} className={pill}>
           {pin(active)}
-          <span className="max-w-[200px] truncate text-[var(--text-primary)]">{active.title}</span>
+          <span className="max-w-[min(200px,calc(100vw-9rem))] truncate text-[var(--text-primary)]">{active.title}</span>
           <span className="tabular-nums text-[var(--text-tertiary)]">{tabs.length}</span>
           <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[260px] p-1.5">
-        <div role="listbox" aria-label="Pages" className="max-h-[220px] overflow-y-auto">
+      <PopoverContent align="start" className="w-[280px] max-w-[calc(100vw-2rem)] p-1.5">
+        <div role="listbox" aria-label="Pages" className="max-h-[min(320px,50dvh)] overflow-y-auto overscroll-contain">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -116,7 +118,7 @@ function PublicTabs({
 /** "#24 · Bug report" */
 export function PublicReportLabel({ report }: { report: PublicReport }) {
   return (
-    <div className="min-w-0 flex items-center gap-1.5 text-[12px] text-[var(--text-tertiary)]">
+    <div className="min-w-0 flex items-center gap-1.5 text-[12px] max-md:text-[13px] text-[var(--text-tertiary)]">
       <span className="tabular-nums">#{report.number}</span>
       <span>·</span>
       <span className="truncate">{REPORT_TYPE_LABELS[report.type].one}</span>
@@ -134,7 +136,10 @@ export function CopyLinkButton({ number, touch }: { number: number; touch?: bool
       size={touch ? "touch" : "icon"}
       aria-label="Copy link"
       title={copied ? "Link copied" : "Copy link"}
+      data-haptic
+      className="touch-manipulation"
       onClick={async () => {
+        haptic("light");
         try {
           await navigator.clipboard.writeText(publicReportUrl(number));
           setCopied(true);
@@ -171,7 +176,8 @@ export function PublicReportContent({
       <h2 className="text-[17px] max-md:text-[19px] leading-[1.35] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
         {report.title}
       </h2>
-      <div className="flex flex-wrap items-center gap-1.5 orbit-meta text-[var(--text-tertiary)]">
+      {/* Wraps into neat rows on a 375px phone: each signal stays whole. */}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 min-w-0 orbit-meta text-[var(--text-tertiary)]">
         <Badge tone={report.status === "done" ? "success" : report.status === "in_progress" ? "accent" : "neutral"}>
           {REPORT_STATUS_LABELS[report.status]}
         </Badge>
@@ -180,10 +186,12 @@ export function PublicReportContent({
             {report.priority}
           </Badge>
         )}
+        {report.needsInfo && <NeedsInfoPill title="Engineering is waiting on more details from the reporter" />}
+        {report.target?.trim() && <TargetChip target={report.target.trim()} />}
         {report.project && (
-          <span className="inline-flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: cssColor(report.project.color) }} />
-            {report.project.name}
+          <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
+            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: cssColor(report.project.color) }} />
+            <span className="truncate">{report.project.name}</span>
           </span>
         )}
       </div>

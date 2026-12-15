@@ -24,11 +24,13 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { fetchPublicReports } from "../../lib/reportsApi";
 import { cssColor } from "../../lib/colors";
 import { ReportSheet } from "../../components/ReportSheet";
+import { ReportSignals } from "../../components/ReportSignals";
 import { CopyLinkButton, PublicReportContent, PublicReportLabel } from "./PublicReportView";
+import { haptic } from "../../lib/haptics";
 
 const PRIORITY_TONE = { urgent: "urgent", high: "high", medium: "neutral", low: "neutral" } as const;
 const chip =
-  "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-8 px-2.5 rounded-full text-[12.5px] max-md:text-[13px] font-medium leading-none cursor-pointer transition-colors duration-150 select-none";
+  "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-9 px-2.5 max-md:px-3.5 rounded-full text-[12.5px] max-md:text-[13.5px] font-medium leading-none whitespace-nowrap cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent] max-md:snap-start max-md:active:scale-[0.97] motion-reduce:active:scale-100 transition-[color,background-color,transform] duration-150 select-none";
 const chipOff = "bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]";
 
 function ReportBody({
@@ -62,8 +64,11 @@ function ReportBody({
       {/* Over the board on wide screens: a readable column centred in the sheet. */}
       <div
         className={cn(
-          "flex-1 overflow-y-auto pb-10 space-y-3",
-          sheet ? "px-5 overscroll-contain" : "px-6 md:px-12 [&>*]:max-w-[760px] [&>*]:mx-auto"
+          "flex-1 overflow-y-auto space-y-3",
+          // Phones: the last lines scroll clear of the home indicator.
+          sheet
+            ? "px-5 pb-[calc(2.5rem+env(safe-area-inset-bottom))] overscroll-contain [-webkit-overflow-scrolling:touch]"
+            : "pb-10 px-6 md:px-12 [&>*]:max-w-[760px] [&>*]:mx-auto"
         )}
       >
         <PublicReportContent report={report} tab={tab} onTab={onTab} dropdown={sheet} />
@@ -137,13 +142,16 @@ export function PublicBoardPage() {
                 <h1 className="orbit-view-title truncate">In the Works</h1>
               </div>
             </div>
-            <div className="mt-2.5 -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {/* Phones: the strip runs edge to edge with a soft fade at the right, so it reads as scrollable. */}
+            <div className="mt-2.5 max-md:mt-3 -mx-1 max-md:-mx-4 flex items-center gap-1.5 max-md:gap-2 overflow-x-auto overscroll-x-contain px-1 max-md:pl-4 max-md:pr-8 py-0.5 max-md:snap-x max-md:snap-proximity max-md:scroll-px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-md:[mask-image:linear-gradient(to_right,#000_calc(100%_-_28px),transparent)]">
               {(["bug", "feature"] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
                   aria-pressed={type === t}
+                  data-haptic
                   onClick={() => {
+                    haptic("light");
                     setType(t);
                     openReport(null);
                   }}
@@ -163,7 +171,11 @@ export function PublicBoardPage() {
                       key={p.name}
                       type="button"
                       aria-pressed={on}
-                      onClick={() => setProject(on ? null : p.name)}
+                      data-haptic
+                      onClick={() => {
+                        haptic("light");
+                        setProject(on ? null : p.name);
+                      }}
                       className={cn(chip, !on && chipOff)}
                       style={on ? { color, backgroundColor: `color-mix(in srgb, ${color} 16%, transparent)` } : undefined}
                     >
@@ -180,14 +192,14 @@ export function PublicBoardPage() {
           ) : query.error ? (
             <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">Couldn&apos;t load the board. Try again in a moment.</p>
           ) : (
-            <div className="max-w-[1180px] mx-auto px-3 sm:px-6 pb-16 grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:snap-x max-md:snap-mandatory max-md:scroll-px-3 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none]">
+            <div className="max-w-[1180px] mx-auto px-3 sm:px-6 pb-16 grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:scroll-px-3 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
               {REPORT_STATUSES.map((status) => {
                 const items = shown.filter((r) => r.status === status);
                 return (
                   <section
                     key={status}
                     aria-label={REPORT_STATUS_LABELS[status]}
-                    className="flex flex-col min-h-[160px] rounded-[calc(var(--radius-row)+6px)] p-1.5 bg-[var(--bg-canvas)] max-md:snap-start max-md:snap-always max-md:shrink-0 max-md:w-[82vw]"
+                    className="flex flex-col min-h-[160px] rounded-[calc(var(--radius-row)+6px)] p-1.5 bg-[var(--bg-canvas)] max-md:snap-start max-md:snap-always max-md:shrink-0 max-md:w-[82vw] max-md:max-w-[360px]"
                   >
                     <header className="flex items-center justify-between px-2 pt-0.5 pb-2">
                       <span className="orbit-section-header text-[var(--text-secondary)]">{REPORT_STATUS_LABELS[status]}</span>
@@ -200,7 +212,9 @@ export function PublicBoardPage() {
                           type="button"
                           onClick={() => openReport(openNumber === r.number ? null : r.number)}
                           className={cn(
-                            "w-full text-left rounded-[var(--radius-row)] p-3 bg-[var(--bg-surface)] border space-y-2 cursor-pointer",
+                            "w-full text-left rounded-[var(--radius-row)] p-3 max-md:p-3.5 bg-[var(--bg-surface)] border space-y-2 cursor-pointer",
+                            // A crisp press on a phone, like a native list cell.
+                            "touch-manipulation [-webkit-tap-highlight-color:transparent] transition-[transform,border-color] duration-150 ease-[var(--ease-orbit)] max-md:active:scale-[0.985] motion-reduce:active:scale-100",
                             openNumber === r.number
                               ? "border-[color-mix(in_srgb,var(--text-primary)_22%,transparent)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--text-primary)_5%,transparent)]"
                               : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
@@ -214,6 +228,7 @@ export function PublicBoardPage() {
                               </Badge>
                             )}
                           </div>
+                          <ReportSignals report={r} showStale={false} />
                           <div className="flex items-center gap-2 min-w-0 orbit-meta text-[var(--text-tertiary)]">
                             <span className="tabular-nums shrink-0">#{r.number}</span>
                             {r.project && (

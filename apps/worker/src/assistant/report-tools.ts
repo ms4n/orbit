@@ -29,20 +29,39 @@ const REF = { type: "string", description: "Report id, or its number (\"24\" or 
 export const REPORT_TOOLS: ToolSpec[] = [
   {
     name: "find_reports",
-    description: "Search bug reports and feature requests by words in the title, body or tabs, or by number.",
+    description:
+      "Search or filter bug reports and feature requests by keywords, number, status, needsInfo flag, or completion/update date.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        query: { type: "string", description: "Optional keywords or report number (#24)" },
+        type: { type: "string", enum: [...REPORT_TYPES] },
+        status: { type: "string", enum: [...REPORT_STATUSES] },
+        needsInfo: { type: "boolean", description: "Filter reports waiting on reporter info" },
+        completedSince: { type: "string", description: "ISO date (YYYY-MM-DD) to list reports moved to done since then" },
+        updatedSince: { type: "string", description: "ISO date (YYYY-MM-DD) to list reports updated since then" },
+      },
+    },
+  },
+  {
+    name: "find_similar_reports",
+    description:
+      "Check for semantically similar or duplicate existing bug reports and feature requests before creating a new one.",
     parameters: {
       type: "object",
       required: ["query"],
       additionalProperties: false,
       properties: {
-        query: { type: "string" },
+        query: { type: "string", description: "Short summary of the bug or feature to check" },
         type: { type: "string", enum: [...REPORT_TYPES] },
+        project: { type: "string", description: "Optional report project name" },
       },
     },
   },
   {
     name: "get_report",
-    description: "Read one report in full: title, status, priority, project, overview body and every tab.",
+    description: "Read one report in full: title, status, priority, project, needsInfo, target, overview body and every tab.",
     parameters: { type: "object", required: ["ref"], additionalProperties: false, properties: { ref: REF } },
   },
   {
@@ -58,6 +77,9 @@ export const REPORT_TOOLS: ToolSpec[] = [
         body: { type: "string", description: "Overview in clean markdown" },
         project: { type: "string", description: "Existing report project name" },
         priority: { type: "string", enum: [...REPORT_PRIORITIES] },
+        reporter: { type: "string", description: "Who reported it, if mentioned" },
+        needsInfo: { type: "boolean", description: "True if waiting on more details from the reporter" },
+        target: { type: "string", description: "Optional target window (e.g. This week, Next week, This month, Later)" },
       },
     },
   },
@@ -77,6 +99,11 @@ export const REPORT_TOOLS: ToolSpec[] = [
         status: { type: "string", enum: [...REPORT_STATUSES] },
         priority: { type: ["string", "null"], enum: [...REPORT_PRIORITIES, null] },
         project: { type: ["string", "null"], description: "Report project name, or null for none" },
+        needsInfo: { type: "boolean", description: "True if waiting on more details from the reporter, false to clear" },
+        target: {
+          type: ["string", "null"],
+          description: "Target pickup window (e.g. This week, Next week, This month, Later), or null to clear",
+        },
         pinnedPage: {
           type: "string",
           description: "Tab to show first: a page id or exact tab title, or \"overview\" for the main page",
@@ -127,6 +154,8 @@ export function compactReport(r: Report, projects: ReportProject[]) {
     type: r.type,
     title: r.title,
     status: r.status,
+    needsInfo: Boolean(r.needsInfo),
+    target: r.target ?? null,
     project: projects.find((p) => p.id === r.projectId)?.name ?? null,
   };
 }
@@ -174,7 +203,9 @@ const fail = (message: string): ToolResult => ({ ok: false, output: { error: mes
 const zodFail = (issues: { path: PropertyKey[]; message: string }[]) =>
   fail(issues.map((i) => `${i.path.map(String).join(".")}: ${i.message}`).join("; "));
 
-export type ReportToolEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL">;
+export type ReportToolEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL"> & {
+  OPENAI_API_KEY?: string;
+};
 
 /**
  * Runs the report tools through ReportService, like the reports API does for
@@ -197,9 +228,21 @@ export function createReportToolExecutor(
       switch (name) {
         case "find_reports": {
           const query = str(args.query)?.toLowerCase();
-          if (!query) return fail("query is required");
           const type = str(args.type);
-          const [all, projs] = await Promise.all([svc.list(type ? { type } : {}), listProjects()]);
+          const status = str(args.status);
+          const needsInfo = typeof args.needsInfo === "boolean" ? args.needsInfo : undefined;
+          const completedSince = str(args.completedSince);
+          const updatedSince = str(args.updatedSince);
+          if (!query && !type && !status && needsInfo === undefined && !completedSince && !updatedSince) {
+            return fail("query or at least one filter is required");
+          }
+          const [all, projs] = await Promise.all([
+            svc.list({ type, status, needsInfo, completedSince, updatedSince }),
+            listProjects(),
+          ]);
+          if (!query) {
+            return { ok: true, output: all.slice(0, 20).map((r) => compactReport(r, projs)) };
+          }
           const number = query.replace(/^#/, "");
           const words = query.split(/\s+/).filter(Boolean);
           const scored = all
@@ -214,6 +257,29 @@ export function createReportToolExecutor(
             .sort((a, b) => b.score - a.score || b.r.updatedAt.localeCompare(a.r.updatedAt));
           return { ok: true, output: scored.slice(0, 15).map(({ r }) => compactReport(r, projs)) };
         }
+        case "find_similar_reports": {
+          const query = str(args.query);
+          if (!query) return fail("query is required");
+          const [matches, projs] = await Promise.all([
+            svc.findSimilar({
+              query,
+              type: str(args.type),
+              project: str(args.project),
+              limit: 5,
+            }),
+            listProjects(),
+          ]);
+          return {
+            ok: true,
+            output: matches.map((m) => ({
+              ...compactReport(m.report, projs),
+              score: m.score,
+              matchType: m.matchType,
+              updatedAt: m.report.updatedAt,
+              publicUrl: m.publicUrl,
+            })),
+          };
+        }
         case "get_report": {
           const ref = str(args.ref);
           if (!ref) return fail("ref is required");
@@ -226,11 +292,14 @@ export function createReportToolExecutor(
             body: typeof args.body === "string" ? args.body.trim() : "",
             project: str(args.project) ?? null,
             priority: str(args.priority) ?? null,
+            reporter: str(args.reporter) ?? null,
+            needsInfo: typeof args.needsInfo === "boolean" ? args.needsInfo : undefined,
+            target: str(args.target) ?? null,
             // Never published by the assistant: a person decides that in the app.
             hiddenFromPublic: true,
           });
           if (!parsed.success) return zodFail(parsed.error.issues);
-          const { report, events } = await svc.create(parsed.data, { actor, source: "assistant" });
+          const { report, events } = await svc.create(parsed.data, { actor, source: "assistant", byPerson: true });
           notify(events);
           actions.push({ type: "report_created", reportId: report.id, number: report.number, title: report.title });
           return { ok: true, output: compactReport(report, await listProjects()) };
@@ -247,6 +316,8 @@ export function createReportToolExecutor(
           if (args.status !== undefined) patch.status = args.status;
           if (args.priority !== undefined) patch.priority = args.priority;
           if (args.project !== undefined) patch.project = args.project === null ? null : str(args.project);
+          if (typeof args.needsInfo === "boolean") patch.needsInfo = args.needsInfo;
+          if (args.target !== undefined) patch.target = args.target === null ? null : str(args.target) ?? null;
           if (args.pinnedPage !== undefined) {
             const pin = str(args.pinnedPage);
             patch.pinnedPageId = !pin || pin.toLowerCase() === "overview" ? null : pin;
@@ -255,7 +326,8 @@ export function createReportToolExecutor(
           const parsed = updateReportSchema.safeParse(patch);
           if (!parsed.success) return zodFail(parsed.error.issues);
           // Only the fields above: never hiddenFromPublic, owners or sortOrder.
-          const { report, events } = await svc.update(current.id, parsed.data, { byPerson: false });
+          // Signed-in user via voice/command assistant may set target/needsInfo.
+          const { report, events } = await svc.update(current.id, parsed.data, { byPerson: false, allowTarget: true });
           notify(events);
           actions.push({ type: "report_updated", reportId: report.id, number: report.number, title: report.title });
           return { ok: true, output: compactReport(report, await listProjects()) };

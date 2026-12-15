@@ -374,7 +374,7 @@ mcpRoutes.post("/", async (c) => {
         pinnedPage: str(args.pinnedPage),
       });
       if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
-      const { report, events } = await reportSvc.create(input.data, { actor, source: "mcp" });
+      const { report, events } = await reportSvc.create(input.data, { actor, source: "mcp", byPerson: false });
       sendReportEvents(c.env, events, actor);
       return report;
     };
@@ -471,6 +471,11 @@ mcpRoutes.post("/", async (c) => {
             status: str(args.status),
             project: str(args.project),
             owner: str(args.owner),
+            q: str(args.q),
+            reporter: str(args.reporter),
+            needsInfo: typeof args.needsInfo === "boolean" ? args.needsInfo : undefined,
+            updatedSince: str(args.updatedSince),
+            completedSince: str(args.completedSince),
           });
           break;
         case "get_report":
