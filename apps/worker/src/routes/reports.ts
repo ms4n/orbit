@@ -15,7 +15,6 @@ import {
 } from "@orbit/shared";
 import type { AppBindings, AppVariables, Env } from "../env";
 import { OWNER_ACCOUNT_ID, emailForAccountId, isAllowedAccount, isDevBypass } from "../accounts";
-import { requireSameOrigin } from "../middleware/origin";
 import { requireAuth } from "../middleware/auth";
 import { idempotencyMiddleware } from "../middleware/idempotency";
 import { AccountDb } from "../db/account-db";
@@ -100,16 +99,8 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
 
   // requireAuth and the idempotency replay are written for the main API's
   // bindings; ours only add `actor`, so the same context works for both.
+  // requireAuth also refuses cookie-signed changes from other origins.
   const ctx = c as unknown as Context<AppBindings>;
-  // Cookie-signed changes must come from Orbit's own pages: a multipart upload
-  // needs no CORS preflight, so a sibling site could otherwise send one.
-  if (c.req.method !== "GET" && c.req.method !== "HEAD") {
-    let sameOrigin = false;
-    await requireSameOrigin(ctx, async () => {
-      sameOrigin = true;
-    });
-    if (!sameOrigin) return c.json({ error: "Forbidden origin" }, 403);
-  }
   return requireAuth(ctx, async () => {
     c.set("actor", {
       name: c.get("user").email,

@@ -1,0 +1,194 @@
+/**
+ * The main API through the app, against a real Postgres: same-origin checks
+ * on cookie-signed writes, idempotency replay, report updates.
+ *
+ *   TEST_DATABASE_URL=postgres://...@localhost:5491/orbit_test pnpm --filter @orbit/worker test
+ *
+ * The database is migrated and rows are added to it: never point this at real data.
+ */
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { createApp } from "../src/app";
+import { createDb, createPool } from "../src/db/client";
+import type { Env } from "../src/env";
+import { runMigrations } from "../src/migrate";
+import { signSessionToken } from "../src/middleware/auth";
+
+const DATABASE_URL = process.env.TEST_DATABASE_URL;
+const ORIGIN = "https://orbit.test";
+const OWNER = "api-owner@example.com";
+const SECOND = "api-second@example.com";
+
+const skip = !DATABASE_URL && "TEST_DATABASE_URL is not set";
+
+describe("api", { skip }, () => {
+  const pool = createPool(DATABASE_URL ?? "postgres://unused");
+  const db = createDb(pool);
+  const app = createApp();
+  const env: Env = {
+    DB: db,
+    APP_URL: ORIGIN,
+    OWNER_EMAIL: OWNER,
+    ALLOWED_EMAILS: SECOND,
+    GOOGLE_CLIENT_ID: "",
+    GOOGLE_CLIENT_SECRET: "",
+    SESSION_SECRET: "test-secret-0123456789abcdef0123456789abcdef",
+  };
+  let ownerCookie = "";
+
+  /**
+   * One request. `origin: true` (the default) sends Origin: APP_URL like the
+   * web app; false sends none. `cookie: false` sends no session.
+   */
+  async function call(
+    method: string,
+    path: string,
+    opts: {
+      body?: unknown;
+      raw?: BodyInit;
+      headers?: Record<string, string>;
+      origin?: boolean | string;
+      cookie?: string | false;
+      envOverride?: Env;
+    } = {}
+  ) {
+    const headers: Record<string, string> = {};
+    const origin = opts.origin ?? true;
+    if (origin) headers.Origin = origin === true ? ORIGIN : origin;
+    if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    const cookie = opts.cookie ?? ownerCookie;
+    if (cookie) headers.Cookie = `orbit_session=${cookie}`;
+    Object.assign(headers, opts.headers);
+    const body = opts.raw ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body));
+    const res = await app.request(path, { method, headers, body }, opts.envOverride ?? env);
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try {
+      json = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+    } catch {}
+    return { status: res.status, json, text, headers: res.headers };
+  }
+
+  async function newTask(title = "Task") {
+    const res = await call("POST", "/api/v1/tasks", { body: { title, categoryId: null } });
+    assert.equal(res.status, 201, res.text);
+    return (res.json!.task as { id: string }).id;
+  }
+
+  before(async () => {
+    await runMigrations(DATABASE_URL!, undefined, () => {});
+    ownerCookie = await signSessionToken({ accounts: [{ email: OWNER }], active: OWNER }, env.SESSION_SECRET);
+  });
+
+  after(async () => {
+    await pool.end();
+  });
+
+  describe("same-origin checks on cookie-signed writes", () => {
+    test("a write needs our Origin or Sec-Fetch-Site: same-origin", async () => {
+      assert.equal((await call("POST", "/api/v1/tasks", { body: { title: "a" }, origin: false })).status, 403);
+      assert.equal((await call("POST", "/api/v1/tasks", { body: { title: "a", categoryId: null } })).status, 201);
+      const sameOrigin = await call("POST", "/api/v1/tasks", {
+        body: { title: "b", categoryId: null },
+        origin: false,
+        headers: { "Sec-Fetch-Site": "same-origin" },
+      });
+      assert.equal(sameOrigin.status, 201);
+    });
+
+    test("a sibling subdomain, another scheme or another port is refused", async () => {
+      for (const origin of ["https://evil.orbit.test", "http://orbit.test", "https://orbit.test:8443", "null"]) {
+        const res = await call("POST", "/api/v1/tasks", { body: { title: "x" }, origin });
+        assert.equal(res.status, 403, origin);
+      }
+      const sameSite = await call("POST", "/api/v1/tasks", {
+        body: { title: "x" },
+        headers: { "Sec-Fetch-Site": "same-site" },
+      });
+      assert.equal(sameSite.status, 403);
+      // The Host is matched with APP_URL's scheme: http on an https app is someone else.
+      const host = await call("POST", "/api/v1/tasks", {
+        body: { title: "x" },
+        origin: "http://orbit.internal",
+        headers: { Host: "orbit.internal" },
+      });
+      assert.equal(host.status, 403);
+      const hostOk = await call("POST", "/api/v1/tasks", {
+        body: { title: "x", categoryId: null },
+        origin: "https://orbit.internal",
+        headers: { Host: "orbit.internal" },
+      });
+      assert.equal(hostOk.status, 201);
+    });
+
+    test("simple cross-site requests are refused on every cookie route", async () => {
+      const id = await newTask();
+      const evil = "https://evil.example";
+      // Bodyless POST.
+      assert.equal((await call("POST", `/api/v1/tasks/${id}/complete`, { origin: evil })).status, 403);
+      assert.equal((await call("DELETE", `/api/v1/tasks/${id}`, { origin: false })).status, 403);
+      // text/plain JSON to the assistant.
+      const plain = await call("POST", "/api/v1/assistant/command", {
+        origin: evil,
+        raw: JSON.stringify({ text: "add milk", today: "2026-01-01" }),
+        headers: { "Content-Type": "text/plain" },
+      });
+      assert.equal(plain.status, 403);
+      // Multipart to attachments and reports.
+      const form = new FormData();
+      form.set("file", new File(["hi"], "a.txt", { type: "text/plain" }));
+      assert.equal((await call("POST", "/api/v1/attachments", { origin: evil, raw: form })).status, 403);
+      const form2 = new FormData();
+      form2.set("file", new File(["hi"], "a.png", { type: "image/png" }));
+      assert.equal((await call("POST", "/api/v1/reports/files", { origin: evil, raw: form2 })).status, 403);
+      // Untouched by any of it.
+      const completedIds = async () => {
+        const res = await call("GET", "/api/v1/tasks?view=completed&limit=200", { origin: false });
+        assert.equal(res.status, 200);
+        return (res.json!.tasks as { id: string }[]).map((t) => t.id);
+      };
+      assert.ok(!(await completedIds()).includes(id));
+      // And from our own page the bodyless POST works.
+      assert.equal((await call("POST", `/api/v1/tasks/${id}/complete`)).status, 200);
+      assert.ok((await completedIds()).includes(id));
+    });
+
+    test("reads need no Origin", async () => {
+      assert.equal((await call("GET", "/api/v1/tasks", { origin: false })).status, 200);
+      assert.equal((await call("GET", "/auth/me", { origin: false })).status, 200);
+    });
+
+    test("the dev bypass still needs our origin for writes", async () => {
+      const dev = { ...env, APP_URL: "http://localhost:5999", DEV_BYPASS_AUTH: "true" };
+      const opts = { envOverride: dev, cookie: false as const };
+      assert.equal((await call("POST", "/api/v1/tasks", { ...opts, body: { title: "d" }, origin: false })).status, 403);
+      const ok = await call("POST", "/api/v1/tasks", {
+        ...opts,
+        body: { title: "d", categoryId: null },
+        origin: "http://localhost:5999",
+      });
+      assert.equal(ok.status, 201, ok.text);
+    });
+
+    test("API tokens on the reports API need no Origin", async () => {
+      const created = await call("POST", "/api/v1/tokens", { body: { name: "ci", scopes: "reports:read reports:write" } });
+      assert.equal(created.status, 201, created.text);
+      const token = created.json!.plaintext as string;
+      const res = await call("POST", "/api/v1/reports", {
+        origin: false,
+        cookie: false,
+        body: { type: "bug", title: "From a token" },
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 201, res.text);
+      // The cookie path on the same route is checked.
+      assert.equal((await call("POST", "/api/v1/reports", { origin: false, body: { type: "bug", title: "x" } })).status, 403);
+    });
+
+    test("sign out and switch keep their own check", async () => {
+      assert.equal((await call("POST", "/auth/switch", { origin: false, body: { email: OWNER } })).status, 403);
+      assert.equal((await call("POST", "/auth/logout", { origin: "https://evil.example" })).status, 403);
+      assert.equal((await call("POST", "/auth/switch", { body: { email: OWNER } })).status, 200);
+    });
+  });
+});

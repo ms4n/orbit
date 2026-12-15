@@ -4,6 +4,7 @@ import type { Context } from "hono";
 import type { AppBindings, SessionUser } from "../env";
 import { accountIdFor, devBypassAccounts, isAllowedAccount, isAllowedEmail, isDevBypass } from "../accounts";
 import { AccountDb } from "../db/account-db";
+import { isSameOriginRequest, isUnsafeMethod } from "./origin";
 
 export { allowedEmails, isAllowedEmail } from "../accounts";
 
@@ -223,8 +224,18 @@ export function consumeOAuthStateCookie(c: Context<AppBindings>): { state: strin
  * When the web app sends X-Orbit-Account (the account it is showing) and the
  * cookie's active account differs, because another tab switched, the request
  * is refused with 412 so nothing lands in, or is read from, the wrong account.
+ *
+ * The cookie is SameSite=Lax, which still lets a sibling subdomain send it
+ * on a simple POST (text/plain JSON, multipart, an empty body). So every
+ * request that can change something (anything but GET, HEAD and OPTIONS)
+ * must come from our own pages, dev bypass included; API tokens never come
+ * through here and are unaffected.
  */
 export const requireAuth = createMiddleware<AppBindings>(async (c, next) => {
+  if (isUnsafeMethod(c.req.method) && !isSameOriginRequest(c)) {
+    return c.json({ error: "Forbidden origin" }, 403);
+  }
+
   let session: (Session & { iat?: number }) | null = await readSession(c);
 
   // Local dev without Google: sign this browser in to two fake accounts.
