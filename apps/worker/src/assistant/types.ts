@@ -65,13 +65,50 @@ export class AssistantError extends Error {
   }
 }
 
+/** Task fields the app can put back with one PATCH (or one bulk update). */
+export interface TaskUndoFields {
+  scheduledDate?: string | null;
+  deadline?: string | null;
+  priority?: 1 | 2 | 3 | 4;
+  status?: "open" | "waiting";
+  projectId?: string | null;
+  categoryId?: string | null;
+}
+
 /** What the assistant did, for the UI to show and refresh from. */
 export type AssistantAction =
   | {
-      type: "created" | "updated" | "completed" | "deleted" | "project_created";
+      type:
+        | "created"
+        | "updated"
+        | "completed"
+        | "deleted"
+        | "reopened"
+        | "restored"
+        | "reminder_set"
+        | "reminder_removed"
+        | "project_created"
+        | "project_updated";
       taskId?: string;
       title: string;
       scheduledDate?: string | null;
+      /** A subtask's parent. */
+      parentTaskId?: string | null;
+      /** reminder_set: the new reminder, so the app can undo it. */
+      reminderId?: string;
+      /** updated: the fields it changed, as they were before (for undo). */
+      previous?: TaskUndoFields;
+      /** project_updated: which project, and whether it was archived (for undo). */
+      projectId?: string;
+      archived?: boolean;
+    }
+  | {
+      /** One change applied to many tasks at once (bulk_update_tasks). */
+      type: "bulk_updated";
+      title: string;
+      count: number;
+      /** Each task's changed fields as they were before, for undo. */
+      previous: Array<TaskUndoFields & { taskId: string }>;
     }
   | {
       /** A bug report or feature request; pageId for a tab change. */
