@@ -4,6 +4,7 @@ import { ProjectService } from "../services/project-service";
 import { TaskService } from "../services/task-service";
 import { buildSystemPrompt } from "./prompt";
 import { ASSISTANT_TOOLS, createToolExecutor } from "./tools";
+import { EXTRA_TASK_TOOLS, EXTRA_TASK_TOOL_NAMES, createExtraTaskToolExecutor } from "./task-tools-extra";
 import { sortTasks } from "./categorize";
 import { RECENT_REPORTS, REPORT_TOOLS, REPORT_TOOL_NAMES, compactReport, createReportToolExecutor, fullReport, type ReportToolEnv } from "./report-tools";
 import { ReportService } from "../services/report-service";
@@ -45,13 +46,25 @@ export async function runAssistant(
 ): Promise<AssistantResponse> {
   const taskSvc = new TaskService(db);
   const projSvc = new ProjectService(db);
-  const [openTasks, projects, categories] = await Promise.all([
+  const [openTasks, projects, categories, labels, savedViews, sections] = await Promise.all([
     taskSvc.listTasks({ today: req.today, limit: 80 }),
     projSvc.listProjects(),
     new CategoryService(db).list(),
+    projSvc.listLabels(),
+    projSvc.listSavedViews(),
+    projSvc.listSections(),
   ]);
 
-  const { execute: executeTask, actions } = createToolExecutor(db, projects, req.today, categories);
+  const { execute: executeBasic, actions } = createToolExecutor(db, projects, req.today, categories, req.timezone);
+  const extraTools = createExtraTaskToolExecutor(db, {
+    today: req.today,
+    timezone: req.timezone,
+    projects,
+    categories,
+    actions,
+  });
+  const executeTask: ToolExecutor = (call) =>
+    EXTRA_TASK_TOOL_NAMES.has(call.name) ? extraTools.execute(call) : executeBasic(call);
   let execute: ToolExecutor = executeTask;
   let reportContext: Parameters<typeof buildSystemPrompt>[0]["reports"];
   if (req.reports) {
@@ -62,6 +75,8 @@ export async function runAssistant(
     reportContext = {
       recent: recent.map((r) => compactReport(r, reportProjects)),
       open: open ? fullReport(open, reportProjects) : undefined,
+      projects: reportProjects.map((p) => p.name),
+      people: reportSvc.users().map((u) => (u.name ? `${u.name} <${u.email}>` : u.email)),
     };
     const reportTools = createReportToolExecutor(req.reports.env, `assistant:${req.reports.userEmail}`, actions);
     execute = (call) => (REPORT_TOOL_NAMES.has(call.name) ? reportTools.execute(call) : executeTask(call));
@@ -74,16 +89,21 @@ export async function runAssistant(
       projects,
       categories,
       openTasks,
+      labels: labels.map((l) => l.name),
+      savedViews: savedViews.map((v) => v.name),
+      sections: sections.map((sec) => ({ project: projects.find((p) => p.id === sec.projectId)?.name, name: sec.name })),
       reports: reportContext,
     }),
     userText: req.text,
-    tools: req.reports ? [...ASSISTANT_TOOLS, ...REPORT_TOOLS] : ASSISTANT_TOOLS,
+    tools: req.reports ? [...ASSISTANT_TOOLS, ...EXTRA_TASK_TOOLS, ...REPORT_TOOLS] : [...ASSISTANT_TOOLS, ...EXTRA_TASK_TOOLS],
     execute,
-    maxSteps: req.reports ? 8 : 6,
+    maxSteps: req.reports ? 10 : 8,
   });
 
-  // New tasks the model left uncategorized still get sorted.
-  const created = actions.flatMap((a) => (a.type === "created" && a.taskId ? [a.taskId] : []));
+  // New tasks the model left uncategorized still get sorted (subtasks don't, as in the app).
+  const created = actions.flatMap((a) =>
+    a.type === "created" && a.taskId && !("parentTaskId" in a && a.parentTaskId) ? [a.taskId] : []
+  );
   if (created.length > 0 && categories.length > 0) {
     await sortTasks(db, chat, created).catch(() => 0);
   }
