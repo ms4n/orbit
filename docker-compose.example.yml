@@ -22,6 +22,8 @@ services:
       # with this set, the CA check is what applies).
       DATABASE_SSL_CA: "/app/deploy/rds-global-bundle.pem"
       APP_URL: "https://orbit.example.com"
+      # Passkeys: APP_URL's host (or a parent domain). Leave out to turn them off.
+      PASSKEY_RP_ID: "orbit.example.com"
       OWNER_EMAIL: "you@example.com"
       ALLOWED_EMAILS: ""
       S3_BUCKET: "orbit-files"

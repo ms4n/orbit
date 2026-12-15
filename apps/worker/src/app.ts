@@ -10,6 +10,9 @@ import { assistantRoutes } from "./routes/assistant";
 import { attachmentRoutes } from "./routes/attachments";
 import { reportRoutes } from "./routes/reports";
 import { publicRoutes } from "./routes/public";
+import { passkeyRoutes } from "./routes/passkeys";
+import { ogRoutes } from "./routes/og";
+import { serveShell } from "./og/shell";
 import { TOKEN_SCOPES } from "./scopes";
 import { ProjectService } from "./services/project-service";
 import { AccountDb } from "./db/account-db";
@@ -17,7 +20,7 @@ import { accountsWithDueReminders } from "./db/system";
 import { requestBodyLimit, stripNul } from "./middleware/request-limits";
 
 /** Paths the server answers itself; everything else is the web app. */
-const SERVER_PATHS = /^\/(api|auth|mcp|\.well-known)(\/|$)/;
+const SERVER_PATHS = /^\/(api|auth|mcp|og|\.well-known)(\/|$)/;
 
 /** Hashed Vite output: never changes under the same name. */
 const IMMUTABLE = "public, max-age=31536000, immutable";
@@ -73,10 +76,14 @@ export function createApp(options: { staticDir?: string } = {}) {
   app.route("/api/v1/attachments", attachmentRoutes);
   // Also takes API tokens, not just the session, so it can't sit behind /api/v1's requireAuth.
   app.route("/api/v1/reports", reportRoutes);
+  // Session only, outside /api/v1's idempotency cache (options must never be replayed).
+  app.route("/api/v1/passkeys", passkeyRoutes);
   app.route("/api/v1", apiRoutes);
   // No sign-in: the public reports notice board.
   app.route("/api/public", publicRoutes);
   app.route("/mcp", mcpRoutes);
+  // Link preview images for shared report links.
+  app.route("/og", ogRoutes(options.staticDir));
 
   // Unknown server routes stay JSON 404s; they never fall through to the app shell.
   app.all("*", async (c, next) => (SERVER_PATHS.test(c.req.path) ? c.json({ error: "Not found" }, 404) : next()));
@@ -89,6 +96,8 @@ export function createApp(options: { staticDir?: string } = {}) {
       else if (NO_CACHE_FILES.test(url) || path.endsWith("index.html")) c.header("Cache-Control", REVALIDATE);
       else c.header("Cache-Control", "public, max-age=0, must-revalidate");
     };
+    // The shell for "/" and client-side routes, with link preview tags for the URL.
+    app.get("*", serveShell(root));
     app.use("*", serveStatic({ root, onFound: cacheHeaders }));
     // Single-page app: any other GET is a client-side route, answered with the shell.
     app.get("*", serveStatic({ root, path: "index.html", onFound: (_path, c) => c.header("Cache-Control", REVALIDATE) }));

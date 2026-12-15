@@ -43,6 +43,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, defaults: { staticDir: string
     GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID ?? "",
     GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET ?? "",
     SESSION_SECRET: sessionSecret,
+    PASSKEY_RP_ID: passkeyRpId(opt(env.PASSKEY_RP_ID), appUrl),
     VAPID_PUBLIC_KEY: opt(env.VAPID_PUBLIC_KEY),
     VAPID_PRIVATE_KEY: opt(env.VAPID_PRIVATE_KEY),
     DEV_BYPASS_AUTH: opt(env.DEV_BYPASS_AUTH),
@@ -69,4 +70,23 @@ export function loadConfig(env: NodeJS.ProcessEnv, defaults: { staticDir: string
     s3Endpoint: opt(env.S3_ENDPOINT),
     staticDir: opt(env.STATIC_DIR) ?? defaults.staticDir,
   };
+}
+
+/**
+ * PASSKEY_RP_ID must be APP_URL's host or a parent domain of it, or every
+ * passkey ceremony fails in the browser; refuse to start instead.
+ */
+function passkeyRpId(rpId: string | undefined, appUrl: string): string | undefined {
+  if (!rpId) return undefined;
+  const id = rpId.toLowerCase();
+  let host: string;
+  try {
+    host = new URL(appUrl).hostname.toLowerCase();
+  } catch {
+    throw new Error("APP_URL must be a URL");
+  }
+  if (host !== id && !host.endsWith(`.${id}`)) {
+    throw new Error("PASSKEY_RP_ID must be APP_URL's host or a parent domain of it");
+  }
+  return id;
 }

@@ -1,20 +1,22 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { AppBindings, SessionUser } from "../env";
+import type { AuthConfig } from "@orbit/shared";
+import type { AppBindings } from "../env";
 import {
   MAX_ACCOUNTS,
   activeUser,
   allowedOnly,
   clearSessionCookie,
   consumeOAuthStateCookie,
-  isAllowedEmail,
   readSession,
   requireAuth,
   setOAuthStateCookie,
+  signIn,
   writeSession,
   type Session,
 } from "../middleware/auth";
 import { requireSameOrigin } from "../middleware/origin";
+import { passkeyLoginRoutes } from "./passkeys";
 
 export const authRoutes = new Hono<AppBindings>();
 
@@ -47,6 +49,14 @@ function authErrorPage(title: string, message: string, retryHref = "/auth/google
 function sessionBody(session: Session) {
   return { user: activeUser(session), accounts: session.accounts };
 }
+
+/** Public: whether the sign-in screen offers passkeys (the server needs PASSKEY_RP_ID). */
+authRoutes.get("/config", (c) => {
+  const config: AuthConfig = { passkeys: Boolean(c.env.PASSKEY_RP_ID) };
+  return c.json(config, 200, { "Cache-Control": "no-store" });
+});
+
+authRoutes.route("/passkey", passkeyLoginRoutes);
 
 /**
  * Starts Google sign-in. `?add=1` adds another account to this browser
@@ -115,7 +125,11 @@ authRoutes.get("/callback", async (c) => {
     picture?: string;
   };
 
-  if (!profile.email || !profile.email_verified || !isAllowedEmail(c.env, profile.email)) {
+  const result =
+    profile.email && profile.email_verified
+      ? await signIn(c, { email: profile.email, name: profile.name, picture: profile.picture }, { adding })
+      : "not_allowed";
+  if (result === "not_allowed") {
     return c.html(
       authErrorPage(
         "This account can't use Orbit",
@@ -125,18 +139,7 @@ authRoutes.get("/callback", async (c) => {
       403
     );
   }
-
-  const user: SessionUser = {
-    email: profile.email.toLowerCase(),
-    name: profile.name,
-    picture: profile.picture,
-  };
-
-  // Adding: keep the accounts already signed in here and make the new one active.
-  const current = adding ? await readSession(c) : null;
-  const kept = current ? allowedOnly(c, current) : null;
-  const others = (kept?.accounts ?? []).filter((a) => a.email !== user.email);
-  if (others.length + 1 > MAX_ACCOUNTS) {
+  if (result === "too_many") {
     return c.html(
       authErrorPage(
         "Too many accounts",
@@ -146,7 +149,6 @@ authRoutes.get("/callback", async (c) => {
       400
     );
   }
-  await writeSession(c, { accounts: [...others, user], active: user.email });
 
   return c.redirect("/");
 });
