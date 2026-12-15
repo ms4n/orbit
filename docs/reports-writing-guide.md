@@ -67,7 +67,7 @@ Notes:
 - **Expected vs actual** are separate sections, each one or two sentences.
 - **Environment** lists only what helps: version or commit, platform, region, first seen, frequency.
 - **Logs** go in fenced code blocks with a language (`text`, `json`, `sql`). Trim them to the relevant 20 to 50 lines; put a long log in a file or a tab.
-- **Screenshots**: upload with `POST /api/v1/reports/files` and paste the `markdown` it returns. Crop to the relevant part and blur anything personal first.
+- **Screenshots**: upload with `POST /api/v1/reports/files` and paste the `markdown` right where it helps the reader (for example right under a reproduction step or actual result, not only at the bottom). Optional size and alignment can be added in the image title: `![Error modal](/api/v1/reports/files/.../shot.png "w=520 align=center")`. Crop to the relevant part and blur anything personal first.
 
 ### Feature request
 
