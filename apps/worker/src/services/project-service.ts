@@ -384,6 +384,14 @@ export class ProjectService {
     await this.db.delete(reminders, eq(reminders.id, id));
   }
 
+  /** A task's reminders that haven't gone off yet, soonest first. */
+  async listPendingReminders(taskId: string): Promise<Reminder[]> {
+    const rows = await this.db
+      .select(reminders, eq(reminders.taskId, taskId), isNull(reminders.sentAt))
+      .orderBy(asc(reminders.remindAt));
+    return rows.map(({ userId: _u, ...r }) => r);
+  }
+
   async savePushSubscription(sub: {
     endpoint: string;
     keys: { p256dh: string; auth: string };

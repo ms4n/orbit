@@ -1,12 +1,44 @@
 import { getLocalToday } from "@orbit/shared";
 import { accountHeaders, checkAccountResponse } from "../../lib/account";
 
+/** Task fields as they were before an assistant change (for undo). */
+export interface TaskUndoFields {
+  scheduledDate?: string | null;
+  deadline?: string | null;
+  priority?: 1 | 2 | 3 | 4;
+  status?: "open" | "waiting";
+  projectId?: string | null;
+  categoryId?: string | null;
+}
+
 export type AssistantAction =
   | {
-      type: "created" | "updated" | "completed" | "deleted" | "project_created";
+      type:
+        | "created"
+        | "updated"
+        | "completed"
+        | "deleted"
+        | "reopened"
+        | "restored"
+        | "reminder_set"
+        | "reminder_removed"
+        | "project_created"
+        | "project_updated";
       taskId?: string;
       title: string;
       scheduledDate?: string | null;
+      parentTaskId?: string | null;
+      reminderId?: string;
+      previous?: TaskUndoFields;
+      projectId?: string;
+      archived?: boolean;
+    }
+  | {
+      /** One change applied to many tasks at once. */
+      type: "bulk_updated";
+      title: string;
+      count: number;
+      previous: Array<TaskUndoFields & { taskId: string }>;
     }
   | {
       /** A bug report or feature request; pageId for a tab change. */

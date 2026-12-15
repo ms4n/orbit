@@ -42,7 +42,7 @@ const DesignSystemView = lazy(() => import("./views/DesignSystemView").then((m) 
 const RoadmapView = lazy(() => import("./views/RoadmapView").then((m) => ({ default: m.RoadmapView })));
 import { TaskListView, buildSections } from "./views/TaskListView";
 import { nextProjectColor } from "./lib/colors";
-import { VoiceDock, isReportAction, type AssistantResult, type VoiceDockHandle } from "./features/assistant";
+import { VoiceDock, assistantUndo, isReportAction, type AssistantResult, type VoiceDockHandle } from "./features/assistant";
 import { TrashView } from "./views/TrashView";
 import { ReportBoardView } from "./views/ReportBoardView";
 import { ReportPanel } from "./components/ReportPanel";
@@ -62,6 +62,7 @@ export function App() {
     forceResolveConflict,
     undoToast,
     dismissUndo,
+    showUndo,
     triggerUndo,
     createTask,
     updateTask,
@@ -424,6 +425,16 @@ export function App() {
     if (reportActions.length < result.actions.length) {
       void bootstrapQuery.refetch();
       announceTasksChanged();
+      const undo = assistantUndo(result.actions);
+      if (undo) {
+        showUndo({
+          label: undo.label,
+          undo: async () => {
+            await undo.undo();
+            announceTasksChanged();
+          },
+        });
+      }
     }
     if (reportActions.length === 0) return;
     const refreshed = queryClient.invalidateQueries({ queryKey: REPORTS_KEY });

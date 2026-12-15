@@ -4,6 +4,16 @@ import { CategoryService } from "../services/category-service";
 import { ProjectService } from "../services/project-service";
 import { HttpError, TaskService } from "../services/task-service";
 import type { AssistantAction, ToolExecutor, ToolResult, ToolSpec } from "./types";
+import {
+  LIST_VIEWS,
+  RECURRENCE_PARAM,
+  REMIND_AT_PARAM,
+  SECTION_PARAM,
+  appendNotes,
+  createTaskHelpers,
+  recurrenceFromArg,
+  undoFieldsFor,
+} from "./task-tools-extra";
 
 const DATE = { type: ["string", "null"], description: "YYYY-MM-DD, or null to clear" };
 const PRIORITY = { type: "integer", enum: [1, 2, 3, 4], description: "1 urgent, 2 high, 3 normal (default), 4 low" };
@@ -32,6 +42,11 @@ export const ASSISTANT_TOOLS: ToolSpec[] = [
         },
         estimatedMinutes: { type: "integer", minimum: 1, maximum: 1440 },
         labels: { type: "array", items: { type: "string" } },
+        parentTaskId: { type: "string", description: "Makes it a subtask of this task" },
+        section: SECTION_PARAM,
+        scheduledTime: { type: "string", description: "HH:MM (24h) on scheduledDate, only if the user gives a time" },
+        recurrence: RECURRENCE_PARAM,
+        remindAt: REMIND_AT_PARAM,
       },
     },
   },
@@ -50,6 +65,14 @@ export const ASSISTANT_TOOLS: ToolSpec[] = [
         deadline: DATE,
         priority: PRIORITY,
         status: { type: "string", enum: ["open", "waiting"] },
+        appendNotes: { type: "string", description: "Text to add after the existing notes (keeps them)" },
+        scheduledTime: { type: ["string", "null"], description: "HH:MM (24h), or null to clear" },
+        estimatedMinutes: { type: ["integer", "null"], minimum: 1, maximum: 1440 },
+        recurrence: RECURRENCE_PARAM,
+        parentTaskId: { type: ["string", "null"], description: "Make it a subtask of this task, or null to make it top level" },
+        section: SECTION_PARAM,
+        addLabels: { type: "array", items: { type: "string" }, description: "Label names to add (new ones are created)" },
+        removeLabels: { type: "array", items: { type: "string" } },
         projectName: { type: ["string", "null"], description: "Move to this project, or null for Inbox" },
         category: {
           type: ["string", "null"],
@@ -116,12 +139,20 @@ export const ASSISTANT_TOOLS: ToolSpec[] = [
   },
   {
     name: "list_tasks",
-    description: "List tasks in a view, to answer questions like \"what's on today\".",
+    description:
+      "List tasks: a view (agenda = overdue, today, due soon and waiting, for \"plan my day\"), a project, a task's subtasks, or a saved view. completed takes completedFrom/completedTo for \"what did i finish yesterday\".",
     parameters: {
       type: "object",
       required: ["view"],
       additionalProperties: false,
-      properties: { view: { type: "string", enum: ["today", "upcoming", "inbox", "waiting", "completed"] } },
+      properties: {
+        view: { type: "string", enum: [...LIST_VIEWS] },
+        projectName: { type: "string", description: "Only this project (open tasks, or completed with view completed)" },
+        parentTaskId: { type: "string", description: "List this task's subtasks instead" },
+        savedView: { type: "string", description: "Run this saved view by name instead" },
+        completedFrom: { type: "string", description: "YYYY-MM-DD, local day, with view completed" },
+        completedTo: { type: "string", description: "YYYY-MM-DD, local day, inclusive, with view completed" },
+      },
     },
   },
   {
@@ -164,8 +195,15 @@ const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : unde
  * and bound to the signed-in account (`db`): a task id from another account is
  * "not found".
  */
-export function createToolExecutor(db: AccountDb, projects: Project[], today: string, categories: Category[] = []) {
+export function createToolExecutor(
+  db: AccountDb,
+  projects: Project[],
+  today: string,
+  categories: Category[] = [],
+  timezone?: string
+) {
   const taskSvc = new TaskService(db);
+  const extra = createTaskHelpers(db, { today, timezone, projects });
   const projSvc = new ProjectService(db);
   const catSvc = new CategoryService(db);
 
@@ -202,6 +240,8 @@ export function createToolExecutor(db: AccountDb, projects: Project[], today: st
     try {
       switch (name) {
         case "create_task": {
+          const parentTaskId = str(args.parentTaskId);
+          const projectId = projectIdFor(args.projectName) ?? null;
           const parsed = createTaskSchema.safeParse({
             title: str(args.title),
             description: str(args.notes) ?? null,
@@ -209,32 +249,79 @@ export function createToolExecutor(db: AccountDb, projects: Project[], today: st
             deadline: args.deadline ?? null,
             priority: args.priority ?? 3,
             status: args.status ?? "open",
-            projectId: projectIdFor(args.projectName) ?? null,
+            projectId,
             categoryId: (await categoryIdFor(args.category)) ?? null,
             estimatedMinutes: args.estimatedMinutes ?? null,
             labelNames: Array.isArray(args.labels) ? args.labels.map(String) : undefined,
+            parentTaskId: parentTaskId ?? null,
+            sectionId: (await extra.sectionIdFor(args.section, projectId)) ?? null,
+            scheduledTime: str(args.scheduledTime) ?? null,
+            recurrenceRule: recurrenceFromArg(args.recurrence) ?? null,
           });
           if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
           const task = await taskSvc.createTask(parsed.data, "assistant");
-          actions.push({ type: "created", taskId: task.id, title: task.title, scheduledDate: task.scheduledDate });
-          return { ok: true, output: compactTask(task) };
+          actions.push({
+            type: "created",
+            taskId: task.id,
+            title: task.title,
+            scheduledDate: task.scheduledDate,
+            ...(task.parentTaskId ? { parentTaskId: task.parentTaskId } : {}),
+          });
+          if (args.remindAt === undefined) return { ok: true, output: compactTask(task) };
+          // The task stays even if the reminder can't be set; the model hears why.
+          try {
+            const reminder = await extra.addReminder(task.id, args.remindAt);
+            actions.push({ type: "reminder_set", taskId: task.id, title: task.title, reminderId: reminder.id });
+            return { ok: true, output: { ...compactTask(task), remindAt: reminder.remindAt } };
+          } catch (err) {
+            return { ok: true, output: { ...compactTask(task), reminderError: err instanceof Error ? err.message : "failed" } };
+          }
         }
         case "update_task": {
           const taskId = str(args.taskId);
           if (!taskId) return fail("taskId is required");
+          const before = await taskSvc.getTaskById(taskId);
+          if (!before) return fail("Task not found");
           const patch: Record<string, unknown> = {};
           if (args.title !== undefined) patch.title = str(args.title);
           if (args.notes !== undefined) patch.description = args.notes === null ? null : str(args.notes) ?? null;
+          if (str(args.appendNotes)) patch.description = appendNotes(before.description, String(args.appendNotes));
+          if (args.scheduledTime !== undefined) patch.scheduledTime = args.scheduledTime === null ? null : str(args.scheduledTime);
+          if (args.estimatedMinutes !== undefined) patch.estimatedMinutes = args.estimatedMinutes;
+          if (args.recurrence !== undefined) patch.recurrenceRule = recurrenceFromArg(args.recurrence);
+          if (args.parentTaskId !== undefined) {
+            const parent = args.parentTaskId === null ? null : str(args.parentTaskId) ?? null;
+            if (parent === taskId) return fail("A task can't be its own subtask");
+            patch.parentTaskId = parent;
+          }
           if (args.scheduledDate !== undefined) patch.scheduledDate = args.scheduledDate;
           if (args.deadline !== undefined) patch.deadline = args.deadline;
           if (args.priority !== undefined) patch.priority = args.priority;
           if (args.status !== undefined) patch.status = args.status;
           if (args.projectName !== undefined) patch.projectId = projectIdFor(args.projectName);
           if (args.category !== undefined) patch.categoryId = await categoryIdFor(args.category);
+          if (args.section !== undefined) {
+            const projectId = patch.projectId !== undefined ? (patch.projectId as string | null) : before.projectId;
+            patch.sectionId = await extra.sectionIdFor(args.section, projectId);
+          } else if (patch.projectId !== undefined && patch.projectId !== before.projectId) {
+            patch.sectionId = null; // a section belongs to the old project
+          }
+          if (Array.isArray(args.addLabels) || Array.isArray(args.removeLabels)) {
+            const drop = new Set((Array.isArray(args.removeLabels) ? args.removeLabels : []).map((n) => String(n).toLowerCase()));
+            const kept = before.labels.filter((l) => !drop.has(l.name.toLowerCase())).map((l) => l.id);
+            patch.labelIds = [...new Set([...kept, ...(await extra.labelIdsFor(args.addLabels))])];
+          }
           const parsed = updateTaskSchema.safeParse(patch);
           if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
           const task = await taskSvc.updateTask(taskId, parsed.data, "assistant");
-          actions.push({ type: "updated", taskId: task.id, title: task.title, scheduledDate: task.scheduledDate });
+          const previous = undoFieldsFor(before, parsed.data);
+          actions.push({
+            type: "updated",
+            taskId: task.id,
+            title: task.title,
+            scheduledDate: task.scheduledDate,
+            ...(previous ? { previous } : {}),
+          });
           return { ok: true, output: compactTask(task) };
         }
         case "get_task": {
@@ -283,11 +370,8 @@ export function createToolExecutor(db: AccountDb, projects: Project[], today: st
           const found = await taskSvc.searchTasks(query);
           return { ok: true, output: found.slice(0, 15).map(compactTask) };
         }
-        case "list_tasks": {
-          const view = String(args.view) as "today" | "upcoming" | "inbox" | "waiting" | "completed";
-          const list = await taskSvc.listTasks({ view, today, limit: 30 });
-          return { ok: true, output: list.map(compactTask) };
-        }
+        case "list_tasks":
+          return { ok: true, output: await extra.listTasks(args) };
         case "create_project": {
           const projName = str(args.name);
           if (!projName) return fail("name is required");

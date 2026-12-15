@@ -712,6 +712,8 @@ export function useOrbitData() {
     },
     undoToast,
     dismissUndo: () => setUndoToast(null),
+    /** Offers Undo for a change made elsewhere (the assistant). */
+    showUndo: (action: Omit<UndoAction, "id">) => setUndoToast({ id: crypto.randomUUID(), ...action }),
     triggerUndo,
     createTask: withHaptic(createTask, "light"),
     updateTask,
