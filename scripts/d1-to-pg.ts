@@ -15,6 +15,11 @@
  * Target: DATABASE_URL (with DATABASE_SSL_CA for TLS, as the server). It must be migrated and empty (report_settings' seed
  * row aside); --replace empties every table first instead of refusing.
  *
+ * --owner-email=<email>: production's OWNER_EMAIL after the move, when it is an
+ * account that D1 stored under its email (a non-owner then). Its rows' user_id
+ * becomes "owner", the id the server gives OWNER_EMAIL; refused if D1 also has
+ * rows for the current owner, since the two accounts would merge.
+ *
  * Tables are loaded in foreign-key order (read from the target), with FK
  * checks deferred to COMMIT so self-references (tasks.parent_task_id) load
  * in any order. report_status_events has no D1 source: it is backfilled from
@@ -36,7 +41,7 @@ type Row = Record<string, unknown>;
 
 function usage(message?: string): never {
   if (message) console.error(`error: ${message}`);
-  console.error("usage: pnpm db:copy-from-d1 <dump.sql | db.sqlite> [--replace]   (target: DATABASE_URL)");
+  console.error("usage: pnpm db:copy-from-d1 <dump.sql | db.sqlite> [--replace] [--owner-email=<email>]   (target: DATABASE_URL)");
   process.exit(1);
 }
 
@@ -100,6 +105,9 @@ function convert(value: unknown, pgType: string, where: string): unknown {
 async function main() {
   const args = process.argv.slice(2);
   const replace = args.includes("--replace");
+  const ownerArg = args.find((a) => a.startsWith("--owner-email="));
+  const newOwner = ownerArg ? ownerArg.slice("--owner-email=".length).trim().toLowerCase() : null;
+  if (ownerArg && !newOwner?.includes("@")) usage("--owner-email needs an email address");
   const sourcePath = args.find((a) => !a.startsWith("--"));
   if (!sourcePath) usage();
   const databaseUrl = process.env.DATABASE_URL;
@@ -111,6 +119,21 @@ async function main() {
   )
     .map((r) => r.name)
     .filter((n) => !SKIP(n));
+
+  const hasUserId = (table: string) =>
+    (source.prepare(`PRAGMA table_info(${quote(table)})`).all() as Array<{ name: string }>).some((c) => c.name === "user_id");
+  let ownerRowsMoved = 0;
+  if (newOwner) {
+    const count = (table: string, id: string) =>
+      Number((source.prepare(`SELECT count(*) AS n FROM ${quote(table)} WHERE user_id = ?`).get(id) as { n: number }).n);
+    const owned = sourceTables.filter(hasUserId);
+    const current = owned.filter((t) => count(t, "owner") > 0);
+    if (current.length > 0) {
+      usage(`--owner-email: D1 already has rows for the current owner (${current.join(", ")}); the accounts would merge`);
+    }
+    ownerRowsMoved = owned.reduce((n, t) => n + count(t, newOwner), 0);
+    if (ownerRowsMoved === 0) usage(`--owner-email: D1 has no rows for ${newOwner}`);
+  }
 
   // Same TLS settings as the server (DATABASE_SSL_CA).
   const client = new pg.Client({ ...pgConnection(databaseUrl), connectionTimeoutMillis: 10_000 });
@@ -178,7 +201,8 @@ async function main() {
         const params: unknown[] = [];
         const tuples = chunk.map((row, r) => {
           const marks = columns.map((col) => {
-            params.push(convert(row[col], types.get(col)!, `${table}.${col} (row ${i + r + 1})`));
+            const value = newOwner && col === "user_id" && row[col] === newOwner ? "owner" : row[col];
+            params.push(convert(value, types.get(col)!, `${table}.${col} (row ${i + r + 1})`));
             return `$${params.length}`;
           });
           return `(${marks.join(", ")})`;
@@ -246,6 +270,7 @@ async function main() {
     }
     console.log(sequences.length > 0 ? `reset ${sequences.length} sequence(s)` : "no sequences to reset");
     if (nulsStripped > 0) console.log(`removed NUL characters from ${nulsStripped} value(s) (Postgres text can't hold them)`);
+    if (newOwner) console.log(`moved ${ownerRowsMoved} row(s) of ${newOwner} to the owner account ("owner")`);
     const skipped = (source.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
       .map((r) => r.name)
       .filter(SKIP);
