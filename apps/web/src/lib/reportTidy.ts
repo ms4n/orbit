@@ -15,9 +15,16 @@ export interface Draft {
  * tidied draft, or null on any failure (offline, not set up, timeout): the
  * caller then saves the text as written. Never throws.
  */
-export async function tidyUp(input: ComposeReportInput): Promise<(Draft & { changed: boolean }) | null> {
+export async function tidyUp(
+  input: ComposeReportInput,
+  /** Cancels it (the dialog closed); it then resolves null like any failure. */
+  cancel?: AbortSignal
+): Promise<(Draft & { changed: boolean }) | null> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), COMPOSE_TIMEOUT_MS);
+  const stop = () => ctrl.abort();
+  if (cancel?.aborted) ctrl.abort();
+  else cancel?.addEventListener("abort", stop, { once: true });
   try {
     const res = await reportsApi.compose(input, ctrl.signal);
     if (!res?.title?.trim()) return null;
@@ -26,6 +33,7 @@ export async function tidyUp(input: ComposeReportInput): Promise<(Draft & { chan
     return null;
   } finally {
     window.clearTimeout(timer);
+    cancel?.removeEventListener("abort", stop);
   }
 }
 

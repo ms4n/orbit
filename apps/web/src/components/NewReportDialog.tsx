@@ -66,11 +66,24 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
     setTranscribing(false);
   };
 
+  // ---- One submit at a time: closing the dialog (or a new one opening) makes an older submit stale ----
+  const submitToken = useRef(0);
+  const composeAbort = useRef<AbortController | null>(null);
+  const cancelSubmit = () => {
+    submitToken.current += 1;
+    composeAbort.current?.abort();
+    composeAbort.current = null;
+  };
+  /** Public reports: the tidied text waits in the fields until the person publishes it. */
+  const [review, setReview] = useState<{ raw: { title: string; body: string } | null; failed: boolean } | null>(null);
+
   useEffect(() => {
+    cancelSubmit();
     if (!type) {
       stopVoice();
       return;
     }
+    setReview(null);
     setTitle("");
     setBody("");
     setError(null);
@@ -136,20 +149,52 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
   }, [recorder.recording, recorder.elapsed]);
 
   const project = projects.find((p) => p.id === projectId) ?? null;
+  const publishing = !!(project?.isPublic && isPublic);
   const canSave = !!(title.trim() || body.trim()) && !saving && !recorder.recording && !transcribing;
+
+  const create = async (token: number, draft: { title: string; body: string }, note: TidyNote | null) => {
+    if (!type) return;
+    try {
+      const id = await onCreate({
+        type,
+        title: draft.title,
+        body: draft.body,
+        project: projectId,
+        hiddenFromPublic: !publishing,
+      });
+      if (note) setTidyNote(tidyKey.report(id), note);
+      // A stale submit never closes or resets a newer dialog.
+      if (token === submitToken.current) onClose();
+    } catch (e) {
+      if (token !== submitToken.current) return;
+      setError(e instanceof Error ? e.message : "Couldn't save it. Try again.");
+      setSaving(false);
+    }
+  };
+
   const submit = async () => {
     if (!type || !canSave) return;
+    const token = ++submitToken.current;
     const raw = { title: title.trim(), body: body.trim() };
     // Untitled: the description's first line stands in until (or unless) the AI names it.
     const asWritten = { title: raw.title || firstLine(raw.body, 120, "Untitled report"), body: raw.body };
     setSaving(true);
     setError(null);
+
+    // Already tidied and checked by the person: save the fields as they are.
+    if (review) return create(token, asWritten, null);
+
     let draft = asWritten;
     let note: TidyNote | null = null;
     // Nothing to tidy without a description; never block saving on the AI.
     if (raw.body && raw.body.length <= COMPOSE_MAX_CHARS) {
+      const ctrl = new AbortController();
+      composeAbort.current = ctrl;
       setTidying(true);
-      const tidied = await tidyUp({ kind: "report", type, ...(raw.title ? { title: raw.title } : {}), text: raw.body });
+      const tidied = await tidyUp({ kind: "report", type, ...(raw.title ? { title: raw.title } : {}), text: raw.body }, ctrl.signal);
+      // Closed meanwhile: create nothing, touch nothing.
+      if (token !== submitToken.current) return;
+      composeAbort.current = null;
       setTidying(false);
       if (!tidied) note = { kind: "raw" };
       else {
@@ -157,20 +202,24 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
         if (tidied.changed) note = { kind: "tidied", raw: asWritten, tidied: draft };
       }
     }
-    try {
-      const id = await onCreate({
-        type,
-        title: draft.title,
-        body: draft.body,
-        project: projectId,
-        hiddenFromPublic: !(project?.isPublic && isPublic),
-      });
-      if (note) setTidyNote(tidyKey.report(id), note);
-      onClose();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't save it. Try again.");
+
+    // Only people publish, after seeing the text: a public report stops here for review.
+    if (publishing && raw.body && raw.body.length <= COMPOSE_MAX_CHARS) {
+      setTitle(draft.title);
+      setBody(draft.body);
+      setReview({ raw: note?.kind === "tidied" ? asWritten : null, failed: note?.kind === "raw" });
       setSaving(false);
+      return;
     }
+    return create(token, draft, note);
+  };
+
+  /** Puts the text as written back in the fields, still to be published by hand. */
+  const restoreWritten = () => {
+    if (!review?.raw) return;
+    setTitle(review.raw.title);
+    setBody(review.raw.body);
+    setReview({ raw: null, failed: false });
   };
 
   const label = type ? REPORT_TYPE_LABELS[type].one : "Report";
@@ -182,6 +231,7 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
           autoFocus
           type="text"
           value={title}
+          readOnly={saving}
           onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -196,6 +246,7 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
         <textarea
           ref={bodyRef}
           value={body}
+          readOnly={saving}
           onChange={(e) => setBody(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -207,6 +258,28 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
           placeholder="Details in markdown (optional). You can add screenshots after saving."
           className="w-full resize-none bg-transparent text-[13.5px] leading-[20px] max-md:text-[16px] max-md:leading-[23px] text-[var(--text-secondary)] placeholder:text-[var(--text-tertiary)] outline-none"
         />
+        {review && (
+          <p aria-live="polite" className="orbit-meta text-[var(--text-tertiary)]">
+            {review.failed
+              ? "AI tidy-up isn't available right now. Check the text, then publish."
+              : review.raw
+                ? "Tidied by AI. Check it, then publish."
+                : "Check the text, then publish."}
+            {review.raw && (
+              <>
+                {" · "}
+                <button
+                  type="button"
+                  onClick={restoreWritten}
+                  disabled={saving}
+                  className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer touch-manipulation"
+                >
+                  Undo
+                </button>
+              </>
+            )}
+          </p>
+        )}
         {(recorder.recording || transcribing) && (
           <p aria-live="polite" className="orbit-meta text-[var(--text-tertiary)] tabular-nums">
             {recorder.recording ? `Listening ${clock(recorder.elapsed)}. Tap stop when you're done.` : "Transcribing..."}
@@ -230,7 +303,7 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
       >
         <div className="flex flex-1 items-center gap-3 max-md:gap-2 min-w-0">
           <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-            <PopoverTrigger asChild>
+            <PopoverTrigger asChild disabled={saving}>
               <button
                 type="button"
                 title="Project"
@@ -267,7 +340,7 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
             <span className="shrink-0 inline-flex">
               <PublicToggle
                 on={isPublic}
-                onToggle={() => setIsPublic((on) => !on)}
+                onToggle={() => !saving && setIsPublic((on) => !on)}
                 label="Show on In the Works"
                 title={
                   isPublic
@@ -307,7 +380,7 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
             onClick={() => void submit()}
             disabled={!canSave}
           >
-            {tidying ? "Tidying up..." : `Add ${label}`}
+            {tidying ? "Tidying up..." : review && publishing ? "Publish" : `Add ${label}`}
           </Button>
         </div>
       </div>
