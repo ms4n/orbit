@@ -38,6 +38,7 @@ CREATE TABLE sections (
   created_at text COLLATE "C" NOT NULL
 );
 CREATE INDEX idx_sections_user_project ON sections (user_id, project_id, sort_order);
+CREATE INDEX idx_sections_project ON sections (project_id);
 
 -- Categories: one per task, for sorting and filtering
 CREATE TABLE categories (
@@ -83,7 +84,11 @@ CREATE INDEX idx_tasks_user_project ON tasks (user_id, deleted_at, project_id, s
 CREATE INDEX idx_tasks_user_deadline ON tasks (user_id, deleted_at, status, deadline);
 CREATE UNIQUE INDEX idx_tasks_user_recurrence_key ON tasks (user_id, recurrence_instance_key);
 CREATE INDEX idx_tasks_user_category ON tasks (user_id, category_id);
+-- Single-column indexes behind each foreign key, so ON DELETE CASCADE / SET NULL
+-- finds the referencing rows without scanning the table.
 CREATE INDEX idx_tasks_parent ON tasks (parent_task_id);
+CREATE INDEX idx_tasks_category ON tasks (category_id);
+CREATE INDEX idx_tasks_project ON tasks (project_id);
 
 -- Labels (name unique per account)
 CREATE TABLE labels (
@@ -181,6 +186,7 @@ CREATE TABLE reminders (
 );
 CREATE INDEX idx_reminders_due ON reminders (sent_at, remind_at);
 CREATE INDEX idx_reminders_user ON reminders (user_id, sent_at, remind_at);
+CREATE INDEX idx_reminders_task ON reminders (task_id);
 
 -- Bug reports and feature requests: ONE board shared by every allowlisted
 -- user, so no user_id.
@@ -255,13 +261,16 @@ CREATE INDEX idx_report_pages_report ON report_pages (report_id, sort_order);
 -- Deleting the pinned page puts the Overview back as the readme.
 ALTER TABLE reports ADD CONSTRAINT reports_pinned_page_id_fkey
   FOREIGN KEY (pinned_page_id) REFERENCES report_pages (id) ON DELETE SET NULL DEFERRABLE;
+CREATE INDEX idx_reports_pinned_page ON reports (pinned_page_id);
 
 -- A report's timeline: one row each time it enters a status (new on create,
--- then every change, moves back included).
+-- then every change, moves back included). seq orders events that share a
+-- timestamp in the order they were written.
 CREATE TABLE report_status_events (
   id text COLLATE "C" PRIMARY KEY,
   report_id text COLLATE "C" NOT NULL REFERENCES reports (id) ON DELETE CASCADE DEFERRABLE,
   status text COLLATE "C" NOT NULL,
-  at text COLLATE "C" NOT NULL                            -- UTC ISO-8601
+  at text COLLATE "C" NOT NULL,                           -- UTC ISO-8601
+  seq bigint GENERATED ALWAYS AS IDENTITY
 );
-CREATE INDEX idx_report_status_events_report ON report_status_events (report_id, at);
+CREATE INDEX idx_report_status_events_report ON report_status_events (report_id, at, seq);

@@ -1,4 +1,4 @@
-import { index, integer, pgTable, primaryKey, text, unique } from "drizzle-orm/pg-core";
+import { bigint, index, integer, pgTable, primaryKey, text, unique } from "drizzle-orm/pg-core";
 
 /**
  * Postgres tables (the DDL is migrations-pg/; this file only types queries).
@@ -306,8 +306,10 @@ export const reportStatusEvents = pgTable(
       .references(() => reports.id, { onDelete: "cascade" }),
     status: text("status").notNull(),
     at: text("at").notNull(),
+    /** Write order: the tiebreaker for events with the same `at`. */
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
   },
   (table) => ({
-    reportAtIdx: index("idx_report_status_events_report").on(table.reportId, table.at),
+    reportAtIdx: index("idx_report_status_events_report").on(table.reportId, table.at, table.seq),
   })
 );

@@ -304,7 +304,7 @@ export class ReportService {
             .orderBy(asc(reports.sortOrder), desc(reports.number)),
           await tx.select().from(reportOwners),
           await tx.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
-          await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.id)),
+          await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.seq)),
         ] as const,
       READ_SNAPSHOT
     );
@@ -450,6 +450,7 @@ export class ReportService {
   async remove(ref: string): Promise<ReportChange> {
     const report = await this.get(ref);
     await this.#db.transaction(async (tx) => {
+      await lockReport(tx, report.id);
       await tx.delete(reportOwners).where(eq(reportOwners.reportId, report.id));
       await tx.delete(reportPages).where(eq(reportPages.reportId, report.id));
       await tx.delete(reportStatusEvents).where(eq(reportStatusEvents.reportId, report.id));
@@ -468,6 +469,7 @@ export class ReportService {
     // New pages go after the last one.
     const last = before.pages.at(-1)?.sortOrder ?? null;
     await this.#db.transaction(async (tx) => {
+      await lockReport(tx, before.id);
       await tx.insert(reportPages).values({
         id,
         reportId: before.id,
@@ -499,17 +501,22 @@ export class ReportService {
     const before = await this.get(ref);
     const page = this.#findPage(before, pageRef);
     const now = new Date().toISOString();
+    // Only the fields sent change: a concurrent edit of another field (or of
+    // isPublic by someone else) is never written back with a stale value.
+    const set: Partial<PageRow> = { updatedAt: now };
+    if (input.title !== undefined) set.title = input.title;
+    if (input.body !== undefined) set.body = input.body;
+    if (input.isPublic !== undefined) set.isPublic = input.isPublic ? 1 : 0;
+    if (input.sortOrder !== undefined) set.sortOrder = input.sortOrder;
     await this.#db.transaction(async (tx) => {
-      await tx
-        .update(reportPages)
-        .set({
-          title: input.title ?? page.title,
-          body: input.body ?? page.body,
-          isPublic: (input.isPublic ?? page.isPublic) ? 1 : 0,
-          sortOrder: input.sortOrder ?? page.sortOrder,
-          updatedAt: now,
-        })
-        .where(and(eq(reportPages.id, page.id), eq(reportPages.reportId, before.id)));
+      await lockReport(tx, before.id);
+      const [current] = await tx
+        .select({ id: reportPages.id })
+        .from(reportPages)
+        .where(and(eq(reportPages.id, page.id), eq(reportPages.reportId, before.id)))
+        .for("update");
+      if (!current) throw new HttpError(404, `Report #${before.number} has no page "${pageRef.trim()}".`);
+      await tx.update(reportPages).set(set).where(eq(reportPages.id, page.id));
       await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id));
     });
     return this.#pageChange(before.id, page.id);
@@ -520,6 +527,7 @@ export class ReportService {
     const page = this.#findPage(before, pageRef);
     const now = new Date().toISOString();
     await this.#db.transaction(async (tx) => {
+      await lockReport(tx, before.id);
       await tx.delete(reportPages).where(and(eq(reportPages.id, page.id), eq(reportPages.reportId, before.id)));
       await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id));
     });
@@ -665,7 +673,7 @@ export class ReportService {
           .select()
           .from(reportStatusEvents)
           .where(inArray(reportStatusEvents.reportId, reportIds.slice(i, i + 500)))
-          .orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.id)))
+          .orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.seq)))
       );
     }
     return rows;
@@ -724,6 +732,15 @@ export class ReportService {
     if (!Number.isInteger(number) || number < 1) throw new Error("Report number allocation failed");
     return number;
   }
+}
+
+/**
+ * Locks a report's row for the rest of `tx`. Writes that touch a report and
+ * its pages take this first, so they always lock in the same order (report,
+ * then pages) and can't deadlock each other.
+ */
+async function lockReport(tx: Executor, reportId: string): Promise<void> {
+  await tx.select({ id: reports.id }).from(reports).where(eq(reports.id, reportId)).for("update");
 }
 
 function groupBy<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[]> {
