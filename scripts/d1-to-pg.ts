@@ -12,7 +12,7 @@
  * (no hand-written SQL parsing). Both use node:sqlite, built into Node 22.13+:
  * no native module to build.
  *
- * Target: DATABASE_URL. It must be migrated and empty (report_settings' seed
+ * Target: DATABASE_URL (with DATABASE_SSL_CA for TLS, as the server). It must be migrated and empty (report_settings' seed
  * row aside); --replace empties every table first instead of refusing.
  *
  * Tables are loaded in foreign-key order (read from the target), with FK
@@ -26,6 +26,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import pg from "pg";
+import { pgConnection } from "../apps/worker/src/db/pg-config";
 
 const SKIP = (name: string) => name.startsWith("_cf_") || name.startsWith("sqlite_") || name === "d1_migrations";
 const NOT_COPIED = new Set(["schema_migrations"]);
@@ -42,7 +43,9 @@ function usage(message?: string): never {
 function openSource(path: string): DatabaseSync {
   if (!existsSync(path)) usage(`${path} not found`);
   if (path.endsWith(".sql")) {
-    const db = new DatabaseSync(":memory:");
+    // Foreign keys off while loading: a dump may insert rows before the
+    // tables they reference exist (wrangler orders tables its own way).
+    const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
     db.exec(readFileSync(path, "utf8"));
     return db;
   }
@@ -71,6 +74,14 @@ function dependencyOrder(tables: string[], edges: Array<{ child: string; parent:
   return ordered;
 }
 
+/** NUL characters SQLite kept but Postgres text can't hold; counted for the summary. */
+let nulsStripped = 0;
+const stripNul = (text: string) => {
+  if (!text.includes("\u0000")) return text;
+  nulsStripped += 1;
+  return text.replaceAll("\u0000", "");
+};
+
 function convert(value: unknown, pgType: string, where: string): unknown {
   if (value === null || value === undefined) return null;
   if (pgType === "integer" || pgType === "bigint" || pgType === "smallint") {
@@ -79,9 +90,9 @@ function convert(value: unknown, pgType: string, where: string): unknown {
     throw new Error(`${where}: ${JSON.stringify(value)} is not an integer`);
   }
   if (pgType === "text") {
-    if (typeof value === "string") return value;
+    if (typeof value === "string") return stripNul(value);
     if (typeof value === "number" || typeof value === "bigint") return value.toString();
-    if (value instanceof Uint8Array) return Buffer.from(value).toString("utf8");
+    if (value instanceof Uint8Array) return stripNul(Buffer.from(value).toString("utf8"));
   }
   return value;
 }
@@ -101,7 +112,8 @@ async function main() {
     .map((r) => r.name)
     .filter((n) => !SKIP(n));
 
-  const client = new pg.Client({ connectionString: databaseUrl });
+  // Same TLS settings as the server (DATABASE_SSL_CA).
+  const client = new pg.Client({ ...pgConnection(databaseUrl), connectionTimeoutMillis: 10_000 });
   await client.connect();
   try {
     const targetTables = (
@@ -179,18 +191,23 @@ async function main() {
       counts.push({ table, source: rows.length, target: 0 });
     }
 
-    // Derived: D1 kept no status history. Each report gets "new" at creation,
-    // then its current status at status_changed_at (skipped when that adds nothing).
+    // Derived: D1 kept no status history. What is known per report:
+    // - "new" at created_at, unless it already left "new" at that same instant
+    //   (then only its current status is known);
+    // - its current status at status_changed_at, when that isn't "new".
+    // Written in that order, so seq breaks any tie in the same order.
     if (targetTables.includes("report_status_events") && !sourceTables.includes("report_status_events")) {
+      const keepNew = "(status = 'new' OR status_changed_at <> created_at)";
       await client.query(`
         INSERT INTO report_status_events (id, report_id, status, at)
-        SELECT gen_random_uuid()::text, id, 'new', created_at FROM reports`);
+        SELECT gen_random_uuid()::text, id, 'new', created_at FROM reports
+        WHERE ${keepNew} ORDER BY created_at, number`);
       await client.query(`
         INSERT INTO report_status_events (id, report_id, status, at)
         SELECT gen_random_uuid()::text, id, status, status_changed_at FROM reports
-        WHERE NOT (status = 'new' AND status_changed_at = created_at)`);
+        WHERE status <> 'new' ORDER BY status_changed_at, number`);
       const { rows } = await client.query<{ expected: string }>(
-        "SELECT count(*) + count(*) FILTER (WHERE NOT (status = 'new' AND status_changed_at = created_at)) AS expected FROM reports"
+        `SELECT count(*) FILTER (WHERE ${keepNew}) + count(*) FILTER (WHERE status <> 'new') AS expected FROM reports`
       );
       counts.push({ table: "report_status_events", source: `${rows[0]!.expected} (backfilled)`, target: 0 });
     }
@@ -228,6 +245,7 @@ async function main() {
       console.log(`${c.table.padEnd(width)}  ${String(c.source).padStart(18)}  ${String(c.target).padStart(8)}${flag}`);
     }
     console.log(sequences.length > 0 ? `reset ${sequences.length} sequence(s)` : "no sequences to reset");
+    if (nulsStripped > 0) console.log(`removed NUL characters from ${nulsStripped} value(s) (Postgres text can't hold them)`);
     const skipped = (source.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
       .map((r) => r.name)
       .filter(SKIP);
