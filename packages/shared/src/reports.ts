@@ -41,7 +41,8 @@ export interface ReportProject {
 
 /**
  * An extra markdown tab on a report, after its main body ("Overview"):
- * fix notes, proof, test results, follow-ups.
+ * fix notes, proof, test results, follow-ups. Private unless switched on
+ * with isPublic (and the report itself shows on In the Works).
  */
 export interface ReportPage {
   id: string;
@@ -49,6 +50,12 @@ export interface ReportPage {
   /** Markdown. */
   body: string;
   sortOrder: string;
+  /**
+   * Shown on In the Works with the report. Off by default; only people in
+   * Orbit can switch it on (not AI or API keys). Older servers leave it out:
+   * treat missing as false.
+   */
+  isPublic: boolean;
   /** An Orbit user's email, or "api:<key name>". */
   createdBy: string;
   createdAt: string;
@@ -89,8 +96,13 @@ export interface Report {
   updatedAt: string;
   /** When it last changed stage (or was created). */
   statusChangedAt: string;
-  /** Extra tabs after the main body, in order. Never shown publicly. */
+  /** Extra tabs after the main body, in order. Private unless a page's isPublic is on. */
   pages: ReportPage[];
+  /**
+   * The tab pinned as the readme: shown first and opened first. null means
+   * Overview (the main body). Older servers leave it out: treat missing as null.
+   */
+  pinnedPageId: string | null;
   /** Every stage it entered, oldest first: reported, then each move (moves back included). */
   timeline?: ReportStatusEvent[];
 }
@@ -109,6 +121,18 @@ export interface PublicReport {
   updatedAt: string;
   /** Same as Report.timeline: stages and times only. */
   timeline?: ReportStatusEvent[];
+  /** The pinned tab's id (one of pages), or null for Overview. Missing means null. */
+  pinnedPageId?: string | null;
+  /** Only the tabs switched public, in order, masked like body. Missing means none. */
+  pages?: PublicReportPage[];
+}
+
+/** A public tab on In the Works. */
+export interface PublicReportPage {
+  id: string;
+  title: string;
+  /** Markdown, masked like PublicReport.body. */
+  body: string;
 }
 
 /**
@@ -189,6 +213,8 @@ export const updateReportSchema = z.object({
   reporter: z.string().trim().max(120).nullable().optional(),
   hiddenFromPublic: z.boolean().optional(),
   sortOrder: z.string().min(1).max(1024).optional(),
+  /** A page id to pin as the readme; null pins Overview again. */
+  pinnedPageId: z.string().nullable().optional(),
 });
 
 export const createReportPageSchema = z.object({
@@ -200,6 +226,8 @@ export const updateReportPageSchema = z.object({
   title: z.string().trim().min(1).max(60).optional(),
   body: z.string().max(100_000).optional(),
   sortOrder: z.string().min(1).max(1024).optional(),
+  /** Shows the tab on In the Works. Orbit users only: AI and API keys get an error. */
+  isPublic: z.boolean().optional(),
 });
 
 export const createReportProjectSchema = z.object({
