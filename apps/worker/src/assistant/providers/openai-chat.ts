@@ -1,4 +1,4 @@
-import { AssistantError, type ChatProvider, type ToolLoopInput } from "../types";
+import { AssistantError, type ChatProvider, type CompleteInput, type ToolLoopInput } from "../types";
 
 type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high";
 
@@ -85,6 +85,35 @@ export class OpenAIChatProvider implements ChatProvider {
     }
 
     throw new AssistantError("That took too many steps. Try a simpler command.", 422);
+  }
+
+  /** One response, no tools; strict JSON Schema output when a schema is given. */
+  async complete({ system, userText, jsonSchema, signal }: CompleteInput) {
+    const res = await fetch(`${this.baseUrl}/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: this.model,
+        instructions: system,
+        input: [{ role: "user", content: userText }],
+        reasoning: { effort: this.effort },
+        max_output_tokens: 16000,
+        store: false,
+        ...(jsonSchema
+          ? { text: { format: { type: "json_schema", name: jsonSchema.name, schema: jsonSchema.schema, strict: true } } }
+          : {}),
+      }),
+      signal,
+    });
+    if (!res.ok) throw await toAssistantError(res);
+    const data = (await res.json()) as { output?: ResponsesOutputItem[] };
+    return (data.output ?? [])
+      .filter((item) => item.type === "message")
+      .flatMap((item) => item.content ?? [])
+      .filter((c) => c.type === "output_text" && c.text)
+      .map((c) => c.text)
+      .join("\n")
+      .trim();
   }
 }
 

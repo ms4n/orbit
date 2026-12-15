@@ -46,20 +46,33 @@ export interface ChatProvider {
   readonly id: string;
   readonly model: string;
   runToolLoop(input: ToolLoopInput): Promise<{ reply: string }>;
+  /**
+   * One plain completion, no tools. With `jsonSchema` the adapter asks for
+   * structured output when its API supports it; callers still parse defensively.
+   */
+  complete?(input: CompleteInput): Promise<string>;
+}
+
+export interface CompleteInput {
+  system: string;
+  userText: string;
+  /** Name and JSON Schema of the object the answer must be. */
+  jsonSchema?: { name: string; schema: JsonSchema };
+  signal?: AbortSignal;
 }
 
 /** Speech-to-text for a finished recording. */
 export interface SpeechProvider {
   readonly id: string;
   readonly model: string;
-  transcribe(audio: Blob, options?: { prompt?: string; keywords?: string[] }): Promise<string>;
+  transcribe(audio: Blob, options?: { prompt?: string; keywords?: string[]; signal?: AbortSignal }): Promise<string>;
 }
 
 /** Errors safe to show the user. Never include secrets in `message`. */
 export class AssistantError extends Error {
   constructor(
     message: string,
-    public status: 400 | 413 | 422 | 500 | 502 | 503 = 502
+    public status: 400 | 403 | 413 | 422 | 500 | 502 | 503 | 504 = 502
   ) {
     super(message);
   }

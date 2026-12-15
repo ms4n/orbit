@@ -1,4 +1,6 @@
 import type {
+  ComposeReportInput,
+  ComposeReportResult,
   CreateReportInput,
   PublicReport,
   Report,
@@ -10,8 +12,10 @@ import type {
   UpdateReportPageInput,
   UpdateReportProjectInput,
   UpdateReportSettingsInput,
+  TranscribeReportResult,
 } from "@orbit/shared";
 import { request } from "./api";
+import { accountHeaders, checkAccountResponse } from "./account";
 
 /** Bug reports and feature requests: one board shared by every Orbit user. */
 export const reportsApi = {
@@ -53,6 +57,27 @@ export const reportsApi = {
     const body = (await res.json().catch(() => ({}))) as { url?: string; name?: string; contentType?: string; error?: string };
     if (!res.ok || !body.url) throw new Error(body.error ?? `Upload failed (${res.status})`);
     return { url: body.url, name: body.name ?? file.name, contentType: body.contentType ?? file.type };
+  },
+
+  /** Tidies typed or spoken text into a report or tab. Saves nothing. */
+  compose: (input: ComposeReportInput, signal?: AbortSignal) =>
+    request<ComposeReportResult>("/api/v1/reports/compose", { method: "POST", body: JSON.stringify(input), signal }),
+
+  /** Speech to text for a report's description. */
+  transcribe: async (audio: Blob, signal?: AbortSignal): Promise<string> => {
+    const form = new FormData();
+    form.append("audio", audio, "report");
+    const res = await fetch("/api/v1/reports/transcribe", {
+      method: "POST",
+      credentials: "include",
+      headers: accountHeaders(),
+      body: form,
+      signal,
+    });
+    checkAccountResponse(res);
+    const body = (await res.json().catch(() => ({}))) as Partial<TranscribeReportResult> & { error?: string };
+    if (!res.ok) throw new Error(body.error ?? `Transcription failed (${res.status})`);
+    return body.text ?? "";
   },
 };
 

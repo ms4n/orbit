@@ -37,6 +37,7 @@ import { OwnerStack, initials } from "../views/ReportBoardView";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
 import { publicReportUrl, reportsApi } from "../lib/reportsApi";
+import { clearRawNotesExcept, clearTidyNote, firstLine, getTidyNote, sameText, setTidyNote, tidyKey, tidyUp, useTidyNoteFor, type TidyNote } from "../lib/reportTidy";
 import { ReportTimeline } from "./ReportTimeline";
 import { PageTabs, option, pill, type PageTab } from "./PageTabs";
 
@@ -53,7 +54,7 @@ interface ReportPanelProps {
   pinned?: boolean;
   onTogglePin?: () => void;
   /** Extra markdown tabs: add (resolves with the new page id), edit, delete. */
-  onAddPage: (reportId: string, title: string) => Promise<string>;
+  onAddPage: (reportId: string, title: string, body?: string) => Promise<string>;
   onUpdatePage: (reportId: string, pageId: string, data: { title?: string; body?: string }) => void;
   onDeletePage: (reportId: string, pageId: string) => void;
   /** Pins a page as the readme (null: Overview again); rejects with the server's message. */
@@ -360,6 +361,30 @@ function userLabel(users: ReportUser[], email: string) {
  * rendered in Orbit's notes style and editable in place, plus its stage,
  * priority, project and owners.
  */
+/** "Tidied by AI · Undo" under a report or tab the AI just wrote, or a note that it couldn't. */
+function TidyLine({ note, onUndo }: { note: TidyNote | undefined; onUndo: () => void }) {
+  if (!note) return null;
+  return (
+    <p aria-live="polite" className="flex items-center gap-1.5 orbit-meta text-[var(--text-tertiary)]">
+      <Sparkles className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+      {note.kind === "tidied" ? (
+        <>
+          Tidied by AI ·
+          <button
+            type="button"
+            onClick={onUndo}
+            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline-offset-2 hover:underline cursor-pointer touch-manipulation max-md:py-1"
+          >
+            Undo
+          </button>
+        </>
+      ) : (
+        "Saved as written. AI tidy-up isn't available right now."
+      )}
+    </p>
+  );
+}
+
 export function ReportPanel({
   variant = "panel",
   report,
@@ -447,6 +472,49 @@ export function ReportPanel({
   useEffect(() => {
     if (tab !== OVERVIEW && !pages.some((p) => p.id === tab)) setTab(pinnedId ?? OVERVIEW);
   }, [tab, pages, pinnedId]);
+
+  // ---- AI tidy-up: a quiet line with Undo, this session only (lib/reportTidy) ----
+  const tidyNoteKey = page ? tidyKey.page(report.id, page.id) : tidyKey.report(report.id);
+  // Gone as soon as the saved text is no longer what the AI wrote (an edit here, a teammate, MCP, another device).
+  const tidyNote = useTidyNoteFor(tidyNoteKey, page ?? report);
+  /** The user's own edit hides the line; the editor echoing the AI's text (spacing only) doesn't. */
+  const forgetTidy = (key: string, body?: string) => {
+    const note = getTidyNote(key);
+    if (!note) return;
+    if (note.kind === "tidied" && body !== undefined && sameText(body, note.tidied.body)) return;
+    clearTidyNote(key);
+  };
+  const undoTidy = () => {
+    const note = getTidyNote(tidyNoteKey);
+    if (note?.kind !== "tidied") return;
+    clearTidyNote(tidyNoteKey);
+    // Never put the old text over a change made since.
+    const saved = page ?? report;
+    if (!sameText(saved.title, note.tidied.title) || !sameText(saved.body, note.tidied.body)) return;
+    haptic("light");
+    if (page) onUpdatePage(report.id, page.id, { title: note.raw.title, body: note.raw.body });
+    else onUpdate(report.id, { title: note.raw.title, body: note.raw.body });
+  };
+  // "Saved as written" is said once: it goes when another report opens.
+  useEffect(() => clearRawNotesExcept(report.id), [report.id]);
+  /** A new tab: its notes are tidied first; on any failure they're saved as written. */
+  const addTab = async (name: string, notes = "") => {
+    const raw = { title: name.trim(), body: notes.trim() };
+    const asWritten = { title: raw.title || firstLine(raw.body, 60, "New tab"), body: raw.body };
+    let draft = asWritten;
+    let note: TidyNote | null = null;
+    if (raw.body && raw.body.length <= 20_000) {
+      const tidied = await tidyUp({ kind: "page", ...(raw.title ? { title: raw.title } : {}), text: raw.body });
+      if (!tidied) note = { kind: "raw" };
+      else {
+        draft = { title: tidied.title.slice(0, 60).trim() || asWritten.title, body: tidied.body };
+        if (tidied.changed) note = { kind: "tidied", raw: asWritten, tidied: draft };
+      }
+    }
+    const pageId = await onAddPage(report.id, draft.title, draft.body);
+    if (note) setTidyNote(tidyKey.page(report.id, pageId), note);
+    setTab(pageId);
+  };
 
   const copy = async () => {
     const text = page ? `# ${report.title}: ${page.title}\n\n${page.body}` : `# ${report.title}\n\n${report.body}`;
@@ -590,6 +658,7 @@ export function ReportPanel({
           value={title}
           rows={1}
           onChange={(e) => {
+            forgetTidy(tidyKey.report(report.id));
             setTitle(e.target.value);
             draft.current.title = e.target.value;
             if (timer.current) window.clearTimeout(timer.current);
@@ -830,18 +899,26 @@ export function ReportPanel({
               />
             )}
             onSelect={setTab}
-            onAdd={async (title) => setTab(await onAddPage(report.id, title))}
-            onRename={(pageId, title) => onUpdatePage(report.id, pageId, { title })}
+            notesPlaceholder="Notes (optional). AI tidies them into the tab."
+            onAdd={addTab}
+            onRename={(pageId, title) => {
+              forgetTidy(tidyKey.page(report.id, pageId));
+              onUpdatePage(report.id, pageId, { title });
+            }}
             onDelete={(pageId) => {
               setTab(pinnedId && pinnedId !== pageId ? pinnedId : OVERVIEW);
               onDeletePage(report.id, pageId);
             }}
           />
+          <TidyLine note={tidyNote} onUndo={undoTidy} />
           {page ? (
             <NotesEditor
               key={`${report.id}:${page.id}`}
               value={page.body}
-              onChange={(body) => onUpdatePage(report.id, page.id, { body })}
+              onChange={(body) => {
+                forgetTidy(tidyKey.page(report.id, page.id), body);
+                onUpdatePage(report.id, page.id, { body });
+              }}
               upload={reportsApi.uploadFile}
               autoHeight
               placeholder="Write it down: what was fixed, how it was tested, screenshots as proof…"
@@ -851,7 +928,10 @@ export function ReportPanel({
             <NotesEditor
               key={report.id}
               value={report.body}
-              onChange={(body) => onUpdate(report.id, { body })}
+              onChange={(body) => {
+                forgetTidy(tidyKey.report(report.id), body);
+                onUpdate(report.id, { body });
+              }}
               upload={reportsApi.uploadFile}
               autoHeight
               placeholder="Describe it in markdown: steps, expected, actual, screenshots…"

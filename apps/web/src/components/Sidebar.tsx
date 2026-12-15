@@ -4,6 +4,7 @@ import {
   Calendar,
   Clock,
   Filter,
+  Globe,
   HelpCircle,
   Inbox,
   Layers,
@@ -37,6 +38,7 @@ export type ActiveRoute =
   | { kind: "project"; projectId: string }
   | { kind: "saved-view"; viewId: string }
   | { kind: "reports"; type: ReportType }
+  | { kind: "roadmap" }
   | { kind: "design-system" };
 
 /** The team's bug report and feature request boards (shared by every Orbit user). */
@@ -44,6 +46,13 @@ export const FEEDBACK_ITEMS: Array<{ type: ReportType; label: string; icon: Icon
   { type: "bug", label: "Bug Reports", icon: Bug, tint: "red" },
   { type: "feature", label: "Feature Requests", icon: Lightbulb, tint: "yellow" },
 ];
+
+/** In the Works as visitors see it, after the two boards. */
+export const ROADMAP_ITEM: { label: string; icon: IconComponent; tint: PaletteKey } = {
+  label: "Roadmap",
+  icon: Globe,
+  tint: "teal",
+};
 
 /** Outlined secondary button, as on the "+ N" quick-capture button. */
 export const OUTLINED_BUTTON =
@@ -247,6 +256,20 @@ export function Sidebar({
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => onSelectRoute({ kind: "roadmap" })}
+              style={{
+                backgroundColor: route.kind === "roadmap" ? "var(--bg-active)" : undefined,
+                color: route.kind === "roadmap" ? "var(--accent-primary)" : "var(--text-primary)",
+              }}
+              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] orbit-nav-item hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <span className="flex items-center gap-2.5">
+                <ROADMAP_ITEM.icon className="w-4 h-4" strokeWidth={1.5} style={{ color: paletteVar(ROADMAP_ITEM.tint) }} />
+                {ROADMAP_ITEM.label}
+              </span>
+            </button>
           </div>
         </div>
 

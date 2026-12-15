@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { Button, Popover, PopoverContent, PopoverTrigger, cn } from "./ui";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2 } from "./ui/Icon";
 
@@ -22,8 +22,12 @@ export interface PageTabsProps {
   mainId: string;
   active: string;
   onSelect: (id: string) => void;
-  /** Rejects with a message to show (a duplicate name, too many tabs). */
-  onAdd: (title: string) => Promise<void>;
+  /**
+   * Rejects with a message to show (a duplicate name, too many tabs). With
+   * `notesPlaceholder` set it also gets the notes typed for the new tab, and
+   * a name may be left out when there are notes.
+   */
+  onAdd: (title: string, notes?: string) => Promise<void>;
   onRename: (pageId: string, title: string) => void;
   onDelete: (pageId: string) => void;
   /** Moves a page one place (-1: left or up, 1: right or down). Left out: no reordering. */
@@ -42,6 +46,47 @@ export interface PageTabsProps {
   menuHint?: (isPage: boolean) => string;
   /** No more tabs past this many pages: the + goes away. */
   maxPages?: number;
+  /** Turns on a notes field while adding a tab (reports: the AI tidies the notes). Left out: a name only. */
+  notesPlaceholder?: string;
+}
+
+const notesField =
+  "w-full resize-none px-2 py-1.5 max-md:px-3 max-md:py-2 rounded-[7px] max-md:rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12.5px] leading-[18px] max-md:text-[16px] max-md:leading-[22px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none disabled:opacity-60";
+
+/**
+ * The add-a-tab state both layouts share: the name, optional notes, and a
+ * busy flag while onAdd runs (the notes may be going through the AI first).
+ */
+function useAddTab(onAdd: PageTabsProps["onAdd"], withNotes: boolean, done: () => void) {
+  const [name, setName] = useState("");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const add = async (title: string) => {
+    const next = title.trim();
+    const text = withNotes ? notes : "";
+    if ((!next && !text.trim()) || busy) return;
+    setBusy(true);
+    try {
+      await (withNotes ? onAdd(next, text) : onAdd(next));
+      setName("");
+      setNotes("");
+      setError(null);
+      done();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't add the tab.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reset = () => {
+    setName("");
+    setNotes("");
+    setError(null);
+  };
+  /** Label for the Add button while it works. */
+  const busyLabel = notes.trim() ? "Tidying up..." : "Adding...";
+  return { name, setName, notes, setNotes, busy, error, setError, add, reset, busyLabel };
 }
 
 /**
@@ -107,12 +152,16 @@ function PageDropdown({
   renderLabel = plainLabel,
   suggestions = [],
   maxPages,
+  notesPlaceholder,
 }: PageTabsProps) {
   const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
+  const { name, setName, notes, setNotes, busy, error, setError, add, busyLabel } = useAddTab(
+    onAdd,
+    notesPlaceholder !== undefined,
+    () => setOpen(false)
+  );
   const [rename, setRename] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const current = tabs.find((t) => t.id === active) ?? tabs[0]!;
   const isPage = current.id !== mainId;
   const pages = tabs.filter((t) => t.id !== mainId);
@@ -123,19 +172,6 @@ function PageDropdown({
     const next = rename.trim();
     if (isPage && next && next !== current.title) onRename(current.id, next);
   };
-  const add = async (title: string) => {
-    const next = title.trim();
-    if (!next) return;
-    try {
-      await onAdd(next);
-      setName("");
-      setError(null);
-      setOpen(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't add the tab.");
-    }
-  };
-
   return (
     <Popover
       open={open}
@@ -248,6 +284,7 @@ function PageDropdown({
                 placeholder="New tab"
                 aria-label="New tab name"
                 enterKeyHint="done"
+                disabled={busy}
                 onChange={(e) => {
                   setName(e.target.value);
                   setError(null);
@@ -261,6 +298,31 @@ function PageDropdown({
                 className="flex-1 min-w-0 bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
               />
             </div>
+            {notesPlaceholder !== undefined && (
+              <>
+                <div className="px-1">
+                  <textarea
+                    value={notes}
+                    rows={3}
+                    disabled={busy}
+                    aria-label="New tab notes"
+                    placeholder={notesPlaceholder}
+                    onChange={(e) => {
+                      setNotes(e.target.value);
+                      setError(null);
+                    }}
+                    className={notesField}
+                  />
+                </div>
+                {(name.trim() || notes.trim()) && (
+                  <div className="flex justify-end px-1">
+                    <Button variant="primary" className="h-9 px-4 text-[13.5px] rounded-full" disabled={busy} onClick={() => void add(name)}>
+                      {busy ? busyLabel : "Add tab"}
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
             {suggestions.length > 0 && (
               <div className="flex flex-wrap gap-1.5 px-2.5 pb-1">
                 {suggestions
@@ -269,6 +331,7 @@ function PageDropdown({
                     <button
                       key={x}
                       type="button"
+                      disabled={busy}
                       onClick={() => void add(x)}
                       className="inline-flex items-center h-8 px-2.5 rounded-full text-[13px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
                     >
@@ -302,25 +365,27 @@ function PageTabRow({
   addHint = "Add a tab",
   menuHint = () => "Rename or delete this tab",
   maxPages,
+  notesPlaceholder,
 }: PageTabsProps) {
   const [adding, setAdding] = useState(false);
-  const [name, setName] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const withNotes = notesPlaceholder !== undefined;
+  const { name, setName, notes, setNotes, busy, error, setError, add, reset, busyLabel } = useAddTab(onAdd, withNotes, () =>
+    setAdding(false)
+  );
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [rename, setRename] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-
-  const add = async (title: string) => {
-    const next = title.trim();
-    if (!next) return;
-    try {
-      await onAdd(next);
-      setAdding(false);
-      setName("");
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't add the tab.");
-    }
+  const nameRef = useRef<HTMLInputElement>(null);
+  const addArea = useRef<HTMLDivElement>(null);
+  const cancelAdd = () => {
+    setAdding(false);
+    reset();
+  };
+  // Closes the empty add form once focus leaves both the name and the notes.
+  const blurAdd = (e: FocusEvent) => {
+    const to = e.relatedTarget as Node | null;
+    if (to && (to === nameRef.current || addArea.current?.contains(to))) return;
+    if (!name.trim() && !notes.trim() && !busy) setAdding(false);
   };
   const pages = tabs.filter((t) => t.id !== mainId);
   const used = new Set(pages.map((p) => p.title.toLowerCase()));
@@ -439,9 +504,11 @@ function PageTabRow({
         })}
         {adding ? (
           <input
+            ref={nameRef}
             autoFocus
             value={name}
             maxLength={60}
+            disabled={busy}
             aria-label="New tab name"
             placeholder="Tab name"
             onChange={(e) => {
@@ -455,10 +522,10 @@ function PageTabRow({
               }
               if (e.key === "Escape") {
                 e.stopPropagation();
-                setAdding(false);
+                cancelAdd();
               }
             }}
-            onBlur={() => !name.trim() && setAdding(false)}
+            onBlur={blurAdd}
             className="h-7 max-md:h-9 w-[140px] max-md:w-[168px] px-2 max-md:px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
           />
         ) : (
@@ -469,22 +536,64 @@ function PageTabRow({
           )
         )}
       </div>
-      {adding && suggestions.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {suggestions
-            .filter((s) => !used.has(s.toLowerCase()))
-            .map((s) => (
-              <button
-                key={s}
-                type="button"
-                // Keeps the name field focused, so it doesn't close first.
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void add(s)}
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] text-[12px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
-              >
-                {s}
-              </button>
-            ))}
+      {adding && (suggestions.length > 0 || withNotes) && (
+        <div ref={addArea} className="space-y-1.5">
+          {suggestions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {suggestions
+                .filter((s) => !used.has(s.toLowerCase()))
+                .map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    disabled={busy}
+                    // Keeps the name field focused, so it doesn't close first.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void add(s)}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] text-[12px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
+                  >
+                    {s}
+                  </button>
+                ))}
+            </div>
+          )}
+          {withNotes && (
+            <>
+              <textarea
+                value={notes}
+                rows={3}
+                disabled={busy}
+                aria-label="New tab notes"
+                placeholder={notesPlaceholder}
+                onChange={(e) => {
+                  setNotes(e.target.value);
+                  setError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    void add(name);
+                  }
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    cancelAdd();
+                  }
+                }}
+                onBlur={blurAdd}
+                className={notesField}
+              />
+              {(name.trim() || notes.trim()) && (
+                <div className="flex justify-end gap-1.5">
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={cancelAdd}>
+                    Cancel
+                  </Button>
+                  <Button size="sm" variant="primary" disabled={busy} onClick={() => void add(name)}>
+                    {busy ? busyLabel : "Add tab"}
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
       {error && <p className="orbit-meta text-[var(--p1-urgent)]">{error}</p>}

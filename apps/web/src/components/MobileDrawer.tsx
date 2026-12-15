@@ -23,7 +23,7 @@ import {
 } from "./ui/Icon";
 import type { Project, SavedView } from "@orbit/shared";
 import type { ThemePreference } from "../hooks/useTheme";
-import { FEEDBACK_ITEMS, type ActiveRoute } from "./Sidebar";
+import { FEEDBACK_ITEMS, ROADMAP_ITEM, type ActiveRoute } from "./Sidebar";
 import { Button, ProjectDot, cn } from "./ui";
 import { updateStatusText, useAppUpdate } from "../lib/appUpdate";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
@@ -231,6 +231,12 @@ export function MobileDrawer({
                     />
                   );
                 })}
+                <DrawerRow
+                  active={route.kind === "roadmap"}
+                  onClick={() => go({ kind: "roadmap" })}
+                  icon={<ROADMAP_ITEM.icon className="w-5 h-5" strokeWidth={1.6} style={{ color: paletteVar(ROADMAP_ITEM.tint) }} />}
+                  label={ROADMAP_ITEM.label}
+                />
               </div>
 
               {projects.length > 0 && (
