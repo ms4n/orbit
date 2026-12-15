@@ -283,7 +283,12 @@ export function useOrbitData() {
             ? {
                 ...prev,
                 tasks: prev.tasks.map((t) =>
-                  t.id === vars.id ? (saved ? { ...saved, labels: saved.labels ?? t.labels } : { ...t, ...vars.data }) : t
+                  t.id === vars.id
+                    ? saved
+                      ? // Tabs keep the cached list: a tab added while this save was in flight isn't in `saved`.
+                        { ...saved, labels: saved.labels ?? t.labels, pages: t.pages ?? saved.pages ?? [] }
+                      : { ...t, ...vars.data }
+                    : t
                 ),
               }
             : prev
