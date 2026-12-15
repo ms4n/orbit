@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { zValidator } from "@hono/zod-validator";
 import {
   bulkUpdateTasksSchema,
@@ -44,6 +45,10 @@ apiRoutes.onError((err, c) => {
     return c.json({ error: err.message }, err.status as 400 | 403 | 404 | 409 | 500);
   }
   if (err instanceof AssistantError) return c.json({ error: err.message }, err.status);
+  // Hono throws this for a body that isn't valid JSON (and for its own 4xx answers).
+  if (err instanceof HTTPException && err.status < 500) {
+    return c.json({ error: err.status === 400 ? "The request body isn't valid JSON." : err.message }, err.status);
+  }
   console.error("[Orbit API Error]", err);
   return c.json({ error: "Internal Server Error" }, 500);
 });
