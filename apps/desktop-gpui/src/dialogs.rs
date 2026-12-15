@@ -116,6 +116,8 @@ impl Orbit {
             input.update(cx, |i, cx| i.focus(w, cx));
             d.input = Some(input);
             if matches!(d.panel, Panel::NewReport(_)) {
+                self.reports.writing.reset();
+                self.probe_report_writing(cx);
                 d.details = Some(self.report_details(w, cx))
             }
         } else {
@@ -128,6 +130,7 @@ impl Orbit {
         cx.notify();
     }
     pub fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.reports.writing.reset();
         self.dialog = Dialog::default();
         self.focus.focus(w, cx);
         cx.notify()

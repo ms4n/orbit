@@ -49,6 +49,8 @@ pub(crate) struct ReportsState {
     pub public_tab: Option<String>,
     /// The read-only Markdown view in the sheet: key, text, view.
     reader: Option<(String, String, Entity<markdown_editor::BlockEditorState>)>,
+    /// The new report dialog's voice and tidy-up, and this session's tidy notes.
+    pub writing: new::Writing,
     /// The editors of the open team report.
     editor: Option<panel::ReportEditor>,
 }

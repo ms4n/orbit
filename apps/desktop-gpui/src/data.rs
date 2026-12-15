@@ -46,7 +46,7 @@ impl std::fmt::Display for HttpError {
 }
 impl std::error::Error for HttpError {}
 
-fn status(error: &anyhow::Error) -> Option<u16> {
+pub(crate) fn status(error: &anyhow::Error) -> Option<u16> {
     error.downcast_ref::<HttpError>().map(|e| e.0)
 }
 
@@ -309,6 +309,21 @@ impl Api {
             .json(&body)
             .send()?;
         Ok(check(response)?.json()?)
+    }
+
+    /// Speech to text for a report's description; runs no command.
+    pub fn transcribe_report(&self, wav: Vec<u8>) -> Result<String> {
+        ensure!(wav.len() <= 10 * 1024 * 1024, "That recording is too long.");
+        let audio = multipart::Part::bytes(wav)
+            .file_name("report.wav")
+            .mime_str("audio/wav")?;
+        let form = multipart::Form::new().part("audio", audio);
+        let response = self
+            .builder("POST", "/api/v1/reports/transcribe")?
+            .multipart(form)
+            .send()?;
+        let value: Value = check(response)?.json()?;
+        Ok(value["text"].as_str().unwrap_or_default().trim().to_string())
     }
 
     pub fn voice(&self, wav: Vec<u8>, key: &str, timezone: &str) -> Result<Value> {

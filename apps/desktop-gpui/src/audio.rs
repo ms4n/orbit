@@ -62,6 +62,44 @@ pub fn start(api: Api, email: String, events: Sender<Event>) -> Session {
     handle
 }
 
+/// Dictation for a report: up to `seconds` of speech, as a WAV clip, sent on
+/// `done` once stopped (nothing is sent when cancelled).
+pub fn dictate(seconds: usize, done: Sender<Result<Vec<u8>>>) -> Session {
+    let flag = Arc::new(AtomicU8::new(RECORDING));
+    let handle = Session(flag.clone());
+    thread::spawn(move || {
+        let result = (|| {
+            let microphone = Microphone::open()?;
+            let mut resample = Resampler::new(microphone.rate);
+            let mut samples = Vec::new();
+            let mut last_audio = Instant::now();
+            while flag.load(Ordering::SeqCst) == RECORDING && samples.len() < RATE * seconds {
+                ensure!(
+                    !microphone.failed.load(Ordering::Relaxed),
+                    "The microphone stopped responding. Check the device and try again."
+                );
+                match microphone.samples.recv_timeout(Duration::from_millis(20)) {
+                    Ok(data) => {
+                        last_audio = Instant::now();
+                        resample.push(&data, &mut samples)
+                    }
+                    Err(RecvTimeoutError::Timeout) => ensure!(
+                        last_audio.elapsed() < Duration::from_secs(4),
+                        "No microphone input. Check microphone access in System Settings."
+                    ),
+                    Err(RecvTimeoutError::Disconnected) => bail!("The microphone disconnected."),
+                }
+            }
+            ensure!(samples.len() >= RATE / 5, "Didn't catch that. Try again.");
+            Ok(wav(&samples))
+        })();
+        if flag.load(Ordering::SeqCst) != CANCEL {
+            let _ = done.send_blocking(result);
+        }
+    });
+    handle
+}
+
 fn record(api: &Api, email: &str, flag: &AtomicU8, events: &Sender<Event>) -> Result<Value> {
     ensure!(!email.is_empty(), "Sign in to use the assistant");
     let microphone = Microphone::open()?;

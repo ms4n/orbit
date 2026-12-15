@@ -130,6 +130,11 @@ impl Orbit {
             return;
         }
         self.flush_report(cx);
+        // "Saved as written" is said once: it goes when another report opens.
+        self.reports
+            .writing
+            .notes
+            .retain(|key, note| *key == id || !matches!(note, new::TidyNote::Raw));
         let tab = all[0].0.clone();
         let title = self.editor_input(s(report, "title"), "Title", w, cx);
         let rid = id.clone();
@@ -402,6 +407,33 @@ impl Orbit {
         )
     }
 
+    /// Puts the text as written back, unless it changed since the AI wrote it.
+    fn undo_tidy(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(new::TidyNote::Tidied { raw, tidied }) = self.reports.writing.notes.remove(id) else {
+            return;
+        };
+        let Some(report) = self.report(id) else {
+            return;
+        };
+        if !(new::same_text(&s(report, "title"), &tidied.0)
+            && new::same_text(&s(report, "body"), &tidied.1))
+        {
+            return;
+        }
+        let body = self.body_editor(&raw.1, w, cx);
+        if let Some(e) = &mut self.reports.editor
+            && e.id == id
+        {
+            e.title.update(cx, |i, cx| i.set_value(raw.0.clone(), w, cx));
+            e.title_save = None;
+            if e.tab == OVERVIEW {
+                e.body = body;
+                e.dirty = false;
+            }
+        }
+        self.update_report(id, json!({"title":raw.0,"body":raw.1}), cx)
+    }
+
     fn delete_report(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(rs) = self.reports.data["reports"].as_array_mut() {
             rs.retain(|r| r["id"] != id)
@@ -486,8 +518,16 @@ impl Orbit {
             self.switch_report_tab(pending, w, cx)
         }
         self.ensure_editor(report, w, cx);
-        let e = self.reports.editor.as_ref().unwrap();
+        // The AI's note goes as soon as the text is no longer what it wrote.
         let id = s(report, "id");
+        if let Some(new::TidyNote::Tidied { tidied, .. }) = self.reports.writing.notes.get(&id)
+            && !(new::same_text(&tidied.0, &s(report, "title"))
+                && new::same_text(&tidied.1, &s(report, "body")))
+        {
+            self.reports.writing.notes.remove(&id);
+        }
+        let tidy_note = self.reports.writing.notes.get(&id).cloned();
+        let e = self.reports.editor.as_ref().unwrap();
         let project = self.report_project(&report["projectId"]).cloned();
         let public_project = project.as_ref().is_some_and(|p| p["isPublic"] == true);
         let on_works = public_project && report["hiddenFromPublic"] != true;
@@ -1194,6 +1234,34 @@ impl Orbit {
                         .line_height(px(20.25)),
                 ),
         );
+        if active == OVERVIEW
+            && let Some(note) = tidy_note
+        {
+            let rid = id.clone();
+            lower = lower.child(
+                row()
+                    .gap(px(6.))
+                    .child(icon("Sparkles", 12., p.tertiary))
+                    .map(|d| match note {
+                        new::TidyNote::Tidied { .. } => d
+                            .child(meta("Tidied by AI ·", p).text_color(p.tertiary))
+                            .child(
+                                div()
+                                    .id("tidy-undo")
+                                    .text_size(px(12.))
+                                    .text_color(p.secondary)
+                                    .cursor_pointer()
+                                    .hover(move |d| d.text_color(p.text))
+                                    .child("Undo")
+                                    .on_click(cx.listener(move |a, _, w, cx| a.undo_tidy(&rid, w, cx))),
+                            ),
+                        new::TidyNote::Raw => d.child(
+                            meta("Saved as written. AI tidy-up isn't available right now.", p)
+                                .text_color(p.tertiary),
+                        ),
+                    }),
+            )
+        }
 
         let content = col()
             .id("report-panel-body")
