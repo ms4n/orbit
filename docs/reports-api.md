@@ -77,17 +77,17 @@ All times are ISO-8601 in UTC, for example `2026-12-15T09:30:00.000Z`. The Orbit
 
 The server supports an `X-Idempotency-Key` header on `POST`, `PATCH` and `DELETE`: the first successful (2xx) answer is stored under the key, and a repeat request with the same key gets that stored answer back, with `X-Idempotency-Replayed: true`, instead of running again.
 
-> **Current limitation:** on the reports API this replay only applies to signed-in browser sessions. Requests made with a service key ignore the header today, so retrying a `POST` that actually succeeded creates a second report. Sending the header is harmless.
+Keys are stored per account and kept, so use a fresh random value (a UUID) for each logical change and reuse it only when retrying that same change. Replays answer with the stored status and body; only 2xx answers are stored, so a request that failed with `4xx` or `5xx` runs again on retry.
 
-Until that changes, retry like this:
-
-| Request | Safe to retry blindly? | What to do |
+| Request | Safe to retry? | What to do |
 | --- | --- | --- |
 | `GET` | Yes | Retry with backoff. |
-| `PATCH` | Yes | Setting the same fields twice gives the same result. |
-| `DELETE` | Yes | A repeat answers `404`, which you can treat as done. |
-| `POST /` (create) | No | After a timeout or 5xx, look for the report first ([recipe](#find-an-existing-report-to-avoid-duplicates)), then create only if it is missing. |
-| `POST /{ref}/pages` | No | `GET /{ref}` and check whether a tab with that title already exists. |
+| `PATCH` | Yes | Setting the same fields twice gives the same result. Send a key anyway. |
+| `DELETE` | Yes | A repeat answers `404` (or the stored `204` with a key), which you can treat as done. |
+| `POST /` (create) | Yes, with a key | Always send `X-Idempotency-Key` on create, and reuse it on every retry of that create. |
+| `POST /{ref}/pages` | Yes, with a key | Same: one key per new tab, reused on retries. |
+
+Two retries sent at exactly the same moment can both run, so retry after a timeout or error, not in parallel.
 
 Retry only network errors and `5xx`. Never retry a `4xx` without changing the request.
 
@@ -106,7 +106,7 @@ Validation errors list each problem as `field: problem`, joined with `; `. Messa
 | `200` | OK. |
 | `201` | Created. |
 | `204` | Deleted (no body). |
-| `400` | Invalid body or filter; unknown project, owner or tab title; bad base64. |
+| `400` | Invalid body or filter (including a body that isn't valid JSON); unknown project, owner or tab title; bad base64. |
 | `401` | Missing, invalid or revoked key. |
 | `403` | The key lacks the scope, or the action is reserved for a signed-in person or the owner (see [Visibility](#visibility-what-is-public)). |
 | `404` | No such report, tab, project or file. |
@@ -114,7 +114,7 @@ Validation errors list each problem as `field: problem`, joined with `; `. Messa
 | `413` | Request body or file too large. |
 | `415` | File type not allowed, or its bytes don't match the declared type. |
 | `501` | File uploads are not configured on this server. |
-| `500` | Unexpected error. Malformed JSON currently also answers `500` rather than `400`, so make sure you send valid JSON. |
+| `500` | Unexpected error. Safe to retry with the same idempotency key. |
 
 ### Limits
 

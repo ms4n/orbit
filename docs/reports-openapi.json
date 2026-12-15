@@ -1152,7 +1152,7 @@
         "schema": {
           "type": "string"
         },
-        "description": "Replays the first successful answer for the same key (with X-Idempotency-Replayed: true). Currently honored for signed-in browser sessions only; service-key requests ignore it."
+        "description": "Replays the first successful (2xx) answer for the same key, with X-Idempotency-Replayed: true, instead of running the request again. Use a fresh UUID per change and reuse it on retries of that change."
       }
     },
     "responses": {
@@ -1237,7 +1237,7 @@
         }
       },
       "ServerError": {
-        "description": "Unexpected error (also currently returned for malformed JSON).",
+        "description": "Unexpected error.",
         "content": {
           "application/json": {
             "schema": {
