@@ -221,5 +221,56 @@ describe("api", { skip }, () => {
       assert.equal(again.headers.get("X-Idempotency-Replayed"), "true");
       assert.deepEqual(again.json, first.json);
     });
+
+    test("a key reused on another request is refused, not replayed", async () => {
+      const key = `reuse-${crypto.randomUUID()}`;
+      const headers = { "X-Idempotency-Key": key };
+      const created = await call("POST", "/api/v1/tasks", { body: { title: "first", categoryId: null }, headers });
+      assert.equal(created.status, 201);
+      const id = (created.json!.task as { id: string }).id;
+      const otherPath = await call("POST", `/api/v1/tasks/${id}/complete`, { headers });
+      assert.equal(otherPath.status, 409);
+      assert.deepEqual(otherPath.json, { error: "This X-Idempotency-Key was already used for a different request." });
+      const otherMethod = await call("PATCH", "/api/v1/tasks", { body: { title: "x" }, headers });
+      assert.equal(otherMethod.status, 409);
+    });
+
+    test("API tokens and browser sessions keep separate keys", async () => {
+      const token = async (name: string) => {
+        const res = await call("POST", "/api/v1/tokens", { body: { name, scopes: "reports:read reports:write" } });
+        assert.equal(res.status, 201, res.text);
+        return res.json!.plaintext as string;
+      };
+      const [a, b] = [await token("a"), await token("b")];
+      const key = `shared-${crypto.randomUUID()}`;
+      const create = (title: string, auth?: string) =>
+        call("POST", "/api/v1/reports", {
+          body: { type: "bug", title },
+          headers: { "X-Idempotency-Key": key, ...(auth ? { Authorization: `Bearer ${auth}` } : {}) },
+          ...(auth ? { cookie: false as const, origin: false } : {}),
+        });
+      const bySession = await create("session");
+      const byA = await create("token a", a);
+      const byB = await create("token b", b);
+      for (const res of [bySession, byA, byB]) {
+        assert.equal(res.status, 201, res.text);
+        assert.equal(res.headers.get("X-Idempotency-Replayed"), null);
+      }
+      const titles = [bySession, byA, byB].map((r) => (r.json!.report as { title: string }).title);
+      assert.deepEqual(titles, ["session", "token a", "token b"]);
+      // Each caller's retry gets its own answer back.
+      const retryA = await create("token a again", a);
+      assert.equal(retryA.headers.get("X-Idempotency-Replayed"), "true");
+      assert.equal((retryA.json!.report as { title: string }).title, "token a");
+      const retrySession = await create("session again");
+      assert.equal(retrySession.headers.get("X-Idempotency-Replayed"), "true");
+      assert.equal((retrySession.json!.report as { title: string }).title, "session");
+      // A session can't name a token's stored key.
+      const sneaky = await call("POST", "/api/v1/reports", {
+        body: { type: "bug", title: "x" },
+        headers: { "X-Idempotency-Key": `token:whatever:${key}` },
+      });
+      assert.equal(sneaky.status, 400);
+    });
   });
 });

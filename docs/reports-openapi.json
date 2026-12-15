@@ -1152,7 +1152,7 @@
         "schema": {
           "type": "string"
         },
-        "description": "Replays the first successful (2xx) answer for the same key, with X-Idempotency-Replayed: true, instead of running the request again. Use a fresh UUID per change and reuse it on retries of that change."
+        "description": "Replays the first successful (2xx) answer for the same key, with X-Idempotency-Replayed: true, instead of running the request again. Keys are per caller: each API key has its own, never shared with other keys or browser sessions. A key replays only for the same method and path; reused on a different request it answers 409 and does nothing. Use a fresh UUID per change and reuse it only on retries of that change."
       }
     },
     "responses": {

@@ -91,9 +91,11 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
     await new ProjectService(db).markTokenUsed(found.tokenId);
     c.set("actor", { name: `api:${found.name}`, isOwnerSession: false, defaultSource: "api" });
     // X-Idempotency-Key works for service keys too, so a retried create
-    // can't file the same report twice. Keys are stored per account.
+    // can't file the same report twice. Keys are kept per token, apart from
+    // the account's browser sessions and its other tokens.
     const ctx = c as unknown as Context<AppBindings>;
     ctx.set("db", db);
+    ctx.set("apiTokenId", found.tokenId);
     return idempotencyMiddleware(ctx, next);
   }
 

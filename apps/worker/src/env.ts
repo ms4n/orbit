@@ -53,6 +53,8 @@ export interface AppVariables {
   accountId: string;
   /** Database handle bound to the active account: use it for all data access. */
   db: AccountDb;
+  /** Set when an API token (not a browser session) made the request: idempotency keys are kept per token. */
+  apiTokenId?: string;
 }
 
 export type AppBindings = {

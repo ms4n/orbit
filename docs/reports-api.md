@@ -77,7 +77,7 @@ All times are ISO-8601 in UTC, for example `2026-12-15T09:30:00.000Z`. The Orbit
 
 The server supports an `X-Idempotency-Key` header on `POST`, `PATCH` and `DELETE`: the first successful (2xx) answer is stored under the key, and a repeat request with the same key gets that stored answer back, with `X-Idempotency-Replayed: true`, instead of running again.
 
-Keys are stored per account and kept, so use a fresh random value (a UUID) for each logical change and reuse it only when retrying that same change. Replays answer with the stored status and body; only 2xx answers are stored, so a request that failed with `4xx` or `5xx` runs again on retry.
+Keys are per caller: each API key has its own, apart from the account's other API keys and its signed-in browser sessions, so two callers using the same key never see each other's answers. Keys are kept, so use a fresh random value (a UUID) for each logical change and reuse it only when retrying that same change. A key replays only for the same method and path: sending it again with a different request answers `409` (`This X-Idempotency-Key was already used for a different request.`) and does nothing. Replays answer with the stored status and body; only 2xx answers are stored, so a request that failed with `4xx` or `5xx` runs again on retry.
 
 | Request | Safe to retry? | What to do |
 | --- | --- | --- |
@@ -110,7 +110,7 @@ Validation errors list each problem as `field: problem`, joined with `; `. Messa
 | `401` | Missing, invalid or revoked key. |
 | `403` | The key lacks the scope, or the action is reserved for a signed-in person or the owner (see [Visibility](#visibility-what-is-public)). |
 | `404` | No such report, tab, project or file. |
-| `409` | A project with that name already exists. |
+| `409` | A project with that name already exists, or the `X-Idempotency-Key` was already used for a different request. |
 | `413` | Request body or file too large. |
 | `415` | File type not allowed, or its bytes don't match the declared type. |
 | `501` | File uploads are not configured on this server. |
