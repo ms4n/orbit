@@ -5,9 +5,11 @@
 use super::*;
 use dialogs::quick::{check, parse, suggestions};
 
-const WIDTH: f32 = 600.;
-const HEIGHT: f32 = 360.;
-const CARD: f32 = 560.;
+// The window is exactly the card: the web QuickCaptureModal's bare card
+// (surface-z4, 14 px corners) as the Tauri panel showed it.
+const WIDTH: f32 = 560.;
+const HEIGHT: f32 = 112.;
+const RADIUS: f32 = 14.;
 
 pub struct QuickAdd {
     orbit: WeakEntity<Orbit>,
@@ -120,24 +122,12 @@ impl Render for QuickAdd {
         let selected = projects
             .iter()
             .find(|t| t["id"] == result.body["projectId"]);
-        let mut card = col()
-            .w(px(CARD))
-            .gap_2()
-            .p_4()
-            .bg(p.elevated)
-            .text_color(p.text)
-            .text_size(px(14.))
-            .rounded(px(16.))
-            .border_1()
-            .border_color(p.strong)
-            .shadow_xl()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                Input::new(&self.input)
-                    .appearance(false)
-                    .text_size(px(15.))
-                    .px_0(),
-            );
+        let mut card = col().gap_2().px_4().pt_4().pb(px(10.)).child(
+            Input::new(&self.input)
+                .appearance(false)
+                .text_size(px(15.))
+                .px_0(),
+        );
         let hints = suggestions(&catalog, &self.input.read(cx).value());
         if !hints.is_empty() {
             card = card.child(row().flex_wrap().gap_1().children(
@@ -245,13 +235,32 @@ impl Render for QuickAdd {
                         .on_click(cx.listener(|a, _, w, cx| a.save(w, cx))),
                 ),
         );
+        // Glass: the window blurs what is behind it and the card tints it,
+        // like surface-z4 over the macOS backdrop.
+        let (fill, edge) = if p.dark {
+            (rgba(0x1c1c1e9e), white().opacity(0.10))
+        } else {
+            (rgba(0xffffff99), black().opacity(0.08))
+        };
         col()
+            .on_children_prepainted(|children, window, cx| {
+                // Grow or shrink the window with the card (suggestions, the
+                // project list), keeping its top edge where it is.
+                let Some(card) = children.first() else { return };
+                let height = card.size.height + px(2.);
+                if (window.viewport_size().height - height).abs() > px(0.5) {
+                    fit(window, cx, height);
+                }
+            })
             .id("quick-add")
-            .size_full()
-            .items_center()
-            .pt(px(8.))
+            .w_full()
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(edge)
+            .bg(fill)
+            .text_color(p.text)
+            .text_size(px(14.))
             .when(cfg!(target_os = "linux"), |d| d.font_family("Inter"))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.remove_window())
             .capture_key_down(cx.listener(|a, e: &KeyDownEvent, w, cx| {
                 match e.keystroke.key.as_str() {
                     "escape" if a.picker => {
@@ -320,13 +329,13 @@ impl Orbit {
                 is_resizable: false,
                 is_minimizable: false,
                 display_id: display.map(|d| d.id()),
-                window_background: WindowBackgroundAppearance::Transparent,
+                window_background: WindowBackgroundAppearance::Blurred,
                 app_id: Some("app.orbit.native".into()),
                 ..Default::default()
             },
             move |window, cx| {
-                let view = cx.new(|cx| QuickAdd::new(orbit, window, cx));
-                cx.new(|cx| Root::new(view, window, cx))
+                fit(window, cx, px(HEIGHT));
+                cx.new(|cx| QuickAdd::new(orbit, window, cx))
             },
         );
         cx.spawn(async move |this, cx| {
@@ -344,4 +353,74 @@ impl Orbit {
         cx.activate(true);
         window.activate_window();
     }
+}
+
+/// Sizes the panel to the card, top edge fixed, and rounds the window itself
+/// so neither the blur nor the shadow shows square corners. The frame changes
+/// on the next turn of the main loop, as GPUI's own resize does: during a
+/// draw GPUI would miss the resize and keep painting at the old size.
+#[cfg(target_os = "macos")]
+fn fit(window: &Window, cx: &App, height: Pixels) {
+    use objc2::{encode::Encode, msg_send, rc::Retained, runtime::AnyObject};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+    unsafe impl Encode for Rect {
+        const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct(
+            "CGRect",
+            &[
+                objc2::encode::Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]),
+                objc2::encode::Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]),
+            ],
+        );
+    }
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: AppKit objects of this live window, kept alive by the retain
+    // and used only on the main thread.
+    let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+    let Some(ns_window) = (unsafe { Retained::retain(msg_send![view, window]) }) else {
+        return;
+    };
+    window
+        .spawn(cx, async move |_| unsafe {
+            let ns_window: &AnyObject = &ns_window;
+            let frame: Rect = msg_send![ns_window, frame];
+            let height = f64::from(f32::from(height));
+            if (frame.h - height).abs() > 0.5 {
+                let next = Rect {
+                    y: frame.y + frame.h - height,
+                    h: height,
+                    ..frame
+                };
+                let _: () = msg_send![ns_window, setFrame: next, display: true];
+            }
+            let content: *mut AnyObject = msg_send![ns_window, contentView];
+            let _: () = msg_send![content, setWantsLayer: true];
+            let layer: *mut AnyObject = msg_send![content, layer];
+            if !layer.is_null() {
+                let _: () = msg_send![layer, setCornerRadius: f64::from(RADIUS)];
+                let _: () = msg_send![layer, setMasksToBounds: true];
+            }
+            // Closing on resign key is ours to do (see QuickAdd::new).
+            let _: () = msg_send![ns_window, setHidesOnDeactivate: false];
+            let _: () = msg_send![ns_window, setHasShadow: true];
+            let _: () = msg_send![ns_window, invalidateShadow];
+        })
+        .detach();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fit(window: &mut Window, _: &App, height: Pixels) {
+    window.resize(size(px(WIDTH), height));
 }

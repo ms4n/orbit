@@ -80,6 +80,10 @@ fn edit(key: &'static str, w: &Window, cx: &mut App) {
 
 impl Orbit {
     pub fn menu_handlers(&self, root: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        // Always available, so the menu items stay enabled in every state.
+        let root = root
+            .on_action(cx.listener(|a, _: &QuickAddAnywhere, w, cx| a.toggle_quick_add(w, cx)))
+            .on_action(cx.listener(|a, _: &OpenOrbit, w, cx| a.show_main(w, cx)));
         if self.data.is_null() || self.auth_pending || self.closing {
             return root;
         }
