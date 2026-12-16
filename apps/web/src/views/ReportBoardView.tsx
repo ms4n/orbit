@@ -682,14 +682,15 @@ export function ReportBoardView({
           </div>
         )}
         {/* Phones: one stage at a time, instead of columns side by side. Drop a card on a stage to move it there. */}
-        <Segmented
-          label="Stage"
-          className="md:hidden mt-2.5"
-          value={stage}
-          onChange={setStage}
-          options={REPORT_STATUSES.map((st) => ({ value: st, label: REPORT_STATUS_LABELS[st], count: stageCount(st) }))}
-          wrap={(st, segment) => <StageDrop status={st}>{segment}</StageDrop>}
-        />
+        <div className="md:hidden mt-2.5">
+          <Segmented
+            label="Stage"
+            value={stage}
+            onChange={setStage}
+            options={REPORT_STATUSES.map((st) => ({ value: st, label: REPORT_STATUS_LABELS[st], count: stageCount(st) }))}
+            wrap={(st, segment) => <StageDrop status={st}>{segment}</StageDrop>}
+          />
+        </div>
       </StickyBlurHeader>
 
       {error ? (
