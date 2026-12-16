@@ -34,6 +34,10 @@
   --bg-sidebar: rgba(245, 245, 247, 0.80);
   --bg-surface: #FFFFFF;
   --bg-elevated: rgba(255, 255, 255, 0.82);
+  /* The phone menu drawer's glass: a step denser, so the page header never reads through its own. */
+  --bg-elevated-drawer: rgba(255, 255, 255, 0.93);
+  /* Its depth falls to the right only: the other edges sit on the screen's. */
+  --shadow-drawer: 8px 0 28px rgba(0, 0, 0, 0.08);
   --bg-hover: rgba(0, 0, 0, 0.03);
   --bg-active: rgba(0, 0, 0, 0.045);
   --bg-scrim: rgba(0, 0, 0, 0.14);
@@ -91,6 +95,8 @@
   --bg-sidebar: rgba(22, 22, 22, 0.72);
   --bg-surface: #1E1E1E;
   --bg-elevated: rgba(42, 42, 42, 0.82);
+  --bg-elevated-drawer: rgba(42, 42, 42, 0.93);
+  --shadow-drawer: 8px 0 28px rgba(0, 0, 0, 0.40);
   --bg-hover: rgba(255, 255, 255, 0.045);
   --bg-active: rgba(255, 255, 255, 0.075);
   --bg-scrim: rgba(0, 0, 0, 0.40);
@@ -324,6 +330,15 @@ body,
   backdrop-filter: blur(24px) saturate(190%);
   box-shadow: var(--shadow-popover);
   border: 1px solid var(--border-hairline);
+}
+
+/* Phone menu drawer: a z3 panel flush with the screen's top, bottom and left
+   edges. Only its open right edge keeps the hairline and the shadow (no ring),
+   so nothing doubles up along the glass. */
+.surface-z3.surface-drawer {
+  background: var(--bg-elevated-drawer);
+  border-width: 0 1px 0 0;
+  box-shadow: var(--shadow-drawer);
 }
 
 .surface-z4 {
