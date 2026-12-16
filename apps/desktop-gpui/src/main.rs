@@ -1,13 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
 mod avatar;
+mod background;
 mod capture;
 mod data;
 mod dialogs;
 mod inspector;
 mod keyboard;
 mod menus;
-use menus::{OpenOrbit, QuickAddAnywhere, Quit};
+use menus::{CloseWindow, OpenOrbit, QuickAddAnywhere, Quit};
 mod quick_add;
 mod reports;
 mod settings;
@@ -78,6 +79,8 @@ struct Orbit {
     reminded: HashSet<String>,
     quick: Option<AnyWindowHandle>,
     _global_key: Option<global_hotkey::GlobalHotKeyManager>,
+    #[cfg(target_os = "macos")]
+    _tray: Option<tray_icon::TrayIcon>,
 }
 impl Orbit {
     fn new(api: data::Api, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -92,6 +95,8 @@ impl Orbit {
             .unwrap_or(json!({}));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // Shortcuts and the menu bar icon reach Orbit through one channel.
+        let (commands, received) = async_channel::bounded(8);
         let mut app = Self {
             api,
             queue: Queue::new(cx),
@@ -126,8 +131,22 @@ impl Orbit {
             voice: Default::default(),
             reminded: HashSet::new(),
             quick: None,
-            _global_key: Self::hotkey(window, cx),
+            _global_key: Self::hotkey(commands.clone()),
+            #[cfg(target_os = "macos")]
+            _tray: background::tray(commands),
         };
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(command) = received.recv().await {
+                if this
+                    .update_in(cx, |app, window, cx| app.run_command(command, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        app.open_at_login_once();
         app.apply_theme(window, cx);
         cx.observe_window_appearance(window, |app, window, cx| {
             app.apply_theme(window, cx);
@@ -141,8 +160,36 @@ impl Orbit {
         })
         .detach();
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, Self::close_requested).unwrap_or(true)
+        // On macOS closing hides Orbit, which stays in the menu bar for
+        // Option+O and Option+P. Elsewhere there is no menu bar icon: quit.
+        window.on_window_should_close(cx, move |window, cx| {
+            if cfg!(target_os = "macos") {
+                let _ = weak.update(cx, |app, cx| app.hide_main(window, cx));
+                false
+            } else {
+                weak.update(cx, Self::close_requested).unwrap_or(true)
+            }
+        });
+        // Cmd+W hides the main window like its close button and closes the
+        // quick add card.
+        let weak = cx.weak_entity();
+        let main = window.window_handle();
+        App::on_action(cx, move |_: &CloseWindow, cx| {
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                let Some(active) = cx.active_window() else {
+                    return;
+                };
+                if active != main {
+                    let _ = active.update(cx, |_, window, _| window.remove_window());
+                } else if cfg!(target_os = "macos") {
+                    let _ = main.update(cx, |_, window, cx| {
+                        let _ = weak.update(cx, |app, cx| app.hide_main(window, cx));
+                    });
+                } else if weak.update(cx, Self::close_requested).unwrap_or(true) {
+                    cx.quit()
+                }
+            })
         });
         for open in [false, true] {
             let weak = cx.weak_entity();
@@ -217,8 +264,7 @@ impl Orbit {
     // Option+P toggles quick add over any app, Option+O brings Orbit forward,
     // as in the Tauri app. Option+Space stays as an alias for Option+P.
     fn hotkey(
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        commands: async_channel::Sender<background::Command>,
     ) -> Option<global_hotkey::GlobalHotKeyManager> {
         use global_hotkey::{
             GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -235,67 +281,57 @@ impl Orbit {
             let _ = manager.register(key);
         }
         let open = open.id();
-        let (tx, rx) = async_channel::bounded(4);
         GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
             if ev.state == HotKeyState::Pressed {
-                let _ = tx.try_send(ev.id == open);
+                let _ = commands.try_send(if ev.id == open {
+                    background::Command::Open
+                } else {
+                    background::Command::QuickAdd
+                });
             }
         }));
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok(show) = rx.recv().await {
-                if this
-                    .update_in(cx, |app, window, cx| {
-                        if show {
-                            app.show_main(window, cx)
-                        } else if !app.closing {
-                            app.toggle_quick_add(window, cx)
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
         Some(manager)
     }
 }
 fn main() -> anyhow::Result<()> {
     let api = data::Api::new()?;
-    gpui_platform::application()
+    // Default: Orbit quits only when asked on macOS, where it stays in the
+    // menu bar, and when its last window closes elsewhere.
+    let app = gpui_platform::application()
         .with_assets(Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| {
-            gpui_component::init(cx);
-            markdown_editor::init(cx);
+        .with_quit_mode(QuitMode::Default);
+    // Clicking the Dock icon while the window is hidden shows it again.
+    app.on_reopen(|cx| cx.dispatch_action(&OpenOrbit));
+    app.run(move |cx| {
+        gpui_component::init(cx);
+        markdown_editor::init(cx);
 
-            menus::install(cx);
-            let bounds = Bounds::centered(None, size(px(1160.), px(760.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(720.), px(520.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Orbit".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(15.), px(12.))),
-                    }),
-                    window_background: if cfg!(target_os = "macos") {
-                        WindowBackgroundAppearance::Blurred
-                    } else {
-                        WindowBackgroundAppearance::Opaque
-                    },
-                    app_id: Some("app.orbit.native".into()),
-                    ..Default::default()
+        menus::install(cx);
+        let bounds = Bounds::centered(None, size(px(1160.), px(760.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(720.), px(520.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Orbit".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(15.), px(12.))),
+                }),
+                window_background: if cfg!(target_os = "macos") {
+                    WindowBackgroundAppearance::Blurred
+                } else {
+                    WindowBackgroundAppearance::Opaque
                 },
-                move |window, cx| {
-                    let app = cx.new(|cx| Orbit::new(api, window, cx));
-                    cx.activate(true);
-                    cx.new(|cx| Root::new(app, window, cx))
-                },
-            )
-            .detach_and_log_err(cx);
-        });
+                app_id: Some("app.orbit.native".into()),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let app = cx.new(|cx| Orbit::new(api, window, cx));
+                cx.activate(true);
+                cx.new(|cx| Root::new(app, window, cx))
+            },
+        )
+        .detach_and_log_err(cx);
+    });
     Ok(())
 }

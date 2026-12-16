@@ -18,7 +18,14 @@ actions!(
         CutEdit,
         CopyEdit,
         PasteEdit,
-        SelectAllEdit
+        SelectAllEdit,
+        CloseWindow,
+        MinimizeWindow,
+        ZoomWindow,
+        BringAllToFront,
+        HideOrbit,
+        HideOthers,
+        ShowAll
     ]
 );
 
@@ -41,10 +48,29 @@ pub fn install(cx: &mut App) {
         KeyBinding::new(shortcut!("\\"), ToggleSidebar, None),
         KeyBinding::new("alt-p", QuickAddAnywhere, None),
         KeyBinding::new("alt-o", OpenOrbit, None),
+        // Global context: they work from text fields and the editor too.
+        KeyBinding::new(shortcut!("w"), CloseWindow, None),
     ]);
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("cmd-m", MinimizeWindow, None),
+            KeyBinding::new("cmd-h", HideOrbit, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+        ]);
+    }
+    cx.on_action(|_: &HideOrbit, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &BringAllToFront, cx| background::bring_all_to_front(cx));
+    cx.on_action(|_: &MinimizeWindow, cx| on_active(cx, |w| w.minimize_window()));
+    cx.on_action(|_: &ZoomWindow, cx| on_active(cx, |w| w.zoom_window()));
     cx.set_menus([
         Menu::new("Orbit").items([
             MenuItem::action("Settings…", Preferences),
+            MenuItem::separator(),
+            MenuItem::action("Hide Orbit", HideOrbit),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
             MenuItem::action("Quit Orbit", Quit),
         ]),
@@ -66,8 +92,27 @@ pub fn install(cx: &mut App) {
             MenuItem::action("Search…", FindTask),
         ]),
         Menu::new("View").items([MenuItem::action("Toggle Sidebar", ToggleSidebar)]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", MinimizeWindow),
+            MenuItem::action("Zoom", ZoomWindow),
+            MenuItem::separator(),
+            MenuItem::action("Close Window", CloseWindow),
+            MenuItem::separator(),
+            MenuItem::action("Bring All to Front", BringAllToFront),
+        ]),
         Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", Shortcuts)]),
     ]);
+}
+
+/// Runs on the key window once the action that asked is done: a key
+/// binding or menu item dispatches while that window is being updated, and
+/// GPUI can't update a window from inside its own update.
+pub fn on_active(cx: &mut App, f: impl FnOnce(&mut Window) + 'static) {
+    cx.defer(|cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, w, _| f(w));
+        }
+    });
 }
 
 fn edit(key: &'static str, w: &Window, cx: &mut App) {

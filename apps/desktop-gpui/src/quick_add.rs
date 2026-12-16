@@ -121,13 +121,13 @@ impl QuickAdd {
                         this.smart(window, cx)
                     }
                 }
-                InputEvent::Change => {
-                    if this.error.take().is_some() || matches!(this.stage, Stage::Reply(_)) {
-                        if matches!(this.stage, Stage::Reply(_)) {
-                            this.stage = Stage::Idle
-                        }
-                        cx.notify()
+                InputEvent::Change
+                    if this.error.take().is_some() || matches!(this.stage, Stage::Reply(_)) =>
+                {
+                    if matches!(this.stage, Stage::Reply(_)) {
+                        this.stage = Stage::Idle
                     }
+                    cx.notify()
                 }
                 _ => {}
             },
@@ -507,8 +507,7 @@ impl Orbit {
 /// draw GPUI would miss the resize and keep painting at the old size.
 #[cfg(target_os = "macos")]
 fn fit(window: &Window, cx: &App, height: Pixels) {
-    use objc2::{encode::Encode, msg_send, rc::Retained, runtime::AnyObject};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use objc2::{encode::Encode, msg_send, runtime::AnyObject};
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct Rect {
@@ -526,16 +525,7 @@ fn fit(window: &Window, cx: &App, height: Pixels) {
             ],
         );
     }
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-        return;
-    };
-    // SAFETY: AppKit objects of this live window, kept alive by the retain
-    // and used only on the main thread.
-    let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
-    let Some(ns_window) = (unsafe { Retained::retain(msg_send![view, window]) }) else {
+    let Some(ns_window) = background::ns_window(window) else {
         return;
     };
     window
