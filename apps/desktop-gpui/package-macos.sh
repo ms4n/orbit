@@ -19,7 +19,7 @@ case "$target" in
 esac
 version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a numeric Cargo package version." >&2; exit 1; }
-icon=../desktop/src-tauri/icons/icon.icns
+icon=macos/icon.icns
 [[ -s "$icon" ]] || { echo "Missing Orbit icon at $icon." >&2; exit 1; }
 cargo build --locked --release --target "$target" --target-dir "$PWD/target" --bin orbit
 
