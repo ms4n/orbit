@@ -1,5 +1,5 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
 import { Plus, Trash2 } from "./ui/Icon";
 import {
   evaluateFilterAst,
@@ -11,11 +11,10 @@ import {
   type Project,
   type Task,
 } from "@orbit/shared";
-import { Badge, BottomSheet, Button, Input, Select, SpotlightDialog, cn } from "./ui";
+import { Badge, BottomSheet, Button, Input, Segmented, Select, SpotlightDialog, cn } from "./ui";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { DEFAULT_PROJECT_COLOR, PALETTE, paletteFor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
-import { INDICATOR_SPRING } from "../lib/motion";
 
 interface SmartViewBuilderModalProps {
   open: boolean;
@@ -387,59 +386,6 @@ function BuilderBody({
           })}
         </div>
       </div>
-    </div>
-  );
-}
-
-/** Orbit's segmented control (the view switcher's look): a hairline track with a sliding raised pill. */
-function Segmented<T extends string>({
-  value,
-  onChange,
-  options,
-  labelledBy,
-}: {
-  value: T;
-  onChange: (value: T) => void;
-  options: Array<{ value: T; label: string }>;
-  labelledBy: string;
-}) {
-  const pillId = useId();
-  return (
-    <div
-      role="radiogroup"
-      aria-labelledby={labelledBy}
-      className="flex w-full md:w-auto md:inline-flex p-[3px] rounded-full md:rounded-[9px] bg-[var(--bg-hover)] border border-[var(--border-hairline)]"
-    >
-      {options.map((o) => {
-        const on = o.value === value;
-        return (
-          <button
-            key={o.value}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            data-haptic
-            onClick={() => {
-              if (on) return;
-              haptic("light");
-              onChange(o.value);
-            }}
-            className={cn(
-              "relative flex-1 md:flex-none h-[26px] md:px-4 max-md:h-10 rounded-full md:rounded-[6px] text-[12.5px] max-md:text-[15px] font-medium cursor-pointer transition-colors duration-150",
-              on ? "text-[var(--text-primary)]" : "text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
-            )}
-          >
-            {on && (
-              <motion.span
-                layoutId={pillId}
-                transition={INDICATOR_SPRING}
-                className="mobile-tabbar-active absolute inset-0 rounded-full md:rounded-[6px]"
-              />
-            )}
-            <span className="relative">{o.label}</span>
-          </button>
-        );
-      })}
     </div>
   );
 }

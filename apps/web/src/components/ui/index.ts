@@ -9,3 +9,4 @@ export { SpotlightDialog, type SpotlightDialogProps } from "./SpotlightDialog";
 export { Popover, PopoverTrigger, PopoverContent } from "./Popover";
 export { ProgressRing } from "./ProgressRing";
 export { BottomSheet } from "./BottomSheet";
+export { Segmented, type SegmentedOption } from "./Segmented";
