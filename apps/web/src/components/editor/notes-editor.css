@@ -147,7 +147,9 @@
 }
 .orbit-notes a[href^="/api/v1/attachments/"],
 .orbit-notes a[href^="/api/v1/reports/files/"],
-.orbit-notes a[href^="/api/public/report-files/"] {
+.orbit-notes a[href^="/api/public/report-files/"],
+/* Public files on their own address (PUBLIC_FILES_ORIGIN), e.g. https://product-files.liwip.com/<id>/<name> */
+.orbit-notes a[href^="https://product-files."] {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -168,7 +170,8 @@
 }
 .orbit-notes a[href^="/api/v1/attachments/"]:hover,
 .orbit-notes a[href^="/api/v1/reports/files/"]:hover,
-.orbit-notes a[href^="/api/public/report-files/"]:hover {
+.orbit-notes a[href^="/api/public/report-files/"]:hover,
+.orbit-notes a[href^="https://product-files."]:hover {
   background: var(--bg-active);
   border-color: var(--border-strong);
 }
