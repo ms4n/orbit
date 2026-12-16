@@ -19,6 +19,7 @@ export function Segmented<T extends string>({
   labelledBy,
   label,
   wrap,
+  size = "default",
   className,
 }: {
   value: T;
@@ -29,8 +30,11 @@ export function Segmented<T extends string>({
   label?: string;
   /** Wraps each segment (e.g. in a drop target); the wrapper should be `flex-1 flex`. */
   wrap?: (value: T, segment: ReactNode) => ReactNode;
+  /** compact: hugs its labels at 36px tall on phones, to sit on one line beside an h-9 chip. */
+  size?: "default" | "compact";
   className?: string;
 }) {
+  const compact = size === "compact";
   const pillId = useId();
   return (
     <div
@@ -38,7 +42,9 @@ export function Segmented<T extends string>({
       aria-labelledby={labelledBy}
       aria-label={label}
       className={cn(
-        "flex w-full md:w-auto md:inline-flex p-[3px] rounded-full md:rounded-[9px] bg-[var(--bg-hover)] border border-[var(--border-hairline)]",
+        compact
+          ? "inline-flex p-[3px] rounded-full bg-[var(--bg-hover)] border border-[var(--border-hairline)]"
+          : "flex w-full md:w-auto md:inline-flex p-[3px] rounded-full md:rounded-[9px] bg-[var(--bg-hover)] border border-[var(--border-hairline)]",
         className
       )}
     >
@@ -57,7 +63,9 @@ export function Segmented<T extends string>({
               onChange(o.value);
             }}
             className={cn(
-              "relative flex-1 md:flex-none h-[26px] md:px-4 max-md:h-10 rounded-full md:rounded-[6px] text-[12.5px] max-md:text-[15px] font-medium cursor-pointer transition-colors duration-150",
+              compact
+                ? "relative h-[26px] max-md:h-7 px-3 rounded-full text-[12.5px] max-md:text-[13.5px] font-medium whitespace-nowrap cursor-pointer touch-manipulation transition-colors duration-150"
+                : "relative flex-1 md:flex-none h-[26px] md:px-4 max-md:h-10 rounded-full md:rounded-[6px] text-[12.5px] max-md:text-[15px] font-medium cursor-pointer transition-colors duration-150",
               on ? "text-[var(--text-primary)]" : "text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
             )}
           >
@@ -65,7 +73,7 @@ export function Segmented<T extends string>({
               <motion.span
                 layoutId={pillId}
                 transition={INDICATOR_SPRING}
-                className="mobile-tabbar-active absolute inset-0 rounded-full md:rounded-[6px]"
+                className={cn("mobile-tabbar-active absolute inset-0 rounded-full", !compact && "md:rounded-[6px]")}
               />
             )}
             <span className="relative">

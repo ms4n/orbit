@@ -43,7 +43,8 @@ export function PublicReportPage({ number }: { number: number }) {
           </a>
         </StickyBlurHeader>
 
-        <div className="px-4 md:px-6 max-md:px-5 max-md:pb-[env(safe-area-inset-bottom)]">
+        {/* Bottom room so the comment composer clears the home indicator (phones) and the sheet's edge. */}
+        <div className="px-4 md:px-6 max-md:px-5 pb-10 max-md:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
           <div className="max-w-[760px] mx-auto space-y-3 max-md:space-y-3.5">
             {query.isLoading ? (
               <p className="py-14 text-center orbit-meta text-[var(--text-tertiary)]">Loading…</p>

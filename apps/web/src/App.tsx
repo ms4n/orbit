@@ -11,7 +11,7 @@ import {
   type TaskPriority,
 } from "@orbit/shared";
 import { useOrbitData } from "./hooks/useOrbitData";
-import { REPORTS_KEY, useReports } from "./hooks/useReports";
+import { REPORTS_KEY, REPORT_COMMENTS_KEY, useReports } from "./hooks/useReports";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useTheme } from "./hooks/useTheme";
 import { useAccounts } from "./hooks/useAccounts";
@@ -450,6 +450,10 @@ export function App() {
     }
     if (reportActions.length === 0) return;
     const refreshed = queryClient.invalidateQueries({ queryKey: REPORTS_KEY });
+    // A comment the assistant posted shows in that report's thread (and its tab's count) right away.
+    for (const reportId of new Set(reportActions.filter((a) => a.type === "report_comment_added").map((a) => a.reportId))) {
+      void queryClient.invalidateQueries({ queryKey: [...REPORT_COMMENTS_KEY, reportId] });
+    }
     // Desktop, on a board with nothing open: a report filed by voice opens once it's
     // loaded, ready for screenshots or a target. The dock moves into its sheet, so the reply stays in view.
     const created = [...reportActions].reverse().find((a) => a.type === "report_created");
@@ -789,7 +793,10 @@ export function App() {
       <VoiceDock
         ref={dockRef}
         onApplied={onAssistantApplied}
-        onSettled={() => setAskReportId(null)}
+        // A failed command keeps its #n attached, so the retry still goes to the same report.
+        onSettled={(ok) => {
+          if (ok) setAskReportId(null);
+        }}
         attachedReport={attachedReport ? { id: attachedReport.id, number: attachedReport.number, title: attachedReport.title } : null}
         placeholder={
           route.kind !== "reports"

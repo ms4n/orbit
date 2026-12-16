@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   REPORT_PRIORITIES,
   REPORT_STATUSES,
@@ -42,6 +43,8 @@ import { publicReportUrl, reportsApi } from "../lib/reportsApi";
 import { clearRawNotesExcept, clearTidyNote, firstLine, getTidyNote, sameText, setTidyNote, tidyKey, tidyUp, useTidyNoteFor, type TidyNote } from "../lib/reportTidy";
 import { ReportTimeline } from "./ReportTimeline";
 import { PageTabs, option, pill, type PageTab } from "./PageTabs";
+import { CommentJumpChip, NotesCommentsToggle, OVERVIEW_TAB, ReportComments, type ReportPaneMode } from "./ReportComments";
+import { useReportSaveState, type UnsavedEdit } from "../hooks/useReports";
 
 interface ReportPanelProps {
   /** "overlay" is the wide sheet over the board; "sheet" fills a phone BottomSheet. */
@@ -180,7 +183,7 @@ function Picker({
   );
 }
 
-const OVERVIEW = "overview";
+const OVERVIEW = OVERVIEW_TAB;
 const PAGE_SUGGESTIONS = ["Fix notes", "Proof", "Test results"];
 
 type Tab = PageTab;
@@ -421,6 +424,89 @@ function userLabel(users: ReportUser[], email: string) {
  * rendered in Orbit's notes style and editable in place, plus its stage,
  * priority, project and owners.
  */
+/** How long "Saved" stays after a save lands. */
+const SAVED_SHOWN_MS = 1800;
+
+/**
+ * Quiet save state in the header, beside the number: "Saving…" while typed
+ * text waits or is on its way, "Saved" with a check for a moment after, and
+ * "Not saved" with Retry when the server said no. Takes no space when idle.
+ */
+function SaveIndicator({
+  busy,
+  failed,
+  onRetry,
+  touch,
+}: {
+  busy: boolean;
+  failed: UnsavedEdit[];
+  onRetry: () => void;
+  touch: boolean;
+}) {
+  const [justSaved, setJustSaved] = useState(false);
+  const wasBusy = useRef(false);
+  const hasFailed = failed.length > 0;
+  useEffect(() => {
+    if (busy) {
+      wasBusy.current = true;
+      setJustSaved(false);
+      return;
+    }
+    if (!wasBusy.current) return;
+    wasBusy.current = false;
+    if (hasFailed) return;
+    setJustSaved(true);
+    const t = window.setTimeout(() => setJustSaved(false), SAVED_SHOWN_MS);
+    return () => window.clearTimeout(t);
+  }, [busy, hasFailed]);
+
+  const state = hasFailed ? "failed" : busy ? "saving" : justSaved ? "saved" : null;
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      {state && (
+        <motion.span
+          key={state}
+          role="status"
+          aria-live="polite"
+          className="min-w-0 inline-flex items-center gap-1"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: state === "saved" ? 0.18 : 0.12 }}
+        >
+          <span aria-hidden>·</span>
+          {state === "saving" && <span className="truncate">Saving…</span>}
+          {state === "saved" && (
+            <>
+              <Check className="w-3 h-3 shrink-0" strokeWidth={2} />
+              <span className="truncate">Saved</span>
+            </>
+          )}
+          {state === "failed" && (
+            <>
+              <span className="truncate text-[var(--p1-urgent)]" title={failed[0]?.error ?? undefined}>
+                Not saved
+              </span>
+              <button
+                type="button"
+                data-haptic
+                onClick={onRetry}
+                title="Save it again, exactly as typed"
+                className={cn(
+                  "shrink-0 ml-0.5 inline-flex items-center rounded-full bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] font-medium cursor-pointer touch-manipulation",
+                  touch ? "h-7 px-2.5 text-[12.5px]" : "h-5 px-2 text-[11.5px]"
+                )}
+              >
+                Retry
+              </button>
+            </>
+          )}
+        </motion.span>
+      )}
+    </AnimatePresence>
+  );
+}
+
 /** "Tidied by AI · Undo" under a report or tab the AI just wrote, or a note that it couldn't. */
 function TidyLine({ note, onUndo }: { note: TidyNote | undefined; onUndo: () => void }) {
   if (!note) return null;
@@ -475,6 +561,36 @@ export function ReportPanel({
   const pinnedId = report.pinnedPageId && pages.some((p) => p.id === report.pinnedPageId) ? report.pinnedPageId : null;
   /** The open tab: OVERVIEW (the main body) or a page id. Opens on the pinned one. */
   const [tab, setTab] = useState<string>(pinnedId ?? OVERVIEW);
+  /** Phones: the open tab's notes or its comments, one at a time so the notes get the whole height. */
+  const [pane, setPane] = useState<ReportPaneMode>("notes");
+  const commentsRef = useRef<HTMLElement>(null);
+
+  // ---- Save state: typing not yet sent, saves in flight, saves that failed ----
+  const [editorPending, setEditorPending] = useState(false);
+  const [titlePending, setTitlePending] = useState(false);
+  const saveState = useReportSaveState(report.id);
+  // A failed edit to a tab deleted since can't be saved anywhere: don't keep offering it.
+  const failedEdits = saveState.failed.filter((e) => e.pageId === null || (report.pages ?? []).some((p) => p.id === e.pageId));
+  const saveBusy = editorPending || titlePending || saveState.saving;
+  const retrySaves = () => {
+    haptic("light");
+    const byTarget = new Map<string | null, { title?: string; body?: string }>();
+    for (const e of failedEdits) byTarget.set(e.pageId, { ...byTarget.get(e.pageId), [e.field]: e.value });
+    for (const [pageId, data] of byTarget) {
+      if (pageId) onUpdatePage(report.id, pageId, data);
+      else onUpdate(report.id, data);
+    }
+  };
+  // Closing the tab or window while text is unsaved asks first.
+  const unsafe = saveBusy || failedEdits.length > 0;
+  useEffect(() => {
+    if (!unsafe) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsafe]);
 
   // ---- Title autosave, as in the task inspector ----------------------------
   const draft = useRef({ id: report.id, title: report.title, saved: report.title });
@@ -485,6 +601,7 @@ export function ReportPanel({
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = null;
     const d = draft.current;
+    setTitlePending(false);
     const trimmed = d.title.trim();
     if (!trimmed || trimmed === d.saved) return;
     d.saved = trimmed;
@@ -495,6 +612,7 @@ export function ReportPanel({
     setTitle(report.title);
     setConfirmDelete(false);
     setMadeTask(false);
+    setPane("notes");
     // Opened to show a tab the assistant just wrote: start there.
     const focused = focusPage && pages.some((p) => p.id === focusPage.pageId) ? focusPage.pageId : null;
     setTab(focused ?? pinnedId ?? OVERVIEW);
@@ -520,6 +638,9 @@ export function ReportPanel({
   };
 
   const page = pages.find((p) => p.id === tab) ?? null;
+  /** The open tab's comment thread: "overview" or the page id. */
+  const commentTab = page ? page.id : OVERVIEW;
+  const commentCount = report.commentCounts?.[commentTab] ?? 0;
   // A tab the assistant just wrote: open it once it's in the report.
   const focusedSeq = useRef<number | null>(null);
   useEffect(() => {
@@ -624,6 +745,7 @@ export function ReportPanel({
                 <span className="truncate">{REPORT_TYPE_LABELS[report.type].one}</span>
               </>
             )}
+            <SaveIndicator busy={saveBusy} failed={failedEdits} onRetry={retrySaves} touch={sheet} />
           </div>
           <div className={cn("shrink-0 flex items-center", sheet ? "gap-0" : "gap-1")}>
             {onAskAI && (
@@ -749,6 +871,7 @@ export function ReportPanel({
             forgetTidy(tidyKey.report(report.id));
             setTitle(e.target.value);
             draft.current.title = e.target.value;
+            setTitlePending(true);
             if (timer.current) window.clearTimeout(timer.current);
             timer.current = window.setTimeout(saveTitle, TITLE_SAVE_DELAY_MS);
           }}
@@ -986,79 +1109,100 @@ export function ReportPanel({
         <ReportTimeline report={report} />
 
         <div className="pt-2.5 border-t border-[var(--border-hairline)] space-y-2">
-          <PageTabs
-            dropdown={sheet}
-            tabs={orderTabs(pages, pinnedId)}
-            mainId={OVERVIEW}
-            active={tab}
-            mainHasMenu={pinnedId !== null}
-            suggestions={PAGE_SUGGESTIONS}
-            addHint="Add a tab (fix notes, proof…)"
-            menuHint={(isPage) => (isPage ? "Rename, pin, share or delete this tab" : "Pin as readme")}
-            renderLabel={(t, title) => (
-              <TabMarks tab={t} pinnedId={pinnedId} shown={!!project?.isPublic && !report.hiddenFromPublic}>
-                {title}
-              </TabMarks>
+          {/* One row: the tab picker, and beside it Notes | Comments on phones or a jump to the comments on wide screens. */}
+          <div className={cn("flex justify-between gap-2", sheet ? "items-center" : "items-start")}>
+            <div className="min-w-0 flex-1">
+              <PageTabs
+                dropdown={sheet}
+                tabs={orderTabs(pages, pinnedId)}
+                mainId={OVERVIEW}
+                active={tab}
+                mainHasMenu={pinnedId !== null}
+                suggestions={PAGE_SUGGESTIONS}
+                addHint="Add a tab (fix notes, proof…)"
+                menuHint={(isPage) => (isPage ? "Rename, pin, share or delete this tab" : "Pin as readme")}
+                renderLabel={(t, title) => (
+                  <TabMarks tab={t} pinnedId={pinnedId} shown={!!project?.isPublic && !report.hiddenFromPublic}>
+                    {title}
+                  </TabMarks>
+                )}
+                renderSettings={(t, touch) => (
+                  <TabSettings
+                    tab={t}
+                    pinnedId={pinnedId}
+                    canPublish={!!project?.isPublic}
+                    reportHidden={report.hiddenFromPublic}
+                    onPin={(pageId) => {
+                      haptic("light");
+                      return onPinPage(report.id, pageId);
+                    }}
+                    onSetPublic={(pageId, isPublic) => {
+                      haptic("light");
+                      return onSetPagePublic(report.id, pageId, isPublic);
+                    }}
+                    touch={touch}
+                  />
+                )}
+                onSelect={setTab}
+                notesPlaceholder="Notes (optional). AI tidies them into the tab."
+                onAdd={addTab}
+                onRename={(pageId, title) => {
+                  forgetTidy(tidyKey.page(report.id, pageId));
+                  onUpdatePage(report.id, pageId, { title });
+                }}
+                onDelete={(pageId) => {
+                  // Phones can delete a tab that isn't open: then stay where you are.
+                  if (tab === pageId) setTab(pinnedId && pinnedId !== pageId ? pinnedId : OVERVIEW);
+                  onDeletePage(report.id, pageId);
+                }}
+              />
+            </div>
+            {sheet ? (
+              <NotesCommentsToggle value={pane} onChange={setPane} count={commentCount} />
+            ) : (
+              <CommentJumpChip count={commentCount} targetRef={commentsRef} />
             )}
-            renderSettings={(t, touch) => (
-              <TabSettings
-                tab={t}
-                pinnedId={pinnedId}
-                canPublish={!!project?.isPublic}
-                reportHidden={report.hiddenFromPublic}
-                onPin={(pageId) => {
-                  haptic("light");
-                  return onPinPage(report.id, pageId);
+          </div>
+          {/* The notes stay mounted while comments show, so nothing typed is dropped and the caret comes back. */}
+          <div hidden={sheet && pane === "comments"} className="space-y-2">
+            <TidyLine note={tidyNote} onUndo={undoTidy} />
+            {page ? (
+              <NotesEditor
+                key={`${report.id}:${page.id}`}
+                value={page.body}
+                onChange={(body) => {
+                  forgetTidy(tidyKey.page(report.id, page.id), body);
+                  onUpdatePage(report.id, page.id, { body });
                 }}
-                onSetPublic={(pageId, isPublic) => {
-                  haptic("light");
-                  return onSetPagePublic(report.id, pageId, isPublic);
+                upload={reportsApi.uploadFile}
+                autoHeight
+                placeholder="Write it down: what was fixed, how it was tested, screenshots as proof…"
+                users={users}
+                onPendingChange={setEditorPending}
+              />
+            ) : (
+              <NotesEditor
+                key={report.id}
+                value={report.body}
+                onChange={(body) => {
+                  forgetTidy(tidyKey.report(report.id), body);
+                  onUpdate(report.id, { body });
                 }}
-                touch={touch}
+                upload={reportsApi.uploadFile}
+                autoHeight
+                placeholder="Describe it in markdown: steps, expected, actual, screenshots…"
+                users={users}
+                onPendingChange={setEditorPending}
               />
             )}
-            onSelect={setTab}
-            notesPlaceholder="Notes (optional). AI tidies them into the tab."
-            onAdd={addTab}
-            onRename={(pageId, title) => {
-              forgetTidy(tidyKey.page(report.id, pageId));
-              onUpdatePage(report.id, pageId, { title });
-            }}
-            onDelete={(pageId) => {
-              // Phones can delete a tab that isn't open: then stay where you are.
-              if (tab === pageId) setTab(pinnedId && pinnedId !== pageId ? pinnedId : OVERVIEW);
-              onDeletePage(report.id, pageId);
-            }}
-          />
-          <TidyLine note={tidyNote} onUndo={undoTidy} />
-          {page ? (
-            <NotesEditor
-              key={`${report.id}:${page.id}`}
-              value={page.body}
-              onChange={(body) => {
-                forgetTidy(tidyKey.page(report.id, page.id), body);
-                onUpdatePage(report.id, page.id, { body });
-              }}
-              upload={reportsApi.uploadFile}
-              autoHeight
-              placeholder="Write it down: what was fixed, how it was tested, screenshots as proof…"
-              users={users}
-            />
-          ) : (
-            <NotesEditor
-              key={report.id}
-              value={report.body}
-              onChange={(body) => {
-                forgetTidy(tidyKey.report(report.id), body);
-                onUpdate(report.id, { body });
-              }}
-              upload={reportsApi.uploadFile}
-              autoHeight
-              placeholder="Describe it in markdown: steps, expected, actual, screenshots…"
-              users={users}
-            />
+          </div>
+          {sheet && pane === "comments" && (
+            <ReportComments key={commentTab} report={report} tabKey={commentTab} users={users} compact />
           )}
         </div>
+
+        {/* Wide screens: this tab's comments under its notes, past a hairline. */}
+        {!sheet && <ReportComments key={commentTab} report={report} tabKey={commentTab} users={users} compact={false} sectionRef={commentsRef} />}
       </div>
     </Shell>
   );
