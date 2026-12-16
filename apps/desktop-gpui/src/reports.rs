@@ -8,6 +8,7 @@ mod new;
 mod panel;
 mod roadmap;
 mod sheet;
+pub(crate) use sheet::ist;
 
 pub const STATUSES: [(&str, &str); 3] = [
     ("new", "New"),

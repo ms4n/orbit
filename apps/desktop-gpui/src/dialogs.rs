@@ -45,6 +45,8 @@ pub struct Dialog {
     pub details: Option<Entity<gpui_component::input::TextareaState>>,
     pub saving: bool,
     pub error: Option<String>,
+    /// Settings > Reports and Passkeys fields.
+    pub feedback: Option<crate::settings::FeedbackFields>,
 }
 impl Orbit {
     pub fn input_state(
@@ -482,7 +484,7 @@ impl Orbit {
         let p = self.palette(cx);
         let (width, inner) = match self.dialog.panel.clone() {
             Panel::None => return div().into_any_element(),
-            Panel::Settings => (650., self.settings(p, cx)),
+            Panel::Settings => (760., self.settings(p, cx)),
             Panel::Help => (510., self.help(p, cx)),
             Panel::Profile => (260., self.profile(p, cx)),
             Panel::Smart => (610., self.smart(p, cx)),

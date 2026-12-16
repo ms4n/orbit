@@ -1,4 +1,7 @@
 use super::*;
+mod feedback;
+pub(crate) use feedback::Fields as FeedbackFields;
+use feedback::{PASSKEYS_TAB, REPORTS_TAB};
 impl Orbit {
     pub fn tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.dialog.tab = index;
@@ -174,23 +177,26 @@ impl Orbit {
     }
     pub fn settings(&self, p: Palette, cx: &Context<Self>) -> Div {
         let tab = self.dialog.tab;
-        let mut tabs = row().gap_1().pb_3().border_b_1().border_color(p.border);
-        for (i, (title, name)) in [
-            ("MCP & Tokens", "KeyRound"),
-            ("Export / Import", "Download"),
-            ("Activity Log", "Activity"),
-            ("Reminders", "Bell"),
-            ("General", "Monitor"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let mut tabs = row().flex_wrap().gap_1().pb_3().border_b_1().border_color(p.border);
+        // In the web app's order; the numbers are the tabs' own.
+        for (i, title, name) in [
+            (0, "MCP & Tokens", "KeyRound"),
+            (PASSKEYS_TAB, "Passkeys", "Fingerprint"),
+            (REPORTS_TAB, "Reports", "Bug"),
+            (1, "Export / Import", "Download"),
+            (2, "Activity Log", "Activity"),
+            (3, "Reminders", "Bell"),
+            (4, "General", "Monitor"),
+        ] {
             tabs = tabs.child(
                 button(title, p)
                     .when(i == tab, |d| d.bg(p.active))
                     .child(icon(name, 14., p.secondary))
                     .child(title)
-                    .on_click(cx.listener(move |a, _, _, cx| a.tab(i, cx))),
+                    .on_click(cx.listener(move |a, _, w, cx| {
+                        a.tab(i, cx);
+                        a.load_feedback_tab(i, w, cx)
+                    })),
             )
         }
         let mut d = col().p_5().gap_4().child(
@@ -336,6 +342,8 @@ impl Orbit {
                     )
                 }
             }
+            REPORTS_TAB => d = d.child(self.reports_settings(p, cx)),
+            PASSKEYS_TAB => d = d.child(self.passkey_settings(p, cx)),
             4 => {
                 let on = self.glass();
                 d = d.child(
