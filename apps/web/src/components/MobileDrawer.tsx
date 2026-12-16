@@ -32,6 +32,7 @@ import { PANEL_FADE, PANEL_SPRING, SHEET_SPRING } from "../lib/motion";
 import { Avatar, type ProfileUser } from "./ProfileMenu";
 import { CLOSE_MOBILE_MENU_EVENT } from "./AccountMenuButton";
 import { useAccounts } from "../hooks/useAccounts";
+import { useScrimThemeColor } from "../lib/themeColor";
 
 interface MobileDrawerProps {
   open: boolean;
@@ -88,6 +89,9 @@ export function MobileDrawer({
   onLogout,
   user,
 }: MobileDrawerProps) {
+  // The status bar dims with the page under the scrim.
+  useScrimThemeColor(open);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -128,12 +132,14 @@ export function MobileDrawer({
           <motion.aside
             role="dialog"
             aria-label="Menu"
-            // Floats inside the app frame: each corner runs parallel to the frame corner beside it.
-            // Its header row lines up with the page header's (see --header-top).
-            className="surface-z3 absolute inset-y-[var(--float-edge)] left-[var(--float-edge)] w-[300px] max-w-[84vw] rounded-t-[var(--float-r-top)] rounded-b-[var(--float-r-bottom)] flex flex-col overflow-hidden touch-pan-y select-none pl-[2px] pt-[max(calc(var(--header-top)-12px),2px)] pb-[max(calc(env(safe-area-inset-bottom)-var(--float-edge)-8px),4px)]"
-            initial={{ x: "calc(-100% - 12px)" }}
+            // Flush with the screen's top, bottom and left edges, so no page shows through a
+            // corner gap; only the open right edge is rounded. Its header row lines up with the
+            // page header's (see --header-top), and the footer clears the home indicator.
+            className="surface-z3 surface-drawer absolute inset-y-0 left-0 w-[300px] max-w-[84vw] rounded-r-[22px] flex flex-col overflow-hidden touch-pan-y select-none pt-[var(--header-top)] pb-[max(env(safe-area-inset-bottom,0px),0.5rem)]"
+            // Starts past its own right-edge shadow, so none of it shows before the slide.
+            initial={{ x: "calc(-100% - 40px)" }}
             animate={{ x: 0 }}
-            exit={{ x: "calc(-100% - 12px)" }}
+            exit={{ x: "calc(-100% - 40px)" }}
             transition={SHEET_SPRING}
             // Swipe left to close; vertical drags stay with the scrolling list.
             drag="x"

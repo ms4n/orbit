@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePresence } from "motion/react";
 import { Drawer } from "vaul";
 import { haptic } from "../../lib/haptics";
+import { useScrimThemeColor } from "../../lib/themeColor";
 import { cn } from "./cn";
 
 interface BottomSheetProps {
@@ -31,6 +32,9 @@ export function BottomSheet({ label, onClose, children, className }: BottomSheet
   const [isPresent, safeToRemove] = usePresence();
   const [open, setOpen] = useState(false);
   const removed = useRef(false);
+
+  // The status bar dims with the page under the scrim, and lightens as the sheet slides out.
+  useScrimThemeColor(open);
 
   // Open on the next frame so Vaul animates in rather than appearing.
   useEffect(() => {
