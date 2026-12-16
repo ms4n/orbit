@@ -32,12 +32,11 @@ import {
   type ReportUser,
 } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
-import { Badge, Button, SectionHeader, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
+import { Badge, Button, SectionHeader, Segmented, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
 import { Globe, HelpCircle, Layers, ListChecks, Lock, Paperclip, Plus } from "../components/ui/Icon";
 import { NEEDS_INFO_STYLE, ReportSignals } from "../components/ReportSignals";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
-import { useSnapHaptic } from "../hooks/useSnapHaptic";
 import { perAccountKey } from "../lib/account";
 import { openExternal } from "../lib/desktop";
 
@@ -69,6 +68,8 @@ const pointerThenCorners: CollisionDetection = (args) => {
   return hits.length > 0 ? hits : closestCorners(args);
 };
 const COLUMN_PREFIX = "column:";
+/** Phones: a stage segment in the header, which a card can be dropped on. */
+const SEGMENT_PREFIX = "segment:";
 const NO_PROJECT = "none";
 const ALL_LANE = "all";
 
@@ -245,6 +246,7 @@ function Column({
   status,
   ids,
   compact,
+  hiddenOnPhone,
   children,
 }: {
   /** `<lane>|<status>`: which project lane and stage this column is. */
@@ -253,6 +255,8 @@ function Column({
   ids: string[];
   /** Grouped rows are shorter. */
   compact?: boolean;
+  /** Phones show one stage at a time (the segmented control picks it). */
+  hiddenOnPhone?: boolean;
   children: React.ReactNode;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: `${COLUMN_PREFIX}${container}` });
@@ -265,13 +269,13 @@ function Column({
         "flex flex-col rounded-[calc(var(--radius-row)+6px)] p-1.5",
         compact ? "min-h-[88px]" : "min-h-[160px]",
         " bg-[var(--bg-canvas)]",
-        // One swipe moves one column; it can't fling past the next.
-        "max-md:snap-start max-md:snap-always max-md:shrink-0 max-md:w-[82vw] max-md:max-w-[360px]",
+        hiddenOnPhone && "max-md:hidden",
         // No outline at rest (it would double the card's at the corners); an accent one while a card is over it.
         isOver && "outline outline-1 -outline-offset-1 outline-[var(--accent-primary)]"
       )}
     >
-      <header className="flex items-center justify-between px-2 pt-0.5 pb-2">
+      {/* Phones: the stage segment above already names it and counts it. */}
+      <header className="max-md:hidden flex items-center justify-between px-2 pt-0.5 pb-2">
         <span className="orbit-section-header text-[var(--text-secondary)]">{REPORT_STATUS_LABELS[status]}</span>
         <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{ids.length}</span>
       </header>
@@ -279,6 +283,16 @@ function Column({
         <div className="flex-1 space-y-2">{children}</div>
       </SortableContext>
     </section>
+  );
+}
+
+/** Phones: a stage segment that takes a dropped card, outlined like a column while one is over it. */
+function StageDrop({ status, children }: { status: ReportStatus; children: React.ReactNode }) {
+  const { setNodeRef, isOver } = useDroppable({ id: `${SEGMENT_PREFIX}${status}` });
+  return (
+    <div ref={setNodeRef} className={cn("flex-1 flex rounded-full", isOver && "outline outline-1 -outline-offset-1 outline-[var(--accent-primary)]")}>
+      {children}
+    </div>
   );
 }
 
@@ -400,6 +414,8 @@ export function ReportBoardView({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
   const [activeId, setActiveId] = useState<string | null>(null);
+  /** Phones: the one stage on screen. */
+  const [stage, setStage] = useState<ReportStatus>("new");
   const [preview, setPreview] = useState<Record<string, string[]> | null>(null);
   const previewRef = useRef(preview);
   previewRef.current = preview;
@@ -434,12 +450,16 @@ export function ReportBoardView({
     if (!over || !l || justMovedRef.current) return;
     const id = String(active.id);
     const from = columnOf(id, l);
-    const to = columnOf(String(over.id), l);
+    const overKey = String(over.id);
+    // A stage segment: the same lane, that stage.
+    const to = overKey.startsWith(SEGMENT_PREFIX)
+      ? from && `${from.split("|")[0]}|${overKey.slice(SEGMENT_PREFIX.length)}`
+      : columnOf(overKey, l);
     if (!from || !to || from === to) return;
     const target = (l[to] ?? []).filter((x) => x !== id);
     let index = target.length;
     const overId = String(over.id);
-    if (!overId.startsWith(COLUMN_PREFIX)) {
+    if (!overId.startsWith(COLUMN_PREFIX) && !overId.startsWith(SEGMENT_PREFIX)) {
       const overIndex = target.indexOf(overId);
       const r = active.rect.current.translated;
       const below = !!r && r.top + r.height / 2 > over.rect.top + over.rect.height / 2;
@@ -483,6 +503,8 @@ export function ReportBoardView({
     const sortOrder = midpointOrder(byId.get(ids[i - 1] ?? "")?.sortOrder ?? null, byId.get(ids[i + 1] ?? "")?.sortOrder ?? null);
     haptic(fromColumn !== column ? "medium" : "light");
     const [toLane, toStatus] = column.split("|") as [string, ReportStatus];
+    // Dropped on a stage segment: follow the card there.
+    if (overId.startsWith(SEGMENT_PREFIX)) setStage(toStatus);
     const [fromLane, fromStatus] = (fromColumn ?? "|").split("|");
     onMove(id, {
       sortOrder,
@@ -507,10 +529,18 @@ export function ReportBoardView({
     filter.save({ projects: next });
   };
 
-  const snapHaptic = useSnapHaptic<HTMLDivElement>();
+  const stageCount = (status: ReportStatus) => lanes.reduce((n, lane) => n + (columns[`${lane.key}|${status}`]?.length ?? 0), 0);
 
   return (
     <TaskSheet>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={pointerThenCorners}
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDragEnd={handleDragEnd}
+        onDragCancel={handleDragCancel}
+      >
       <StickyBlurHeader innerClassName="max-w-[1180px]">
         <div className="flex items-center justify-between gap-2 md:gap-3">
           <div className="min-w-0 flex items-center gap-1 md:gap-2.5">
@@ -651,6 +681,15 @@ export function ReportBoardView({
             )}
           </div>
         )}
+        {/* Phones: one stage at a time, instead of columns side by side. Drop a card on a stage to move it there. */}
+        <Segmented
+          label="Stage"
+          className="md:hidden mt-2.5"
+          value={stage}
+          onChange={setStage}
+          options={REPORT_STATUSES.map((st) => ({ value: st, label: REPORT_STATUS_LABELS[st], count: stageCount(st) }))}
+          wrap={(st, segment) => <StageDrop status={st}>{segment}</StageDrop>}
+        />
       </StickyBlurHeader>
 
       {error ? (
@@ -658,14 +697,7 @@ export function ReportBoardView({
       ) : loading && ofType.length === 0 ? (
         <p className="py-14 text-center orbit-meta text-[var(--text-tertiary)]">Loading…</p>
       ) : (
-        <DndContext
-          sensors={sensors}
-          collisionDetection={pointerThenCorners}
-          onDragStart={handleDragStart}
-          onDragOver={handleDragOver}
-          onDragEnd={handleDragEnd}
-          onDragCancel={handleDragCancel}
-        >
+        <>
           <div
             onClickCapture={(e) => {
               if (justDroppedRef.current) {
@@ -687,16 +719,20 @@ export function ReportBoardView({
                       className="mb-2.5"
                     />
                   )}
-                  {/* Phones: the columns slide edge to edge and snap to the page margin. */}
-                  <div
-                    ref={snapHaptic}
-                    className="grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:-mx-3 max-md:px-3 max-md:scroll-px-3 sm:max-md:-mx-6 sm:max-md:px-6 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden"
-                  >
+                  {/* Phones: only the stage picked in the header shows, full width. */}
+                  <div className="grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3">
                     {REPORT_STATUSES.map((status) => {
                       const container = `${lane.key}|${status}`;
                       const ids = columns[container] ?? [];
                       return (
-                        <Column key={container} container={container} status={status} ids={ids} compact={filter.grouped}>
+                        <Column
+                          key={container}
+                          container={container}
+                          status={status}
+                          ids={ids}
+                          compact={filter.grouped}
+                          hiddenOnPhone={status !== stage}
+                        >
                           {ids.map((id) => {
                             const report = byId.get(id);
                             if (!report) return null;
@@ -750,8 +786,9 @@ export function ReportBoardView({
             </DragOverlay>,
             document.body
           )}
-        </DndContext>
+        </>
       )}
+      </DndContext>
     </TaskSheet>
   );
 }
