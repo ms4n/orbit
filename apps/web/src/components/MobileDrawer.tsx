@@ -1,8 +1,9 @@
-import { useEffect, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { useId, useEffect, useState, type ReactNode } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Calendar,
   Check,
+  ChevronDown,
   Clock,
   Filter,
   Inbox,
@@ -27,7 +28,7 @@ import { FEEDBACK_ITEMS, ROADMAP_ITEM, type ActiveRoute } from "./Sidebar";
 import { Button, ProjectDot, cn } from "./ui";
 import { updateStatusText, useAppUpdate } from "../lib/appUpdate";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
-import { PANEL_FADE, SHEET_SPRING } from "../lib/motion";
+import { PANEL_FADE, PANEL_SPRING, SHEET_SPRING } from "../lib/motion";
 import { Avatar, type ProfileUser } from "./ProfileMenu";
 import { CLOSE_MOBILE_MENU_EVENT } from "./AccountMenuButton";
 import { useAccounts } from "../hooks/useAccounts";
@@ -101,10 +102,6 @@ export function MobileDrawer({
     };
   }, [open, onClose]);
 
-  const { accounts, switchTo, addAccount, signOutAll } = useAccounts();
-  const update = useAppUpdate();
-  const accountList = accounts.length > 0 ? accounts : user ? [user] : [];
-
   const go = (next: ActiveRoute) => {
     onSelectRoute(next);
     onClose();
@@ -114,7 +111,6 @@ export function MobileDrawer({
     onClose();
     action();
   };
-  const ThemeIcon = THEME_ICON[themePref];
 
   return (
     <AnimatePresence>
@@ -133,7 +129,8 @@ export function MobileDrawer({
             role="dialog"
             aria-label="Menu"
             // Floats inside the app frame: each corner runs parallel to the frame corner beside it.
-            className="surface-z3 absolute inset-y-[var(--float-edge)] left-[var(--float-edge)] w-[300px] max-w-[84vw] rounded-t-[var(--float-r-top)] rounded-b-[var(--float-r-bottom)] flex flex-col overflow-hidden touch-pan-y select-none pl-[2px] pt-[max(calc(env(safe-area-inset-top)-var(--float-edge)),2px)] pb-[max(calc(env(safe-area-inset-bottom)-var(--float-edge)-8px),4px)]"
+            // Its header row lines up with the page header's (see --header-top).
+            className="surface-z3 absolute inset-y-[var(--float-edge)] left-[var(--float-edge)] w-[300px] max-w-[84vw] rounded-t-[var(--float-r-top)] rounded-b-[var(--float-r-bottom)] flex flex-col overflow-hidden touch-pan-y select-none pl-[2px] pt-[max(calc(var(--header-top)-12px),2px)] pb-[max(calc(env(safe-area-inset-bottom)-var(--float-edge)-8px),4px)]"
             initial={{ x: "calc(-100% - 12px)" }}
             animate={{ x: 0 }}
             exit={{ x: "calc(-100% - 12px)" }}
@@ -147,7 +144,7 @@ export function MobileDrawer({
               if (info.offset.x < -80 || info.velocity.x < -500) onClose();
             }}
           >
-            <div className="shrink-0 flex items-center justify-between pl-4 pr-2 h-14">
+            <div className="shrink-0 flex items-center justify-between pl-4 pr-2 h-12">
               <div className="flex items-center gap-2.5">
                 <img
                   src="/icons/orbit-logo-64.png"
@@ -258,7 +255,73 @@ export function MobileDrawer({
               )}
             </div>
 
-            <div className="shrink-0 px-2 pt-2 pb-1 border-t border-[var(--border-hairline)] space-y-0.5">
+            <DrawerFooter
+              route={route}
+              user={user}
+              themePref={themePref}
+              onClose={onClose}
+              onGoTrash={() => go({ kind: "trash" })}
+              onOpenSettings={leaveTo(onOpenSettings)}
+              onCycleTheme={onCycleTheme}
+              onLogout={leaveTo(onLogout)}
+            />
+          </motion.aside>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+/**
+ * The drawer's footer: one compact row with the signed-in account that opens
+ * a tray of account and app settings above it. Collapsed, the navigation
+ * keeps the room. It lives inside the open drawer, so it is collapsed again
+ * every time the drawer opens.
+ */
+function DrawerFooter({
+  route,
+  user,
+  themePref,
+  onClose,
+  onGoTrash,
+  onOpenSettings,
+  onCycleTheme,
+  onLogout,
+}: {
+  route: ActiveRoute;
+  user?: ProfileUser;
+  themePref: ThemePreference;
+  onClose: () => void;
+  onGoTrash: () => void;
+  onOpenSettings: () => void;
+  onCycleTheme: () => void;
+  onLogout: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const trayId = useId();
+  const reduceMotion = useReducedMotion();
+  const { accounts, switchTo, addAccount, signOutAll } = useAccounts();
+  const update = useAppUpdate();
+  const accountList = accounts.length > 0 ? accounts : user ? [user] : [];
+  const ThemeIcon = THEME_ICON[themePref];
+  const inTrash = route.kind === "trash";
+  const displayName = user ? user.name ?? user.email.split("@")[0] : "Settings";
+
+  return (
+    <div className="shrink-0 px-2 pt-1.5 pb-1 border-t border-[var(--border-hairline)]">
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            key="tray"
+            id={trayId}
+            className="overflow-hidden"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={reduceMotion ? { duration: 0 } : { height: PANEL_SPRING, opacity: PANEL_FADE }}
+          >
+            {/* Scrolls on its own, so many accounts never push the toggle off a small phone. */}
+            <div className="max-h-[55dvh] overflow-y-auto overscroll-contain space-y-0.5 pb-1.5">
               {user && (
                 <div role="group" aria-label="Accounts" className="space-y-0.5 pb-1">
                   {accountList.map((a) => {
@@ -291,7 +354,10 @@ export function MobileDrawer({
                   })}
                   <DrawerRow
                     quiet
-                    onClick={leaveTo(addAccount)}
+                    onClick={() => {
+                      onClose();
+                      addAccount();
+                    }}
                     icon={<UserPlus className="w-[18px] h-[18px]" strokeWidth={1.6} />}
                     label="Add account"
                   />
@@ -299,14 +365,14 @@ export function MobileDrawer({
               )}
               <DrawerRow
                 quiet
-                active={route.kind === "trash"}
-                onClick={() => go({ kind: "trash" })}
+                active={inTrash}
+                onClick={onGoTrash}
                 icon={<Trash2 className="w-[18px] h-[18px]" strokeWidth={1.6} />}
                 label="Trash"
               />
               <DrawerRow
                 quiet
-                onClick={leaveTo(onOpenSettings)}
+                onClick={onOpenSettings}
                 icon={<Settings className="w-[18px] h-[18px]" strokeWidth={1.6} />}
                 label="Settings & MCP"
               />
@@ -331,23 +397,61 @@ export function MobileDrawer({
               />
               <DrawerRow
                 quiet
-                onClick={leaveTo(onLogout)}
+                onClick={onLogout}
                 icon={<LogOut className="w-[18px] h-[18px]" strokeWidth={1.6} />}
-                label={accountList.length > 1 && user ? `Sign out of ${user.name ?? user.email.split("@")[0]}` : "Sign out"}
+                label={accountList.length > 1 && user ? `Sign out of ${displayName}` : "Sign out"}
               />
               {accountList.length > 1 && (
                 <DrawerRow
                   quiet
-                  onClick={leaveTo(() => void signOutAll())}
+                  onClick={() => {
+                    onClose();
+                    void signOutAll();
+                  }}
                   icon={<LogOut className="w-[18px] h-[18px]" strokeWidth={1.6} />}
                   label="Sign out of all accounts"
                 />
               )}
             </div>
-          </motion.aside>
-        </div>
-      )}
-    </AnimatePresence>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <button
+        type="button"
+        data-haptic
+        aria-expanded={expanded}
+        aria-controls={expanded ? trayId : undefined}
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full h-12 flex items-center gap-3 px-3 rounded-[11px] text-left cursor-pointer active:bg-[var(--bg-active)] transition-colors duration-100"
+      >
+        {user ? (
+          <Avatar user={user} size={28} />
+        ) : (
+          <span className="w-7 h-7 shrink-0 rounded-full flex items-center justify-center bg-[var(--bg-hover)] text-[var(--text-secondary)]">
+            <Settings className="w-4 h-4" strokeWidth={1.6} />
+          </span>
+        )}
+        <span className="flex-1 min-w-0">
+          <span className="block truncate text-[15px] font-medium leading-[19px] text-[var(--text-primary)]">
+            {displayName}
+          </span>
+          <span className="flex items-center gap-1.5 text-[12px] leading-[15px] text-[var(--text-tertiary)]">
+            {inTrash && (
+              <span aria-hidden="true" className="w-1.5 h-1.5 shrink-0 rounded-full bg-[var(--focus-ring)]" />
+            )}
+            <span className="truncate">{inTrash ? "Viewing Trash" : "Account & settings"}</span>
+          </span>
+        </span>
+        <ChevronDown
+          className={cn(
+            "w-4 h-4 shrink-0 text-[var(--text-tertiary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+            !expanded && "rotate-180"
+          )}
+          strokeWidth={1.8}
+        />
+      </button>
+    </div>
   );
 }
 

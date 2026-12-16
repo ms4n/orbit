@@ -19,6 +19,7 @@ import { SidebarContext, useSidebarState } from "./hooks/useSidebar";
 import { useInspectorWidth } from "./hooks/useInspectorWidth";
 import { SidebarToggle } from "./components/SidebarToggle";
 import { useMediaQuery } from "./hooks/useMediaQuery";
+import { useEdgeSwipeOpen } from "./hooks/useEdgeSwipeOpen";
 import { PANEL_TRANSITION } from "./lib/motion";
 import { BottomSheet } from "./components/ui";
 import { UnauthorizedError, api } from "./lib/api";
@@ -342,6 +343,17 @@ export function App() {
     },
   });
 
+  // Phones: swipe right from the left edge to open the menu, unless a sheet or dialog is up.
+  const edgeSwipeRef = useEdgeSwipeOpen<HTMLDivElement>(
+    !isDesktop &&
+      !mobileMenuOpen &&
+      !(quickCaptureOpen || commandPaletteOpen || rescheduleOpen || viewBuilderOpen || settingsOpen || helpOpen) &&
+      !selectedTaskId &&
+      !selectedReportId &&
+      !newReportType,
+    () => setMobileMenuOpen(true)
+  );
+
   if (bootstrapQuery.error instanceof UnauthorizedError) return <SignInScreen />;
   if (bootstrapQuery.isLoading) {
     return (
@@ -505,7 +517,10 @@ export function App() {
   return (
     <SidebarContext.Provider value={sidebar}>
     <MotionConfig reducedMotion="user">
-    <div className="h-full flex md:gap-2 md:p-2 md:pt-[calc(var(--titlebar-h)+8px)] surface-z0 overflow-hidden">
+    <div
+      ref={edgeSwipeRef}
+      className="h-full flex md:gap-2 md:p-2 md:pt-[calc(var(--titlebar-h)+8px)] surface-z0 overflow-hidden"
+    >
       <div className="titlebar-drag" aria-hidden="true" data-tauri-drag-region />
       <StatusBanners
         isOffline={isOffline}

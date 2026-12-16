@@ -4,23 +4,41 @@ import { ProjectDot } from "./Badge";
 import { ProgressiveBlurBackdrop } from "./ProgressiveBlur";
 import { useSidebar } from "../../hooks/useSidebar";
 
-/** Z2 Primary Flat Task Sheet — macOS native inset pane with subtle bottom edge feather */
-export function TaskSheet({ className, children, ...props }: HTMLAttributes<HTMLElement>) {
+/**
+ * Z2 Primary Flat Task Sheet: macOS native inset pane with a bottom feather.
+ * `bottomMist` sets the phone feather: "dock" (default) mists the strip under
+ * the floating tab bar and Voice Orb; "subtle" is a short fade for pages
+ * without the dock (public board and report). Desktop always keeps the h-8 feather.
+ */
+export function TaskSheet({
+  className,
+  children,
+  bottomMist = "dock",
+  ...props
+}: HTMLAttributes<HTMLElement> & { bottomMist?: "dock" | "subtle" }) {
+  const dock = bottomMist === "dock";
   return (
     <div className="relative flex-1 h-full overflow-hidden md:rounded-[12px] surface-z2">
       <main
         className={cn(
           // Phones: scroll clear of the floating tab bar and the orb beside it.
-          "h-full overflow-y-auto pb-[calc(var(--tabbar-bottom)+7.5rem)] md:pb-28",
+          dock
+            ? "h-full overflow-y-auto pb-[calc(var(--tabbar-bottom)+7.5rem)] md:pb-28"
+            : "h-full overflow-y-auto pb-[calc(env(safe-area-inset-bottom,0px)+3rem)] md:pb-28",
           className
         )}
         {...props}
       >
         {children}
       </main>
-      {/* Subtle bottom progressive feather on desktop so scrolling lists melt smoothly */}
-      <div className="hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-8">
-        <ProgressiveBlurBackdrop direction="bottom" className="top-0" />
+      {/* Bottom progressive feather so scrolling lists melt smoothly (below the z-30/z-40 dock). */}
+      <div
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-0 z-20 md:h-8",
+          dock ? "h-[calc(var(--tabbar-bottom)+5.5rem)]" : "h-[calc(env(safe-area-inset-bottom,0px)+2.5rem)]"
+        )}
+      >
+        <ProgressiveBlurBackdrop direction="bottom" className={cn("top-0", dock && "pblur-ramp-dock")} />
       </div>
     </div>
   );

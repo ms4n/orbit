@@ -184,16 +184,10 @@ select:not([multiple]) {
   --frame-corner: max(18px, calc(var(--screen-corner) - var(--float-frame)));
   --float-r-bottom: calc(var(--frame-corner) - var(--float-gap));
   --float-r-top: var(--float-r-bottom);
-  /* Top padding of a phone page header. Its row (40px tall, a 36px avatar 14px
-     from the left edge) drops as the frame's top corners grow, which keeps the
-     avatar and the + button about 6px clear of the curve at every iPhone
-     radius. Never under 14px, and clear of the status bar should the page
-     ever run under it. */
-  --header-top: max(
-    0.875rem,
-    calc(var(--frame-corner) * 0.75 - 12px),
-    calc(env(safe-area-inset-top, 0px) + 0.375rem)
-  );
+  /* Top padding of a phone page header. Phones run edge to edge with no frame
+     (see .voice-frame), so the header row sits just under the status bar: 6px
+     below the notch or Dynamic Island when the page runs under it, else 8px. */
+  --header-top: max(0.5rem, calc(env(safe-area-inset-top, 0px) + 0.375rem));
 }
 
 /*
@@ -301,6 +295,27 @@ body,
   background: var(--bg-surface);
   box-shadow: var(--shadow-sheet);
   border-radius: var(--radius-sheet);
+}
+
+/*
+ * Phones: the page runs edge to edge in one colour. The root, the shell (z0)
+ * and the status bar behind it (see lib/themeColor.ts) all take the sheet's
+ * --bg-surface, and the sheet drops its inset corners and hairline ring, so
+ * there is no darker strip or seam under the status bar, nor in the overscroll
+ * area. Desktop keeps the inset sheet on the canvas.
+ */
+@media (max-width: 767px) {
+  html,
+  body,
+  #root,
+  .surface-z0 {
+    background: var(--bg-surface);
+  }
+
+  .surface-z2 {
+    border-radius: 0;
+    box-shadow: none;
+  }
 }
 
 .surface-z3 {
@@ -417,6 +432,41 @@ body,
   -webkit-mask-image: linear-gradient(to top, black 0%, black 34%, transparent 76%);
 }
 
+/* Phone dock mist (TaskSheet bottomMist="dock"): a taller ramp that runs from
+   the screen's bottom edge up through the floating tab bar and Voice Orb. The
+   strip under the pill (bottom ~28%) is solid sheet colour, then the 4px ->
+   10px -> 20px blur and tint feather to transparent at the top edge, so rows
+   dissolve into mist instead of peeking out below the pill. Desktop keeps the
+   subtle ramp above. */
+@media (max-width: 767px) {
+  .pblur-ramp-bottom.pblur-ramp-dock {
+    top: 0;
+  }
+
+  .pblur-ramp-dock .pblur-l1 {
+    mask-image: linear-gradient(to top, black 0%, black 62%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to top, black 0%, black 62%, transparent 100%);
+  }
+
+  .pblur-ramp-dock .pblur-l2 {
+    mask-image: linear-gradient(to top, black 0%, black 50%, transparent 90%);
+    -webkit-mask-image: linear-gradient(to top, black 0%, black 50%, transparent 90%);
+  }
+
+  .pblur-ramp-dock .pblur-l3 {
+    background: linear-gradient(
+      to top,
+      var(--bg-surface) 0%,
+      color-mix(in srgb, var(--bg-surface) 97%, transparent) 28%,
+      color-mix(in srgb, var(--bg-surface) 78%, transparent) 52%,
+      color-mix(in srgb, var(--bg-surface) 36%, transparent) 76%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(to top, black 0%, black 56%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to top, black 0%, black 56%, transparent 100%);
+  }
+}
+
 /* Sticky wrapper utilities */
 .progressive-blur-top {
   position: sticky;
@@ -449,6 +499,10 @@ body,
   .surface-z4,
   .pblur-l3 {
     background: var(--bg-surface) !important;
+  }
+  /* Bottom ramps: a plain linear fade to the sheet colour, no blur. */
+  .pblur-ramp-bottom .pblur-l3 {
+    background: linear-gradient(to top, var(--bg-surface) 0%, var(--bg-surface) 28%, transparent 100%) !important;
   }
 }
 

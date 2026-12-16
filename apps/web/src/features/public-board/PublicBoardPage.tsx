@@ -21,6 +21,7 @@ import {
 import { X } from "../../components/ui/Icon";
 import { useTheme } from "../../hooks/useTheme";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useSnapHaptic } from "../../hooks/useSnapHaptic";
 import { fetchPublicReports } from "../../lib/reportsApi";
 import { cssColor } from "../../lib/colors";
 import { ReportSheet } from "../../components/ReportSheet";
@@ -92,6 +93,7 @@ export function PublicBoardPage() {
  */
 export function PublicBoard({ embedded = false, header }: { embedded?: boolean; header?: ReactNode }) {
   const isDesktop = useMediaQuery("(min-width: 768px)");
+  const snapHaptic = useSnapHaptic<HTMLDivElement>();
   const query = useQuery({ queryKey: ["orbit", "public-board"], queryFn: fetchPublicReports, refetchInterval: 60_000 });
   const reports = useMemo(() => query.data?.reports ?? [], [query.data?.reports]);
   const projects = query.data?.projects ?? [];
@@ -143,7 +145,8 @@ export function PublicBoard({ embedded = false, header }: { embedded?: boolean; 
 
   const board = (
       <>
-        <TaskSheet>
+        {/* Embedded in the app (Roadmap) the phone dock floats over it; /board has none. */}
+        <TaskSheet bottomMist={embedded ? "dock" : "subtle"}>
           <StickyBlurHeader innerClassName="max-w-[1180px]">
             {header ?? (
               <div className="flex items-center justify-between gap-3">
@@ -203,7 +206,10 @@ export function PublicBoard({ embedded = false, header }: { embedded?: boolean; 
           ) : query.error ? (
             <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">Couldn&apos;t load the board. Try again in a moment.</p>
           ) : (
-            <div className="max-w-[1180px] mx-auto px-3 sm:px-6 pb-16 grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:scroll-px-3 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
+            <div
+              ref={snapHaptic}
+              className="max-w-[1180px] mx-auto px-3 sm:px-6 pb-16 grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:scroll-px-3 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden"
+            >
               {REPORT_STATUSES.map((status) => {
                 const items = shown.filter((r) => r.status === status);
                 return (
