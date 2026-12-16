@@ -83,7 +83,7 @@ export const reportsApi = {
 
 /** The public notice board (no sign-in). */
 export async function fetchPublicReports(): Promise<{ reports: PublicReport[]; projects: { name: string; color: string }[] }> {
-  const res = await fetch("/api/public/reports");
+  const res = await fetch("/api/public/reports", { cache: "no-store" });
   if (!res.ok) throw new Error(`Couldn't load the board (${res.status})`);
   return res.json();
 }

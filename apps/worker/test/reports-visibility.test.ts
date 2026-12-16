@@ -63,7 +63,7 @@ describe("reports visibility and semantic matching", { skip }, () => {
     try {
       json = text ? (JSON.parse(text) as Record<string, unknown>) : null;
     } catch {}
-    return { status: res.status, json, text };
+    return { status: res.status, json, text, headers: res.headers };
   }
 
   before(async () => {
@@ -112,6 +112,8 @@ describe("reports visibility and semantic matching", { skip }, () => {
 
     const board = await call("GET", "/api/public/reports", { cookie: false });
     assert.equal(board.status, 200, board.text);
+    // A visibility switch must show on the very next load.
+    assert.equal(board.headers.get("Cache-Control"), "no-store");
     const items = board.json!.reports as Array<{ number: number; needsInfo?: boolean; target?: string | null }>;
     const match = items.find((r) => r.number === report.number);
     assert.ok(match, "report should appear on public board");
