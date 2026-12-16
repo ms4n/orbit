@@ -62,6 +62,8 @@ import {
   Bug01Icon,
   Idea01Icon,
   Globe02Icon,
+  GlobeOffIcon,
+  Link01Icon,
   PinIcon,
   PinOffIcon,
   LockIcon,
@@ -173,6 +175,8 @@ export const X = makeIcon(Cancel01Icon, "X");
 export const Bug = makeIcon(Bug01Icon, "Bug");
 export const Lightbulb = makeIcon(Idea01Icon, "Lightbulb");
 export const Globe = makeIcon(Globe02Icon, "Globe");
+export const GlobeOff = makeIcon(GlobeOffIcon, "GlobeOff");
+export const Link = makeIcon(Link01Icon, "Link");
 export const Pin = makeIcon(PinIcon, "Pin");
 export const PinOff = makeIcon(PinOffIcon, "PinOff");
 export const Lock = makeIcon(LockIcon, "Lock");

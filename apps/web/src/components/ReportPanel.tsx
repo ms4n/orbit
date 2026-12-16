@@ -22,7 +22,9 @@ import {
   Copy,
   Flag,
   Globe,
+  GlobeOff,
   HelpCircle,
+  Link,
   Pencil,
   Pin,
   PinOff,
@@ -98,6 +100,44 @@ export function PublicToggle({ on, onToggle, title, label }: { on: boolean; onTo
       <Globe className="w-3 h-3 shrink-0" strokeWidth={1.75} />
       <span>{on ? "Public" : "Private"}</span>
     </button>
+  );
+}
+
+/**
+ * Phones: public or private as one icon in the header. A globe while it shows
+ * on In the Works, a crossed globe while private. `blocked` says why it can't
+ * go public: then a tap only shows that reason.
+ */
+function PublicIconToggle({ on, onToggle, blocked }: { on: boolean; onToggle: () => void; blocked: string | null }) {
+  if (blocked) {
+    return (
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="ghost" size="touch" aria-disabled aria-label="Private" title={blocked} className="opacity-40">
+            <GlobeOff className="w-5 h-5" strokeWidth={1.5} />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" collisionPadding={16} className="max-w-[240px] orbit-meta text-[var(--text-secondary)]">
+          {blocked}
+        </PopoverContent>
+      </Popover>
+    );
+  }
+  const label = on ? "Public on In the Works" : "Private";
+  return (
+    <Button
+      variant="ghost"
+      size="touch"
+      data-haptic
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      title={on ? "Public on In the Works. Tap to make it private." : "Private. Tap to show it on In the Works."}
+      onClick={onToggle}
+      className={on ? "!text-[var(--accent-primary)] bg-[var(--accent-soft)]" : undefined}
+    >
+      {on ? <Globe className="w-5 h-5" strokeWidth={1.5} /> : <GlobeOff className="w-5 h-5" strokeWidth={1.5} />}
+    </Button>
   );
 }
 
@@ -206,6 +246,25 @@ function TabSettings({
       {isPage &&
         (canPublish ? (
           <>
+            {touch ? (
+              // Phones: one row that flips it, the icon saying which it is.
+              <button
+                type="button"
+                data-haptic
+                role="switch"
+                aria-checked={!!tab.isPublic}
+                aria-label="Show this tab on In the Works"
+                className={row}
+                onClick={() => void run(() => onSetPublic(tab.id, !tab.isPublic))}
+              >
+                {tab.isPublic ? (
+                  <Globe className={cn(icon, "text-[var(--accent-primary)]")} strokeWidth={1.5} />
+                ) : (
+                  <GlobeOff className={icon} strokeWidth={1.5} />
+                )}
+                <span className="flex-1">{tab.isPublic ? "Public on In the Works" : "Private"}</span>
+              </button>
+            ) : (
             <div className={cn(touch ? "px-2.5 py-1" : "px-2 py-1", "flex items-center justify-between gap-2")}>
               <span className={cn("text-[var(--text-secondary)]", touch ? "text-[14px]" : "text-[13px]")}>In the Works</span>
               <PublicToggle
@@ -215,6 +274,7 @@ function TabSettings({
                 title={tab.isPublic ? "This tab shows on In the Works. Click to make it private." : "Only Orbit users see this tab. Click to show it on In the Works."}
               />
             </div>
+            )}
             {tab.isPublic && reportHidden && <p className={note}>Shows once the report is on In the Works.</p>}
           </>
         ) : (
@@ -540,6 +600,7 @@ export function ReportPanel({
 
   const createdBy = report.reporter || (report.createdBy.startsWith("api:") ? null : report.createdBy.split("@")[0]);
   const meta = [
+    sheet && REPORT_TYPE_LABELS[report.type].one,
     createdBy && `by ${createdBy}`,
     report.source && report.source !== "orbit" && `via ${report.source}`,
   ]
@@ -556,10 +617,15 @@ export function ReportPanel({
         <div className="relative z-20 flex items-center justify-between gap-2">
           <div className={cn("min-w-0 flex items-center gap-1.5 text-[var(--text-tertiary)]", sheet ? "text-[13px]" : "text-[12px]")}>
             <span className="tabular-nums">#{report.number}</span>
-            <span>·</span>
-            <span className="truncate">{REPORT_TYPE_LABELS[report.type].one}</span>
+            {/* Phones: the header is all actions, so the type moves to the line under the chips. */}
+            {!sheet && (
+              <>
+                <span>·</span>
+                <span className="truncate">{REPORT_TYPE_LABELS[report.type].one}</span>
+              </>
+            )}
           </div>
-          <div className="shrink-0 flex items-center gap-1">
+          <div className={cn("shrink-0 flex items-center", sheet ? "gap-0" : "gap-1")}>
             {onAskAI && (
               <Button
                 variant="ghost"
@@ -574,7 +640,15 @@ export function ReportPanel({
             <Button variant="ghost" size={actionSize} onClick={copy} aria-label="Copy as markdown" title="Copy as markdown">
               {copied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Copy className={actionIcon} strokeWidth={1.5} />}
             </Button>
-            {/* A disabled button gets no hover, so the reason sits on its wrapper. */}
+            {sheet ? (
+              // Phones: a link to copy only while there is one; the globe toggle beside Delete says why not.
+              onInTheWorks && (
+                <Button variant="ghost" size={actionSize} onClick={copyLink} aria-label="Copy public link" title="Copy public link">
+                  {linkCopied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Link className={actionIcon} strokeWidth={1.5} />}
+                </Button>
+              )
+            ) : (
+            /* A disabled button gets no hover, so the reason sits on its wrapper. */
             <span
               className="inline-flex"
               title={
@@ -591,6 +665,7 @@ export function ReportPanel({
                 {linkCopied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Globe className={actionIcon} strokeWidth={1.5} />}
               </Button>
             </span>
+            )}
             <Button
               variant="ghost"
               size={actionSize}
@@ -608,6 +683,19 @@ export function ReportPanel({
                 <Plus className={actionIcon} strokeWidth={1.5} />
               )}
             </Button>
+            {sheet && (
+              <PublicIconToggle
+                on={onInTheWorks}
+                onToggle={() => update({ hiddenFromPublic: !report.hiddenFromPublic })}
+                blocked={
+                  project?.isPublic
+                    ? null
+                    : project
+                      ? `Project “${project.name}” isn't public, so this report stays private.`
+                      : "No project, so this report stays private."
+                }
+              />
+            )}
             {confirmDelete ? (
               <Button
                 variant="danger"
@@ -677,10 +765,15 @@ export function ReportPanel({
               el.style.height = `${el.scrollHeight}px`;
             }
           }}
-          className="block w-full resize-none bg-transparent text-[17px] max-md:!text-[19px] leading-[1.35] font-semibold tracking-[-0.015em] text-[var(--text-primary)] outline-none"
+          className={cn(
+            "block w-full resize-none bg-transparent text-[17px] max-md:!text-[19px] leading-[1.35] font-semibold tracking-[-0.015em] text-[var(--text-primary)] outline-none",
+            // Phones: three lines at most before the rest; longer titles scroll in place.
+            sheet && "max-h-[calc(3*1.35em)] overflow-y-auto overscroll-contain"
+          )}
         />
 
-        {/* Stage */}
+        {/* Stage (phones: a chip in the row below) */}
+        {!sheet && (
         <div role="radiogroup" aria-label="Stage" className="flex flex-wrap items-center gap-1.5">
           {REPORT_STATUSES.map((s) => {
             const on = report.status === s;
@@ -703,9 +796,32 @@ export function ReportPanel({
             );
           })}
         </div>
+        )}
 
         {/* Project, priority, owners */}
         <div className="flex flex-wrap items-center gap-1.5">
+          {sheet && (
+            <Picker label="Stage" width={190} trigger={<span className="text-[var(--text-primary)]">{REPORT_STATUS_LABELS[report.status]}</span>}>
+              {(close) =>
+                REPORT_STATUSES.map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={st === report.status}
+                    className={option}
+                    onClick={() => {
+                      close();
+                      if (st !== report.status) update({ status: st });
+                    }}
+                  >
+                    <span className="flex-1">{REPORT_STATUS_LABELS[st]}</span>
+                    {st === report.status && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                  </button>
+                ))
+              }
+            </Picker>
+          )}
           <Picker
             label="Project"
             trigger={
@@ -751,7 +867,8 @@ export function ReportPanel({
             trigger={
               <>
                 <Flag className="w-3 h-3 shrink-0" strokeWidth={1.75} style={{ color: report.priority ? PRIORITY_COLOR[report.priority] : undefined }} />
-                <span className="capitalize">{report.priority ?? "No priority"}</span>
+                {/* Phones: an unset picker is just its icon, so the chips fit two rows. */}
+                {(report.priority || !sheet) && <span className="capitalize">{report.priority ?? "No priority"}</span>}
               </>
             }
           >
@@ -788,7 +905,7 @@ export function ReportPanel({
               ) : (
                 <>
                   <UserPlus className="w-3.5 h-3.5" strokeWidth={1.75} />
-                  <span>Assign</span>
+                  {!sheet && <span>Assign</span>}
                 </>
               )
             }
@@ -832,9 +949,11 @@ export function ReportPanel({
                   strokeWidth={1.75}
                   style={{ color: report.target ? undefined : "var(--text-tertiary)" }}
                 />
-                <span className={cn("max-w-[140px] truncate", report.target && "text-[var(--text-primary)]")}>
-                  {report.target ?? "Target"}
-                </span>
+                {(report.target || !sheet) && (
+                  <span className={cn("max-w-[140px] truncate", report.target && "text-[var(--text-primary)]")}>
+                    {report.target ?? "Target"}
+                  </span>
+                )}
               </>
             }
           >
@@ -851,7 +970,7 @@ export function ReportPanel({
 
           <NeedsInfoToggle on={!!report.needsInfo} onToggle={() => update({ needsInfo: !report.needsInfo })} />
 
-          {project?.isPublic && (
+          {!sheet && project?.isPublic && (
             <PublicToggle
               on={!report.hiddenFromPublic}
               onToggle={() => update({ hiddenFromPublic: !report.hiddenFromPublic })}
