@@ -122,6 +122,59 @@ describe("api", { skip }, () => {
       assert.equal(hostOk.status, 201);
     });
 
+    test("report files accept any type; only images and PDFs are shown inline", async () => {
+      const store = new Map<string, { bytes: Uint8Array; contentType: string }>();
+      const FILES = {
+        async put(key: string, bytes: Uint8Array, o: { contentType: string }) {
+          store.set(key, { bytes, contentType: o.contentType });
+        },
+        async get(key: string) {
+          const f = store.get(key);
+          if (!f) return null;
+          return { body: new Response(f.bytes as Uint8Array<ArrayBuffer>).body!, size: f.bytes.length, contentType: f.contentType };
+        },
+      };
+      const withFiles = { ...env, FILES } as Env;
+      const upload = async (name: string, type: string, bytes: Uint8Array<ArrayBuffer> | string) => {
+        const form = new FormData();
+        form.set("file", new File([bytes], name, { type }));
+        return call("POST", "/api/v1/reports/files", { raw: form, envOverride: withFiles });
+      };
+      const xlsxType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+      const sheet = await upload("stock.xlsx", xlsxType, new Uint8Array([0x50, 0x4b, 3, 4, 1, 2]));
+      assert.equal(sheet.status, 201, sheet.text);
+      assert.equal(sheet.json!.contentType, xlsxType);
+      assert.match(String(sheet.json!.markdown), /^\[stock\.xlsx\]\(/); // a link, not an image
+      const got = await call("GET", String(sheet.json!.url), { envOverride: withFiles });
+      assert.equal(got.status, 200);
+      assert.match(got.headers.get("Content-Disposition") ?? "", /^attachment;/);
+
+      // HTML is stored but only ever downloaded, sandboxed.
+      const html = await upload("page.html", "text/html", "<script>alert(1)</script>");
+      assert.equal(html.status, 201, html.text);
+      const page = await call("GET", String(html.json!.url), { envOverride: withFiles });
+      assert.match(page.headers.get("Content-Disposition") ?? "", /^attachment;/);
+      assert.match(page.headers.get("Content-Security-Policy") ?? "", /sandbox/);
+      assert.equal(page.headers.get("X-Content-Type-Options"), "nosniff");
+
+      // A type the browser left empty becomes a plain download.
+      const blank = await upload("notes.bin", "", "data");
+      assert.equal(blank.status, 201, blank.text);
+      assert.equal(blank.json!.contentType, "application/octet-stream");
+
+      // Inline types must really be what they claim.
+      assert.equal((await upload("fake.png", "image/png", "not a png")).status, 415);
+      const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]);
+      const shot = await upload("shot.png", "image/png", png);
+      assert.equal(shot.status, 201, shot.text);
+      assert.match(String(shot.json!.markdown), /^!\[shot\.png\]\(/);
+      const img = await call("GET", String(shot.json!.url), { envOverride: withFiles });
+      assert.match(img.headers.get("Content-Disposition") ?? "", /^inline;/);
+
+      assert.equal((await upload("empty.csv", "text/csv", "")).status, 400);
+    });
+
     test("simple cross-site requests are refused on every cookie route", async () => {
       const id = await newTask();
       const evil = "https://evil.example";

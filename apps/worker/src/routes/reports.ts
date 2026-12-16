@@ -40,7 +40,7 @@ export interface ReportActor {
 type ReportBindings = { Bindings: Env; Variables: AppVariables & { actor: ReportActor } };
 
 export const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024;
-/** Screenshots and PDFs only: all safe to show inline (no SVG, it can carry script). */
+/** Shown inline (all safe: no SVG, it can carry script). Any other type is accepted but only served as a download. */
 const FILE_TYPES: Record<string, { label: string; matches: (b: Uint8Array) => boolean }> = {
   "image/png": { label: "PNG", matches: (b) => startsWith(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) },
   "image/jpeg": { label: "JPEG", matches: (b) => startsWith(b, [0xff, 0xd8, 0xff]) },
@@ -296,12 +296,14 @@ reportRoutes.post("/files", async (c) => {
   }
 
   contentType = contentType.split(";")[0]!.trim().toLowerCase().replace("image/jpg", "image/jpeg");
+  // Any other well-formed type (Excel, Word, CSV, zip, SVG...) is stored as declared and always
+  // served as a download (serveReportFile), never inline, so its content can't run in the page.
+  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(contentType)) contentType = "application/octet-stream";
   const kind = FILE_TYPES[contentType];
-  if (!kind) return c.json({ error: "Only PNG, JPEG, GIF and WebP images and PDF files can be attached." }, 415);
   if (bytes.length === 0) return c.json({ error: "The file is empty." }, 400);
   if (bytes.length > MAX_SCREENSHOT_BYTES) return c.json({ error: "Files can be up to 10 MB." }, 413);
-  // The declared type decides how browsers show it, so it has to be true.
-  if (!kind.matches(bytes)) return c.json({ error: `The file's content isn't a ${kind.label} file.` }, 415);
+  // Inline types are shown in the page, so the declared type has to be true.
+  if (kind && !kind.matches(bytes)) return c.json({ error: `The file's content isn't a ${kind.label} file.` }, 415);
 
   const safeName = safeFileName(name);
   const id = crypto.randomUUID();
