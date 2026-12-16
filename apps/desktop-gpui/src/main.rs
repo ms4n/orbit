@@ -272,13 +272,16 @@ impl Orbit {
         };
         #[cfg(target_os = "linux")]
         std::env::var_os("DISPLAY")?;
-        let manager = GlobalHotKeyManager::new().ok()?;
+        let manager = GlobalHotKeyManager::new()
+            .inspect_err(|e| hotkey_log(&format!("manager: {e}")))
+            .ok()?;
         let open = HotKey::new(Some(Modifiers::ALT), Code::KeyO);
         let quick = [Code::KeyP, Code::Space].map(|code| HotKey::new(Some(Modifiers::ALT), code));
         // Another utility may own one of them: keep whichever registers.
-        let _ = manager.register(open);
-        for key in quick {
-            let _ = manager.register(key);
+        for key in std::iter::once(open).chain(quick) {
+            if let Err(e) = manager.register(key) {
+                hotkey_log(&format!("register {key:?}: {e}"));
+            }
         }
         let open = open.id();
         GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
@@ -291,6 +294,22 @@ impl Orbit {
             }
         }));
         Some(manager)
+    }
+}
+/// Shortcut registration failures, in ~/Library/Logs/Orbit/hotkeys.log.
+fn hotkey_log(line: &str) {
+    use std::io::Write;
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let dir = PathBuf::from(home).join("Library/Logs/Orbit");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("hotkeys.log"))
+    {
+        let _ = writeln!(f, "{line}");
     }
 }
 fn main() -> anyhow::Result<()> {

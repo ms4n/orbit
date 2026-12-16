@@ -498,6 +498,8 @@ impl Orbit {
     pub fn show_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.activate(true);
         window.activate_window();
+        #[cfg(target_os = "macos")]
+        background::bring_forward(window, cx);
     }
 }
 

@@ -71,6 +71,40 @@ fn hide_window(window: &Window, cx: &App) {
         .detach();
 }
 
+/// From a global shortcut Orbit is not the active app, and macOS 14+ ignores
+/// activateIgnoringOtherApps, so a hidden window stayed hidden. On the next
+/// turn of the main loop: move the window to the current desktop, show it
+/// even while inactive, then ask to become active the current way.
+#[cfg(target_os = "macos")]
+pub fn bring_forward(window: &Window, cx: &App) {
+    use objc2::{
+        class, msg_send,
+        runtime::{AnyObject, Bool, Sel},
+        sel,
+    };
+    let Some(ns_window) = ns_window(window) else {
+        return;
+    };
+    window
+        .spawn(cx, async move |_| unsafe {
+            let w: &AnyObject = &ns_window;
+            // NSWindowCollectionBehaviorMoveToActiveSpace
+            let behavior: usize = msg_send![w, collectionBehavior];
+            let _: () = msg_send![w, setCollectionBehavior: behavior | (1 << 1)];
+            let _: () = msg_send![w, orderFrontRegardless];
+            let _: () = msg_send![w, makeKeyWindow];
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let modern: Sel = sel!(activate);
+            let responds: Bool = msg_send![app, respondsToSelector: modern];
+            if responds.as_bool() {
+                let _: () = msg_send![app, activate];
+            } else {
+                let _: () = msg_send![app, activateIgnoringOtherApps: true];
+            }
+        })
+        .detach();
+}
+
 #[cfg(not(target_os = "macos"))]
 fn hide_window(window: &Window, _: &App) {
     window.minimize_window();
