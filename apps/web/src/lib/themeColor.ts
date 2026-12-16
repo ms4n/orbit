@@ -11,6 +11,14 @@ import { useEffect } from "react";
  *    The bar takes the page's colour as dimmed by the scrim, so it reads as
  *    one surface with the page below it.
  * Each layer restores what is under it when it goes, whatever opened first.
+ *
+ * iOS 26 Safari ignores <meta name="theme-color"> and samples the html/body
+ * background for the status bar instead. So on phones, while a layer is up,
+ * html and body also carry the bar colour inline. #root and the sheet still
+ * paint --bg-surface over them, so the page itself never changes colour. The
+ * inline colour follows the bar back down and is then removed, so tokens.css
+ * takes over again with nothing stale left (on close, theme switch, or when
+ * the screen grows past the phone breakpoint).
  */
 export const PHONE_QUERY = "(max-width: 767px)";
 
@@ -33,6 +41,19 @@ let override: string | null = null;
 let scrims = 0;
 
 let tween = 0;
+
+/** Whether html and body currently carry an inline bar colour (iOS 26, see above). */
+let tinted = false;
+
+/** Copies `color` onto html and body, or removes it with null so tokens.css applies again. */
+function setPageTint(color: string | null) {
+  for (const el of [document.documentElement, document.body]) {
+    if (!el) continue;
+    if (color) el.style.backgroundColor = color;
+    else el.style.removeProperty("background-color");
+  }
+  tinted = color !== null;
+}
 
 function parseHex(hex: string): [number, number, number] | null {
   const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
@@ -64,30 +85,59 @@ function targetColor(): string {
   return base;
 }
 
-function setMeta(meta: Element, from: string, to: string, ms: number) {
+/** True while a layer (scrim or override) is up on a phone, where html/body must carry the bar colour. */
+function pageTintWanted(): boolean {
+  return (override !== null || scrims > 0) && window.matchMedia(PHONE_QUERY).matches;
+}
+
+/**
+ * Moves the bar from `from` to `to` over `ms`. When `tint` is set, html and body
+ * follow every step; when it is not but they are still tinted (a layer just
+ * closed), they follow down to `to` and the inline colour is then removed.
+ */
+function setBar(meta: Element, from: string, to: string, ms: number, tint: boolean) {
   cancelAnimationFrame(tween);
+  const follow = tint || tinted;
+  const write = (color: string) => {
+    meta.setAttribute("content", color);
+    if (follow) setPageTint(color);
+  };
+  const finish = () => {
+    write(to);
+    if (!tint) setPageTint(null);
+  };
   const a = parseHex(from);
   const b = parseHex(to);
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (!a || !b || ms <= 0 || reduce || from.toUpperCase() === to.toUpperCase()) {
-    meta.setAttribute("content", to);
+    finish();
     return;
   }
   const start = performance.now();
   const step = (now: number) => {
     const t = Math.min(1, (now - start) / ms);
+    if (t >= 1) {
+      finish();
+      return;
+    }
     // Ease out, like the scrim's own fade.
     const e = 1 - Math.pow(1 - t, 3);
-    meta.setAttribute("content", t < 1 ? toHex([a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e, a[2] + (b[2] - a[2]) * e]) : to);
-    if (t < 1) tween = requestAnimationFrame(step);
+    write(toHex([a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e, a[2] + (b[2] - a[2]) * e]));
+    tween = requestAnimationFrame(step);
   };
   tween = requestAnimationFrame(step);
 }
 
 function apply(ms: number) {
+  const tint = pageTintWanted();
+  // Past the phone breakpoint the page tint goes at once: desktop shows html/body around the sheet.
+  if (!tint && tinted && !window.matchMedia(PHONE_QUERY).matches) setPageTint(null);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (!meta) return;
-  setMeta(meta, meta.getAttribute("content") ?? "", targetColor(), ms);
+  if (!meta) {
+    setPageTint(tint ? targetColor() : null);
+    return;
+  }
+  setBar(meta, meta.getAttribute("content") ?? "", targetColor(), ms, tint);
 }
 
 /** Sets the status bar colour for the current theme, screen width and open layers. */
