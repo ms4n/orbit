@@ -6,19 +6,34 @@ import type { AppBindings } from "../env";
 import { requireAuth } from "../middleware/auth";
 import { runAssistant, transcriptionKeywords } from "../assistant/agent";
 import { createChatProvider, createSpeechProvider } from "../assistant/providers";
-import { AssistantError } from "../assistant/types";
+import { AssistantError, type AssistantImageInput } from "../assistant/types";
 import { LiveUpstreamError, abandonAfter, openLiveUpstream, relayLive } from "../assistant/live";
 import { isNodeUpgrade, upgradeWebSocket } from "../runtime/ws";
 import { isOwnOrigin } from "../middleware/origin";
+import { PRIVATE_FILE_PATH } from "../services/report-service";
+import { safeFileName } from "./attachments";
 
 const SPOKEN_COMMAND_PROMPT =
   "a short spoken command for a personal task app: adding, rescheduling, completing or noting tasks";
 export const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // ~10 min of compressed speech; the provider caps at 25 MB
+const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
+const VISION_MIMES = new Set<AssistantImageInput["mediaType"]>(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 /** Pasted team updates fit: ~20k characters of text, in at most 64 KB of JSON. */
 const MAX_COMMAND_CHARS = 20_000;
 /** Body cap for /command, applied by the global request limit (middleware/request-limits.ts). */
 export const MAX_COMMAND_BYTES = 64 * 1024;
+
+const attachmentSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .refine((u) => u.startsWith(PRIVATE_FILE_PATH), "Attachment URL must be an uploaded Orbit report file."),
+  name: z.string().trim().min(1).max(200),
+  contentType: z.string().trim().min(1).max(100),
+});
 
 const contextSchema = z.object({
   today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -26,11 +41,50 @@ const contextSchema = z.object({
   /** The report open on screen, so "this bug" means it. */
   reportId: z.string().trim().min(1).max(100).optional(),
 });
-const commandSchema = contextSchema.extend({ text: z.string().trim().min(1).max(MAX_COMMAND_CHARS) });
+const commandSchema = contextSchema
+  .extend({
+    text: z.string().trim().max(MAX_COMMAND_CHARS).default(""),
+    attachments: z.array(attachmentSchema).max(4).optional(),
+  })
+  .refine((v) => v.text.length > 0 || (v.attachments?.length ?? 0) > 0, {
+    message: "Send text or at least one image.",
+    path: ["text"],
+  });
 
 /** Reports are shared by every signed-in user; the assistant acts as "assistant:<email>". */
 function reportsContext(c: Context<AppBindings>, reportId: string | undefined) {
-  return { env: c.env, userEmail: c.get("user").email, reportId };
+  const user = c.get("user");
+  return { env: c.env, userEmail: user.email, userName: user.name, reportId };
+}
+
+/** Loads uploaded report image bytes from FileStore for multimodal assistant vision. */
+async function loadVisionImages(
+  c: Context<AppBindings>,
+  attachments: Array<{ url: string; name: string; contentType: string }> | undefined
+): Promise<AssistantImageInput[]> {
+  if (!attachments?.length || !c.env.FILES) return [];
+  const images: AssistantImageInput[] = [];
+  for (const att of attachments) {
+    const mime = att.contentType.split(";")[0]!.trim().toLowerCase().replace("image/jpg", "image/jpeg");
+    if (!VISION_MIMES.has(mime as AssistantImageInput["mediaType"])) continue;
+    const match = /^\/api\/v1\/reports\/files\/([0-9a-f-]{36})\/([^/?#]+)$/i.exec(att.url);
+    if (!match) continue;
+    let fileName: string;
+    try {
+      fileName = safeFileName(decodeURIComponent(match[2]!));
+    } catch {
+      continue;
+    }
+    const obj = await c.env.FILES.get(`reports/${match[1]}/${fileName}`);
+    if (!obj || obj.size <= 0 || obj.size > MAX_VISION_IMAGE_BYTES) continue;
+    const buf = new Uint8Array(await new Response(obj.body).arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > MAX_VISION_IMAGE_BYTES) continue;
+    images.push({
+      mediaType: mime as AssistantImageInput["mediaType"],
+      dataBase64: Buffer.from(buf).toString("base64"),
+    });
+  }
+  return images;
 }
 
 export const assistantRoutes = new Hono<AppBindings>();
@@ -57,14 +111,17 @@ assistantRoutes.post(
       }
       throw new AssistantError("Send text and today's date (YYYY-MM-DD).", 400);
     }
-    const { text, today, timezone, reportId } = parsed.data;
+    const { text, today, timezone, reportId, attachments } = parsed.data;
+    const images = await loadVisionImages(c, attachments);
     const result = await runAssistant(c.get("db"), createChatProvider(c.env), {
       text,
       today,
       timezone,
+      attachments,
+      images,
       reports: reportsContext(c, reportId),
     });
-    return c.json({ transcript: text, ...result });
+    return c.json({ transcript: text || (attachments?.length ? `Attached ${attachments.length === 1 ? "image" : `${attachments.length} images`}` : ""), ...result });
   }
 );
 

@@ -50,7 +50,8 @@ the team shares one board of reports (bugs and feature requests), each with an o
 - before filing a new bug report or feature request with create_report, check find_similar_reports first; if a clear duplicate already exists, never file another: follow "what free text is" below
 - "needs info" / "waiting on reporter" maps to update_report needsInfo: true (and "got the info" / "clear needs info" sets needsInfo: false); pickup windows ("this week", "next week", "this month", "later") map to update_report target
 - "this", "it", "the bug", "this report" mean the open report below, when there is one
-- updates the user brings (spoken, or a pasted team update) go in a NEW tab by default with add_report_page, named "Team update, ${day}"; only add to an existing tab when the user names it, and only add to the overview (update_report body) when the user says the overview or main page
+- updates, follow-ups, screenshots, or small discussion the user brings go in a COMMENT with add_report_comment (on Overview by default, or on a named tab); only create a new markdown tab with add_report_page when the user explicitly wants a separate detailed document/tab (e.g. "add a tab", "write a spec tab", "fix notes tab"), and only edit the overview (update_report body) when the user asks to edit the overview or main page
+- when the user pastes or attaches images, read the image carefully and include the exact provided markdown image link(s) ![name](url) in the report body, tab, or comment you create/update
 - when you add to an existing tab or the overview, append (never replace) and start the addition with a heading "### ${dateTime} IST"
 - never delete or rewrite existing content unless the user explicitly asks; use replace only then
 - keep every fact, name, number and date the user gave; never invent anything
@@ -95,7 +96,7 @@ const ROUTING_RULES = `what free text is:
 - a task: anything to do or remember, even if it mentions the app ("check the export tomorrow" is a task); dates like today, tomorrow, next friday resolve against today's date below
 - a bug report: the user describes something in the product that is broken or wrong ("the export button is broken again", "search crashes on empty query")
 - a feature request: the user asks for something the product should do ("it'd be nice if...", "we need dark mode on reports")
-- for a bug or feature, always run find_similar_reports first: if a clear match exists, do not file a duplicate; if the text adds something (it happened again, a new detail), add it to that report as a new tab with add_report_page and name its #number in the reply; otherwise just point to the #number and its stage
+- for a bug or feature, always run find_similar_reports first: if a clear match exists, do not file a duplicate; if the text adds something (it happened again, a new detail, a screenshot), add it to that report as a comment with add_report_comment and name its #number in the reply; otherwise just point to the #number and its stage
 - an addition to an existing task goes in update_task appendNotes`;
 
 /** Builds the system prompt: role, date context, house style, and the user's current workspace. */

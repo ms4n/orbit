@@ -1,9 +1,12 @@
 import type {
   ComposeReportInput,
   ComposeReportResult,
+  CreateReportCommentInput,
   CreateReportInput,
   PublicReport,
+  PublicReportComment,
   Report,
+  ReportComment,
   ReportProject,
   ReportSettings,
   ReportsPayload,
@@ -35,6 +38,23 @@ export const reportsApi = {
     }),
   deletePage: (reportId: string, pageId: string) =>
     request<void>(`/api/v1/reports/${reportId}/pages/${pageId}`, { method: "DELETE" }),
+
+  listComments: (reportId: string, pageId?: string) =>
+    request<{ comments: ReportComment[] }>(
+      `/api/v1/reports/${reportId}/comments${pageId ? `?pageId=${encodeURIComponent(pageId)}` : ""}`
+    ),
+  addComment: (reportId: string, input: CreateReportCommentInput) =>
+    request<{ comment: ReportComment }>(`/api/v1/reports/${reportId}/comments`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateComment: (reportId: string, commentId: string, body: string) =>
+    request<{ comment: ReportComment }>(`/api/v1/reports/${reportId}/comments/${commentId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ body }),
+    }),
+  deleteComment: (reportId: string, commentId: string) =>
+    request<void>(`/api/v1/reports/${reportId}/comments/${commentId}`, { method: "DELETE" }),
 
   createProject: (input: { name: string; color?: string; isPublic?: boolean }) =>
     request<{ project: ReportProject }>("/api/v1/reports/projects", { method: "POST", body: JSON.stringify(input) }),
@@ -86,6 +106,52 @@ export async function fetchPublicReports(): Promise<{ reports: PublicReport[]; p
   const res = await fetch("/api/public/reports", { cache: "no-store" });
   if (!res.ok) throw new Error(`Couldn't load the board (${res.status})`);
   return res.json();
+}
+
+/** Open per-tab comments on a public report (no sign-in). */
+export async function fetchPublicComments(number: number, pageId?: string): Promise<PublicReportComment[]> {
+  const qs = pageId ? `?pageId=${encodeURIComponent(pageId)}` : "";
+  const res = await fetch(`/api/public/reports/${number}/comments${qs}`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Couldn't load comments (${res.status})`);
+  const data = (await res.json()) as { comments?: PublicReportComment[] };
+  return data.comments ?? [];
+}
+
+/** Friction-free open comment post on a public report (no sign-in or name required). */
+export async function addPublicComment(number: number, input: CreateReportCommentInput): Promise<PublicReportComment> {
+  const res = await fetch(`/api/public/reports/${number}/comments`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => ({}))) as { comment?: PublicReportComment; error?: string };
+  if (!res.ok || !data.comment) throw new Error(data.error ?? `Couldn't post comment (${res.status})`);
+  return data.comment;
+}
+
+/** Image upload for pasting screenshots into a public comment (PNG/JPEG/GIF/WebP, max 5 MB). */
+export async function uploadPublicReportFile(
+  number: number,
+  file: File
+): Promise<{ url: string; name: string; contentType: string; markdown: string }> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`/api/public/reports/${number}/files`, { method: "POST", body: form });
+  const body = (await res.json().catch(() => ({}))) as {
+    url?: string;
+    name?: string;
+    contentType?: string;
+    markdown?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.url) throw new Error(body.error ?? `Upload failed (${res.status})`);
+  return {
+    url: body.url,
+    name: body.name ?? file.name,
+    contentType: body.contentType ?? file.type,
+    markdown: body.markdown ?? `![${body.name ?? file.name}](${body.url})`,
+  };
 }
 
 /** The shareable public page of one report. */

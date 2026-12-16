@@ -32,9 +32,16 @@ export interface ToolResult {
 
 export type ToolExecutor = (call: ToolCall) => Promise<ToolResult>;
 
+export interface AssistantImageInput {
+  mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  dataBase64: string;
+}
+
 export interface ToolLoopInput {
   system: string;
   userText: string;
+  /** Optional images pasted/attached by the user for multimodal vision. */
+  images?: AssistantImageInput[];
   tools: ToolSpec[];
   execute: ToolExecutor;
   /** Upper bound on model round-trips, to stop runaway loops. */
@@ -124,10 +131,11 @@ export type AssistantAction =
       previous: Array<TaskUndoFields & { taskId: string }>;
     }
   | {
-      /** A bug report or feature request; pageId for a tab change. */
-      type: "report_created" | "report_updated" | "report_page_added" | "report_page_updated";
+      /** A bug report or feature request; pageId for a tab or comment target. */
+      type: "report_created" | "report_updated" | "report_page_added" | "report_page_updated" | "report_comment_added";
       reportId: string;
       number: number;
-      pageId?: string;
+      pageId?: string | null;
+      commentId?: string;
       title: string;
     };

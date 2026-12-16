@@ -84,6 +84,36 @@ export interface ReportStatusEvent {
   at: string;
 }
 
+/**
+ * One comment in a report tab's flat thread.
+ * pageId is null for Overview, or a ReportPage id for an extra markdown tab.
+ */
+export interface ReportComment {
+  id: string;
+  /** null for the main Overview tab, otherwise a ReportPage id. */
+  pageId: string | null;
+  /** Markdown (supports inline uploaded images). */
+  body: string;
+  /** Display name for signed-in Orbit users or API actors; null for friction-free open comments. */
+  authorName: string | null;
+  /** Lowercased Orbit user email when posted by a signed-in team member, else null. */
+  authorEmail: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Public view of a comment: never exposes email addresses; masks emails and rewrites file links. */
+export interface PublicReportComment {
+  id: string;
+  pageId: string | null;
+  body: string;
+  authorName: string | null;
+  /** True when posted by a signed-in Orbit user. */
+  isTeam: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Report {
   id: string;
   /** Short running number shown as #12; never reused. */
@@ -124,6 +154,8 @@ export interface Report {
   pinnedPageId: string | null;
   /** Every stage it entered, oldest first: reported, then each move (moves back included). */
   timeline?: ReportStatusEvent[];
+  /** Number of comments per tab: key is "overview" or a page id. */
+  commentCounts?: Record<string, number>;
 }
 
 /** What the public notice board shows: no owners, reporter, source or emails. */
@@ -148,6 +180,8 @@ export interface PublicReport {
   pinnedPageId?: string | null;
   /** Only the tabs switched public, in order, masked like body. Missing means none. */
   pages?: PublicReportPage[];
+  /** Number of comments per public tab: key is "overview" or a public page id. */
+  commentCounts?: Record<string, number>;
 }
 
 /** A public tab on In the Works. */
@@ -266,6 +300,16 @@ export const updateReportPageSchema = z.object({
   isPublic: z.boolean().optional(),
 });
 
+export const createReportCommentSchema = z.object({
+  /** null or omitted targets Overview; otherwise a report_pages id (or exact tab title for API/AI). */
+  pageId: z.string().trim().min(1).max(120).nullable().optional(),
+  body: z.string().trim().min(1).max(10_000),
+});
+
+export const updateReportCommentSchema = z.object({
+  body: z.string().trim().min(1).max(10_000),
+});
+
 export const createReportProjectSchema = z.object({
   name: z.string().trim().min(1).max(80),
   color: z.string().max(32).optional(),
@@ -290,6 +334,8 @@ export type CreateReportInput = z.infer<typeof createReportSchema>;
 export type UpdateReportInput = z.infer<typeof updateReportSchema>;
 export type CreateReportPageInput = z.infer<typeof createReportPageSchema>;
 export type UpdateReportPageInput = z.infer<typeof updateReportPageSchema>;
+export type CreateReportCommentInput = z.infer<typeof createReportCommentSchema>;
+export type UpdateReportCommentInput = z.infer<typeof updateReportCommentSchema>;
 export type CreateReportProjectInput = z.infer<typeof createReportProjectSchema>;
 export type UpdateReportProjectInput = z.infer<typeof updateReportProjectSchema>;
 export type UpdateReportSettingsInput = z.infer<typeof updateReportSettingsSchema>;

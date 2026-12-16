@@ -19,8 +19,22 @@ export class AnthropicChatProvider implements ChatProvider {
     this.client = new Anthropic({ apiKey });
   }
 
-  async runToolLoop({ system, userText, tools, execute, maxSteps }: ToolLoopInput) {
-    const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: userText }];
+  async runToolLoop({ system, userText, images, tools, execute, maxSteps }: ToolLoopInput) {
+    const userContent: Anthropic.Beta.BetaMessageParam["content"] =
+      images && images.length > 0
+        ? [
+            { type: "text", text: userText },
+            ...images.map((img) => ({
+              type: "image" as const,
+              source: {
+                type: "base64" as const,
+                media_type: img.mediaType,
+                data: img.dataBase64,
+              },
+            })),
+          ]
+        : userText;
+    const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: userContent }];
     const toolDefs: Anthropic.Beta.BetaTool[] = tools.map((t) => ({
       name: t.name,
       description: t.description,

@@ -3,6 +3,7 @@ import type { Context } from "hono";
 import type { AppBindings } from "../env";
 import { MAX_AUDIO_BYTES, MAX_COMMAND_BYTES } from "../routes/assistant";
 import { MAX_ATTACHMENT_BYTES } from "../routes/attachments";
+import { MAX_PUBLIC_COMMENT_IMAGE_BYTES } from "../routes/public";
 import { MAX_SCREENSHOT_BYTES } from "../routes/reports";
 
 const KB = 1024;
@@ -21,6 +22,7 @@ export function bodyLimitFor(method: string, path: string): number {
   if (method === "POST" && path === "/api/v1/attachments") return MAX_ATTACHMENT_BYTES + FORM_OVERHEAD;
   // Screenshots also come as base64 JSON: a third bigger than the file.
   if (method === "POST" && path === "/api/v1/reports/files") return Math.ceil((MAX_SCREENSHOT_BYTES * 4) / 3) + FORM_OVERHEAD;
+  if (method === "POST" && /^\/api\/public\/reports\/\d+\/files$/.test(path)) return MAX_PUBLIC_COMMENT_IMAGE_BYTES + FORM_OVERHEAD;
   if (method === "POST" && (path === "/api/v1/assistant/voice" || path === "/api/v1/reports/transcribe")) {
     return MAX_AUDIO_BYTES + FORM_OVERHEAD;
   }
