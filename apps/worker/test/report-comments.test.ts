@@ -206,7 +206,7 @@ describe("report per-tab comments and assistant images", { skip }, () => {
     });
     const privTabId = (privTab.json as { page: { id: string } }).page.id;
 
-    // Anonymous visitor uploads a screenshot to paste in a public comment.
+    // Anonymous visitor uploads both a screenshot and a CSV file to attach to a public comment.
     const form = new FormData();
     form.append("file", new File([TINY_PNG], "screen.png", { type: "image/png" }));
     const upRes = await app.request(`/api/public/reports/${report.number}/files`, { method: "POST", body: form }, env);
@@ -215,14 +215,22 @@ describe("report per-tab comments and assistant images", { skip }, () => {
     assert.ok(uploaded.url.startsWith("/api/v1/reports/files/"));
     const fileId = uploaded.url.split("/")[5]!;
 
-    // File is NOT publicly readable before it is referenced by a public comment.
+    const csvForm = new FormData();
+    csvForm.append("file", new File(["sku,qty\nSKU043,0\n"], "orders.csv", { type: "text/csv" }));
+    const csvRes = await app.request(`/api/public/reports/${report.number}/files`, { method: "POST", body: csvForm }, env);
+    assert.equal(csvRes.status, 201);
+    const uploadedCsv = (await csvRes.json()) as { url: string; markdown: string; contentType: string };
+    assert.equal(uploadedCsv.contentType, "text/csv");
+    const csvId = uploadedCsv.url.split("/")[5]!;
+
+    // Files are NOT publicly readable before they are referenced by a public comment.
     const beforeRef = await app.request(`/api/public/report-files/${fileId}/screen.png`, { method: "GET" }, env);
     assert.equal(beforeRef.status, 404);
 
-    // Anonymous visitor posts a friction-free comment (no cookie, no name field) containing the image + an email.
+    // Anonymous visitor posts a friction-free comment (no cookie, no name field) containing both files + an email.
     const posted = await call("POST", `/api/public/reports/${report.number}/comments`, {
       cookie: false,
-      body: { body: `Seeing this too (contact ops@example.com)\n\n${uploaded.markdown}` },
+      body: { body: `Seeing this too (contact ops@example.com)\n\n${uploaded.markdown}\n\n${uploadedCsv.markdown}` },
     });
     assert.equal(posted.status, 201);
     const comment = (posted.json as {
@@ -232,11 +240,16 @@ describe("report per-tab comments and assistant images", { skip }, () => {
     assert.equal(comment.isTeam, false);
     assert.ok(!comment.body.includes("ops@example.com"), "email should be masked");
     assert.ok(comment.body.includes(`/api/public/report-files/${fileId}/screen.png`), "image URL should rewrite to public path");
+    assert.ok(comment.body.includes(`/api/public/report-files/${csvId}/orders.csv`), "CSV URL should rewrite to public path");
 
-    // Now the pasted image IS served publicly!
+    // Now the pasted image IS served inline and the CSV IS served as an attachment download!
     const afterRef = await app.request(`/api/public/report-files/${fileId}/screen.png`, { method: "GET" }, env);
     assert.equal(afterRef.status, 200);
     assert.equal(afterRef.headers.get("Content-Type"), "image/png");
+
+    const csvGet = await app.request(`/api/public/report-files/${csvId}/orders.csv`, { method: "GET" }, env);
+    assert.equal(csvGet.status, 200);
+    assert.ok(csvGet.headers.get("Content-Disposition")?.startsWith("attachment;"));
 
     // Public POST or GET targeting a private tab returns 404.
     const privPost = await call("POST", `/api/public/reports/${report.number}/comments`, {

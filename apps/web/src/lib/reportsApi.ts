@@ -130,7 +130,7 @@ export async function addPublicComment(number: number, input: CreateReportCommen
   return data.comment;
 }
 
-/** Image upload for pasting screenshots into a public comment (PNG/JPEG/GIF/WebP, max 5 MB). */
+/** File upload for pasting/attaching files into a public comment (any file type up to 10 MB). */
 export async function uploadPublicReportFile(
   number: number,
   file: File
@@ -146,11 +146,13 @@ export async function uploadPublicReportFile(
     error?: string;
   };
   if (!res.ok || !body.url) throw new Error(body.error ?? `Upload failed (${res.status})`);
+  const name = body.name ?? file.name;
+  const contentType = body.contentType ?? (file.type || "application/octet-stream");
   return {
     url: body.url,
-    name: body.name ?? file.name,
-    contentType: body.contentType ?? file.type,
-    markdown: body.markdown ?? `![${body.name ?? file.name}](${body.url})`,
+    name,
+    contentType,
+    markdown: body.markdown ?? (contentType.startsWith("image/") ? `![${name}](${body.url})` : `[📎 ${name}](${body.url})`),
   };
 }
 

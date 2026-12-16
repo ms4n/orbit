@@ -9,8 +9,7 @@ import { PRIVATE_FILE_PATH, ReportService, zodMessage } from "../services/report
 import { safeFileName } from "./attachments";
 import { FILE_TYPES, serveReportFile } from "./reports";
 
-export const MAX_PUBLIC_COMMENT_IMAGE_BYTES = 5 * 1024 * 1024;
-const PUBLIC_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+export const MAX_PUBLIC_COMMENT_FILE_BYTES = 10 * 1024 * 1024;
 
 /** Lightweight sliding-window limiter for open public comment/image posts. */
 const WINDOW_MS = 10 * 60 * 1000;
@@ -100,11 +99,11 @@ publicRoutes.post("/reports/:number/comments", async (c) => {
   return c.json({ comment }, 201);
 });
 
-/** Open image upload for pasting screenshots into a public comment (PNG/JPEG/GIF/WebP, max 5 MB). */
+/** Open file upload for pasting/attaching files into a public comment (any file type up to 10 MB; inline types magic-byte checked). */
 publicRoutes.post("/reports/:number/files", async (c) => {
   const number = parseNumber(c.req.param("number"));
   const bucket = c.env.FILES;
-  if (!bucket) return c.json({ error: "Image uploads need file storage (set S3_BUCKET)." }, 501);
+  if (!bucket) return c.json({ error: "File uploads need file storage (set S3_BUCKET)." }, 501);
   if (!checkPublicRate(`file:${clientIp(c)}`, 20)) {
     return c.json({ error: "Too many uploads right now. Try again in a few minutes." }, 429);
   }
@@ -113,20 +112,23 @@ publicRoutes.post("/reports/:number/files", async (c) => {
   }
   const form = await c.req.formData().catch(() => null);
   const file = form?.get("file");
-  if (!(file instanceof File)) return c.json({ error: "No image received (send multipart field `file`)." }, 400);
-  if (file.size === 0) return c.json({ error: "The image is empty." }, 400);
-  if (file.size > MAX_PUBLIC_COMMENT_IMAGE_BYTES) return c.json({ error: "Images can be up to 5 MB." }, 413);
+  if (!(file instanceof File)) return c.json({ error: "No file received (send multipart field `file`)." }, 400);
+  if (file.size === 0) return c.json({ error: "The file is empty." }, 400);
+  if (file.size > MAX_PUBLIC_COMMENT_FILE_BYTES) return c.json({ error: "Files can be up to 10 MB." }, 413);
 
   const bytes = new Uint8Array(await file.arrayBuffer());
-  if (bytes.length === 0) return c.json({ error: "The image is empty." }, 400);
-  if (bytes.length > MAX_PUBLIC_COMMENT_IMAGE_BYTES) return c.json({ error: "Images can be up to 5 MB." }, 413);
+  if (bytes.length === 0) return c.json({ error: "The file is empty." }, 400);
+  if (bytes.length > MAX_PUBLIC_COMMENT_FILE_BYTES) return c.json({ error: "Files can be up to 10 MB." }, 413);
 
-  const contentType = file.type.split(";")[0]!.trim().toLowerCase().replace("image/jpg", "image/jpeg");
-  const kind = PUBLIC_IMAGE_MIMES.has(contentType) ? FILE_TYPES[contentType] : undefined;
-  if (!kind) return c.json({ error: "Only PNG, JPEG, GIF, and WebP images are supported here." }, 415);
-  if (!kind.matches(bytes)) return c.json({ error: `The file's content isn't a ${kind.label} image.` }, 415);
+  let contentType = (file.type || "application/octet-stream").split(";")[0]!.trim().toLowerCase().replace("image/jpg", "image/jpeg");
+  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(contentType)) {
+    contentType = "application/octet-stream";
+  }
+  // Inline types (PNG, JPEG, GIF, WebP, PDF) must match their magic bytes; any other file type is served as a download.
+  const kind = FILE_TYPES[contentType];
+  if (kind && !kind.matches(bytes)) return c.json({ error: `The file's content isn't a ${kind.label} file.` }, 415);
 
-  const safeName = safeFileName(file.name || "image.png");
+  const safeName = safeFileName(file.name || "file");
   const id = crypto.randomUUID();
   await bucket.put(`reports/${id}/${safeName}`, bytes, {
     contentType,
@@ -135,7 +137,8 @@ publicRoutes.post("/reports/:number/files", async (c) => {
   // Stored under the canonical private path so ReportPanel renders it natively and
   // public comments automatically rewrite + authorize it via isPublicFile().
   const url = `${PRIVATE_FILE_PATH}${id}/${encodeURIComponent(safeName).replace(/\(/g, "%28").replace(/\)/g, "%29")}`;
-  return c.json({ url, name: safeName, contentType, markdown: `![${safeName}](${url})` }, 201);
+  const markdown = contentType.startsWith("image/") ? `![${safeName}](${url})` : `[📎 ${safeName}](${url})`;
+  return c.json({ url, name: safeName, contentType, markdown }, 201);
 });
 
 /** A screenshot, only while a report on the public board, a public tab, or a public comment links to it. */

@@ -2,20 +2,20 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } fro
 import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import type { PublicReport, PublicReportComment, Report, ReportComment, ReportUser, ReportsPayload } from "@orbit/shared";
 import { MarkdownView } from "./editor/MarkdownView";
-import { AttachImageButton, ImageStrip, dragHasFiles, imagesFromTransfer, useImageDraft } from "./ImageAttachments";
+import { AttachImageButton, ImageStrip, dragHasFiles, filesFromTransfer, pasteIsOnlyFiles, useImageDraft } from "./ImageAttachments";
 import { formatIST } from "./ReportTimeline";
 import { Segmented, cn } from "./ui";
 import { ArrowUp, Loader2, MessageCircle, Pencil, Trash2 } from "./ui/Icon";
 import { REPORTS_KEY, REPORT_COMMENTS_KEY } from "../hooks/useReports";
 import { haptic } from "../lib/haptics";
-import { imageMarkdown, type DraftImage } from "../lib/drafts";
+import { attachmentMarkdown, type DraftImage } from "../lib/drafts";
 import { addPublicComment, fetchPublicComments, reportsApi, uploadPublicReportFile } from "../lib/reportsApi";
 
 /**
  * Flat, per-tab comment threads on a report: Overview and each markdown tab
  * has its own chronological list (no nested replies). Internal threads are
  * for Orbit users; public ones are open on In the Works with no sign-in and
- * no name field. Drafts (text and images) are kept on this device per tab,
+ * no name field. Drafts (text and files) are kept on this device per tab,
  * so switching tabs, closing the sheet or a failed post never loses them.
  */
 
@@ -26,6 +26,8 @@ const PUBLIC_BOARD_KEY = ["orbit", "public-board"] as const;
 const MAX_BODY = 10_000;
 /** The composer grows to this many 20px lines, then scrolls. */
 const COMPOSER_MAX_LINES = 6;
+/** Files one comment can carry: screenshots, PDFs, logs, sheets, anything up to 10 MB each. */
+const COMPOSER_MAX_FILES = 8;
 const pageIdFor = (tabKey: string) => (tabKey === OVERVIEW_TAB ? null : tabKey);
 
 /** A comment as either thread shows it. */
@@ -313,9 +315,9 @@ function CommentItem({
 }
 
 /**
- * One line that grows: an image button on the left, Send on the right, and
- * pasted, dropped or picked images in one sideways row above the text. The
- * draft (text and uploaded images) is saved on this device as it changes and
+ * One line that grows: an attach button on the left, Send on the right, and
+ * pasted, dropped or picked files (any type, several at once) in one sideways
+ * row above the text. The draft (text and uploaded files) is saved on this device as it changes and
  * only cleared once the post worked; a failed post keeps it all with a retry.
  */
 function CommentComposer({
@@ -337,6 +339,8 @@ function CommentComposer({
     upload,
     store: "local",
     draftKey,
+    accept: "all",
+    max: COMPOSER_MAX_FILES,
     onError: (message) => setError({ message, canRetry: false }),
   });
 
@@ -345,16 +349,17 @@ function CommentComposer({
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
-    const max = 20 * COMPOSER_MAX_LINES + 12;
+    // 20px lines plus the textarea's padding (py-2 on phones, py-1.5 otherwise).
+    const max = 20 * COMPOSER_MAX_LINES + (compact ? 16 : 12);
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-  }, [draft.text]);
+  }, [compact, draft.text]);
 
   const canPost = (draft.text.trim().length > 0 || draft.ready.length > 0) && !draft.uploading && !posting;
 
   const submit = async () => {
     if (!canPost) return;
-    const body = [draft.text.trim(), ...draft.ready.map(imageMarkdown)].filter(Boolean).join("\n\n");
+    const body = [draft.text.trim(), ...draft.ready.map(attachmentMarkdown)].filter(Boolean).join("\n\n");
     if (body.length > MAX_BODY) {
       setError({ message: "That's over 10,000 characters. Trim it a little and send again.", canRetry: false });
       return;
@@ -392,7 +397,7 @@ function CommentComposer({
         }}
         onDrop={(e) => {
           setDragOver(false);
-          const files = imagesFromTransfer(e.dataTransfer);
+          const files = filesFromTransfer(e.dataTransfer);
           if (files.length === 0) return;
           e.preventDefault();
           draft.addFiles(files);
@@ -405,6 +410,7 @@ function CommentComposer({
         <ImageStrip images={draft.images} onRemove={draft.remove} className="pl-1.5 pr-1 pt-0.5" />
         <div className="flex items-end gap-1">
           <AttachImageButton
+            accept="all"
             onFiles={draft.addFiles}
             disabled={posting}
             className={compact ? "w-9 h-9" : "w-8 h-8"}
@@ -417,16 +423,18 @@ function CommentComposer({
             value={draft.text}
             disabled={posting}
             aria-label="Add a comment"
-            placeholder="Add an update or paste an image…"
+            // Short enough to sit on one line in a 390px phone sheet.
+            placeholder={compact ? "Comment or paste files…" : "Add a comment or paste files…"}
             enterKeyHint={compact ? "enter" : "send"}
             onChange={(e) => {
               draft.setText(e.target.value);
               if (error && !error.canRetry) setError(null);
             }}
             onPaste={(e) => {
-              const files = imagesFromTransfer(e.clipboardData);
+              const files = filesFromTransfer(e.clipboardData);
               if (files.length === 0) return;
-              if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+              // Only files (or just their names): attach them and paste no text.
+              if (pasteIsOnlyFiles(e.clipboardData, files)) e.preventDefault();
               draft.addFiles(files);
             }}
             onKeyDown={(e) => {
@@ -436,10 +444,13 @@ function CommentComposer({
               e.preventDefault();
               void submit();
             }}
-            // 16px on phones, so iOS Safari doesn't zoom into the field.
+            // The text is 16px on phones, so iOS Safari never zooms into the field; the
+            // hint is smaller and stays on one line. Its 20px line and the padding keep it
+            // centred on the attach and Send buttons (36px on phones, 32px otherwise).
             className={cn(
-              "flex-1 min-w-0 py-1.5 px-0.5 resize-none bg-transparent leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none disabled:opacity-60",
-              compact ? "text-[16px] py-2" : "text-[13.5px] max-md:text-[16px]"
+              "flex-1 min-w-0 px-0.5 resize-none bg-transparent leading-5 text-[var(--text-primary)] outline-none disabled:opacity-60",
+              "placeholder:text-[var(--text-tertiary)] placeholder:text-[13.5px] md:placeholder:text-[13px] placeholder:leading-5 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis",
+              compact ? "py-2 text-[16px]" : "py-1.5 text-[13.5px] max-md:text-[16px]"
             )}
           />
           <button
@@ -447,8 +458,8 @@ function CommentComposer({
             data-haptic
             onClick={() => void submit()}
             disabled={!canPost}
-            aria-label={posting ? "Posting" : draft.uploading ? "Uploading images" : "Post comment"}
-            title={draft.uploading ? "Waiting for the images to upload" : "Post"}
+            aria-label={posting ? "Posting" : draft.uploading ? "Uploading files" : "Post comment"}
+            title={draft.uploading ? "Waiting for the files to upload" : "Post"}
             className={cn(
               "shrink-0 rounded-full inline-flex items-center justify-center bg-[var(--accent-primary)] text-[var(--accent-contrast)] disabled:opacity-30 cursor-pointer disabled:cursor-default touch-manipulation active:scale-[0.94] transition-transform",
               compact ? "w-9 h-9" : "w-8 h-8"

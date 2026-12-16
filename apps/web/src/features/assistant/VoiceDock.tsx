@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useMotionValueEvent, useSpring, useTransform } from "motion/react";
 import { haptic } from "../../lib/haptics";
 import { overrideThemeColor } from "../../lib/themeColor";
-import { ArrowUp, ImagePlus, Loader2, Mic, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
-import { ImageStrip, dragHasFiles, imagesFromTransfer, useImageDraft } from "../../components/ImageAttachments";
+import { ArrowUp, Loader2, Mic, Paperclip, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
+import { ImageStrip, MAX_IMAGES, dragHasFiles, filesFromTransfer, pasteIsOnlyFiles, useImageDraft } from "../../components/ImageAttachments";
 import { reportsApi } from "../../lib/reportsApi";
 import { sendCommand, sendVoice, type AssistantResult } from "./api";
 import { classifyMicError, micSettingsSteps, requestMic, type MicProblem } from "./micPermission";
@@ -32,7 +32,7 @@ const TYPE_MAX_LINES = 8;
 /** The textarea's py-1.5, top and bottom: scrollHeight and its border-box height include it. */
 const TYPE_PAD_Y_PX = 12;
 
-/** The typing box's draft (text and uploaded images), kept for this browser tab. */
+/** The typing box's draft (text and uploaded files), kept for this browser tab. */
 const TYPE_DRAFT_KEY = "orbit_dock_draft";
 
 /** How a command ended: worked, failed, or cancelled on purpose. */
@@ -179,16 +179,19 @@ export function VoiceDock({
     if (b) bubbleTimer.current = window.setTimeout(() => setBubble(null), ms);
   }, []);
 
-  // The typing box's text and images: saved as they change, cleared only once a command worked.
+  // The typing box's text and files: saved as they change, cleared only once a command worked.
+  // Any file type (screenshots, PDFs, CSVs, logs), up to the 4 a command takes.
   const draft = useImageDraft({
     upload: reportsApi.uploadFile,
     store: "session",
     draftKey: TYPE_DRAFT_KEY,
+    accept: "all",
+    max: MAX_IMAGES,
     onError: (message) => showBubble({ kind: "error", text: message }, 6000),
   });
   const { text, setText } = draft;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  /** The photo picker is open: the field's blur then doesn't close the box. */
+  /** The file picker is open: the field's blur then doesn't close the box. */
   const picking = useRef(false);
   const [dragOver, setDragOver] = useState(false);
   const addImages = useCallback(
@@ -430,7 +433,7 @@ export function VoiceDock({
   const canSend = (text.trim().length > 0 || draft.ready.length > 0) && !draft.uploading;
 
   /**
-   * Sends the typed command with its images. The draft stays until the
+   * Sends the typed command with its files. The draft stays until the
    * command worked: a failure or a cancel brings the box back exactly as it
    * was, with the same report attached, ready to retry.
    */
@@ -441,7 +444,7 @@ export function VoiceDock({
     setTyping(false);
     const reportId = attached?.id;
     const outcome = await run((signal) =>
-      sendCommand(value, signal, undefined, undefined, reportId, images.length ? images.map(({ url, name, contentType }) => ({ url, name, contentType })) : undefined)
+      sendCommand(value, signal, undefined, undefined, reportId, images.length ? images.map(({ url, name, contentType }) => ({ url, name, contentType: contentType || "application/octet-stream" })) : undefined)
     );
     if (outcome === "ok") {
       draft.clear();
@@ -617,7 +620,6 @@ export function VoiceDock({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
         multiple
         hidden
         tabIndex={-1}
@@ -848,7 +850,7 @@ export function VoiceDock({
                     e.preventDefault();
                     void submitText();
                   }}
-                  // Screenshots dropped on the box attach to the command.
+                  // Files dropped on the box (screenshots, PDFs, logs) attach to the command.
                   onDragOver={(e) => {
                     if (!dragHasFiles(e.dataTransfer)) return;
                     e.preventDefault();
@@ -860,7 +862,7 @@ export function VoiceDock({
                   }}
                   onDrop={(e) => {
                     setDragOver(false);
-                    const files = imagesFromTransfer(e.dataTransfer);
+                    const files = filesFromTransfer(e.dataTransfer);
                     if (files.length === 0) return;
                     e.preventDefault();
                     addImages(files);
@@ -871,14 +873,14 @@ export function VoiceDock({
                   exit={{ opacity: 0, y: 6, scale: 0.97 }}
                   transition={SPRING}
                 >
-                  {/* Images ride along in one sideways row at the top; no row at all without them. */}
+                  {/* Files ride along in one sideways row at the top; no row at all without them. */}
                   <ImageStrip images={draft.images} onRemove={draft.remove} className="pl-1.5 pr-1 pt-0.5" />
                   <div className="flex items-end gap-1">
                     <button
                       type="button"
                       data-haptic
-                      aria-label="Add images"
-                      title="Add images (or paste or drop them)"
+                      aria-label="Attach files"
+                      title="Attach files (or paste or drop)"
                       // Keeps the field focused, so the box doesn't close before the picker opens.
                       onPointerDown={(e) => e.preventDefault()}
                       onClick={() => {
@@ -888,7 +890,7 @@ export function VoiceDock({
                       }}
                       className="w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation transition-colors"
                     >
-                      <ImagePlus className="w-4 h-4 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.6} />
+                      <Paperclip className="w-4 h-4 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.6} />
                     </button>
                     <textarea
                       ref={inputRef}
@@ -899,10 +901,10 @@ export function VoiceDock({
                         picking.current = false;
                       }}
                       onPaste={(e) => {
-                        const files = imagesFromTransfer(e.clipboardData);
+                        const files = filesFromTransfer(e.clipboardData);
                         if (files.length === 0) return;
-                        // An image with no text: attach it instead of pasting nothing.
-                        if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+                        // Only files (or just their names): attach them and paste no text.
+                        if (pasteIsOnlyFiles(e.clipboardData, files)) e.preventDefault();
                         addImages(files);
                       }}
                       onKeyDown={(e) => {
@@ -919,7 +921,7 @@ export function VoiceDock({
                         }
                       }}
                       onBlur={() => {
-                        // Anything typed or attached keeps the box open; the photo picker doesn't close it either.
+                        // Anything typed or attached keeps the box open; the file picker doesn't close it either.
                         if (picking.current || draft.hasContent) return;
                         setTyping(false);
                       }}
@@ -927,15 +929,16 @@ export function VoiceDock({
                       aria-label="Type a command"
                       enterKeyHint="send"
                       // 16px on phones: iOS Safari zooms the page into any focused field under 16px.
-                      // The 20px line stays as is: the grow-with-text math above is measured in it.
-                      // A long Reports hint stays on one line with an ellipsis instead of clipping.
-                      className="flex-1 min-w-0 py-1.5 pl-0.5 resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none"
+                      // The hint is smaller (13.5px, 13px on desktop) and stays on one line with an
+                      // ellipsis. The 20px line and py-1.5 stay as is: the grow-with-text math above
+                      // is measured in them; on phones mb-0.5 centres the 32px field on the 36px buttons.
+                      className="flex-1 min-w-0 py-1.5 pl-0.5 max-md:mb-0.5 resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:text-[13.5px] md:placeholder:text-[13px] placeholder:leading-5 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none"
                     />
                     <button
                       type="submit"
                       data-haptic
-                      aria-label={draft.uploading ? "Uploading images" : "Send"}
-                      title={draft.uploading ? "Waiting for the images to upload" : "Send"}
+                      aria-label={draft.uploading ? "Uploading files" : "Send"}
+                      title={draft.uploading ? "Waiting for the files to upload" : "Send"}
                       disabled={!canSend}
                       className="w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center bg-[var(--accent-primary)] text-[var(--accent-contrast)] disabled:opacity-30 cursor-pointer disabled:cursor-default touch-manipulation active:scale-[0.94] transition-transform"
                     >

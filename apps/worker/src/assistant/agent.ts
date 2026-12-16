@@ -106,7 +106,7 @@ export async function runAssistant(
           .map((a) => (a.contentType.startsWith("image/") ? `- ![${a.name}](${a.url})` : `- [${a.name}](${a.url})`))
           .join("\n")}]`
       : "";
-  const userText = `${req.text.trim() || "Attached image(s)."}${attachmentLines}`;
+  const userText = `${req.text.trim() || "Attached file(s)."}${attachmentLines}`;
 
   const { reply } = await chat.runToolLoop({
     system: buildSystemPrompt({

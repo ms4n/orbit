@@ -4,6 +4,7 @@ import { NotesToolbar, insertAttachment, type UploadFn } from "./NotesToolbar";
 import { QuickInsertRail, insertRich, insertSourceBlock, sourceSnippet, type QuickInsertKind } from "./QuickInsert";
 import { isImage, uploadAttachment } from "./attachments";
 import { Plus } from "../ui/Icon";
+import { filesFromTransfer } from "../ImageAttachments";
 import { cn } from "../ui";
 import { useStoredHeight } from "./useStoredHeight";
 import { haptic } from "../../lib/haptics";
@@ -140,7 +141,7 @@ export function NotesEditor({ value, onChange, upload, autoHeight = false, place
       // Plain-text paste (no HTML on the clipboard) keeps its blank lines.
       clipboardTextParser: (text, _context, _plain, view) => textToParagraphs(text, view),
       handleDrop: (view, event, _slice, moved) => {
-        const files = Array.from(event.dataTransfer?.files ?? []);
+        const files = filesFromTransfer(event.dataTransfer);
         if (moved || files.length === 0 || !editorRef.current) return false;
         event.preventDefault();
         const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
@@ -148,7 +149,7 @@ export function NotesEditor({ value, onChange, upload, autoHeight = false, place
         return true;
       },
       handlePaste: (_view, event) => {
-        const files = Array.from(event.clipboardData?.files ?? []);
+        const files = filesFromTransfer(event.clipboardData);
         if (files.length === 0 || !editorRef.current) return false;
         event.preventDefault();
         void uploadAll(editorRef.current, files);
@@ -161,23 +162,35 @@ export function NotesEditor({ value, onChange, upload, autoHeight = false, place
   const editorRef = useRef<Editor | null>(editor);
   editorRef.current = editor;
 
+  /**
+   * Uploads and inserts files one after another, in order. Only the first goes
+   * to the drop point; the rest follow it from the caret, so several files
+   * don't land on the same spot. One that fails doesn't stop the others.
+   */
   const uploadAll = async (e: Editor, files: File[], pos?: number) => {
     setError(null);
     setUploading(true);
+    const failed: string[] = [];
+    let lastError = "";
     try {
-      for (const f of files) {
-        if (sourceRef.current !== null) {
-          const up = await (uploadRef.current ?? uploadAttachment)(f);
-          insertIntoSource(attachmentMarkdown(up));
-        } else {
-          await insertAttachment(e, f, pos, uploadRef.current);
+      for (const [i, f] of files.entries()) {
+        try {
+          if (sourceRef.current !== null) {
+            const up = await (uploadRef.current ?? uploadAttachment)(f);
+            insertIntoSource(attachmentMarkdown(up));
+          } else {
+            await insertAttachment(e, f, i === 0 ? pos : undefined, uploadRef.current);
+          }
+        } catch (err) {
+          failed.push(f.name || "A file");
+          lastError = err instanceof Error && err.message ? err.message : "Upload failed.";
         }
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload failed.");
     } finally {
       setUploading(false);
     }
+    if (failed.length === 1) setError(files.length === 1 ? lastError : `${failed[0]} didn't upload: ${lastError}`);
+    else if (failed.length > 1) setError(`${failed.length} files didn't upload: ${lastError}`);
   };
 
   // ---- Raw Markdown source -------------------------------------------------
@@ -362,15 +375,15 @@ export function NotesEditor({ value, onChange, upload, autoHeight = false, place
               spellCheck={false}
               aria-label="Markdown source"
               placeholder={"## Section\n- dashed item\n- [ ] checklist item"}
-              // Screenshots pasted or dropped into the source upload too.
+              // Files pasted or dropped into the source (any type, several at once) upload too.
               onPaste={(e) => {
-                const files = Array.from(e.clipboardData.files);
+                const files = filesFromTransfer(e.clipboardData);
                 if (files.length === 0) return;
                 e.preventDefault();
                 void uploadAll(editor, files);
               }}
               onDrop={(e) => {
-                const files = Array.from(e.dataTransfer.files);
+                const files = filesFromTransfer(e.dataTransfer);
                 if (files.length === 0) return;
                 e.preventDefault();
                 void uploadAll(editor, files);

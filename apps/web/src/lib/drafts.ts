@@ -5,6 +5,7 @@
  * survive a reload. Storage can be missing or full: then drafts just aren't kept.
  */
 
+/** One uploaded attachment in a draft: an image or any other file. */
 export interface DraftImage {
   url: string;
   name: string;
@@ -68,9 +69,16 @@ export function clearDraft(kind: DraftStore, key: string) {
   }
 }
 
-/** Markdown for an uploaded image, as it goes into a comment or command. */
-export function imageMarkdown(image: DraftImage): string {
-  if (image.markdown) return image.markdown;
-  const name = image.name.replace(/[[\]]/g, "");
-  return `![${name}](${image.url})`;
+/** Anything a browser can show inline as a picture. */
+export const isImageType = (contentType: string | undefined) => !!contentType && contentType.startsWith("image/");
+
+/**
+ * Markdown for an uploaded file, as it goes into a comment or command: an
+ * image inline, anything else as a 📎 link (shown as a file chip), the same
+ * as the notes editor writes them.
+ */
+export function attachmentMarkdown(file: DraftImage): string {
+  if (file.markdown) return file.markdown;
+  const name = file.name.replace(/[[\]]/g, "") || "file";
+  return isImageType(file.contentType) ? `![${name}](${file.url})` : `[📎 ${name}](${file.url})`;
 }

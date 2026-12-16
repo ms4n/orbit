@@ -121,7 +121,12 @@ assistantRoutes.post(
       images,
       reports: reportsContext(c, reportId),
     });
-    return c.json({ transcript: text || (attachments?.length ? `Attached ${attachments.length === 1 ? "image" : `${attachments.length} images`}` : ""), ...result });
+    const allImages = Boolean(attachments?.length && attachments.every((a) => a.contentType.startsWith("image/")));
+    const kind = allImages ? "image" : "file";
+    const fallbackTranscript = attachments?.length
+      ? `Attached ${attachments.length === 1 ? kind : `${attachments.length} ${kind}s`}`
+      : "";
+    return c.json({ transcript: text || fallbackTranscript, ...result });
   }
 );
 
