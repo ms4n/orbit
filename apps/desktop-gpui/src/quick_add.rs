@@ -1,40 +1,133 @@
-//! Quick add from anywhere: a floating card over whatever app is in front,
-//! like the Tauri app's panel. It is a non-activating panel, so Orbit's main
-//! window stays where it is. It parses the line like Quick Capture and saves
-//! through the main window's task queue, offline included.
+//! Quick add from anywhere: a floating glass card over whatever app is in
+//! front. Enter hands the text to the assistant, which decides whether it is
+//! a task, a bug report, a feature request or a note on a report. Cmd+Enter
+//! adds a plain task through the local parser, instantly and offline too.
+//! It is a non-activating panel, so Orbit's main window stays where it is.
 use super::*;
-use dialogs::quick::{check, parse, suggestions};
+use dialogs::quick::{check, parse};
+use gpui_component::input::{Textarea, TextareaState};
 
-// The window is exactly the card: the web QuickCaptureModal's bare card
-// (surface-z4, 14 px corners) as the Tauri panel showed it.
+// The window is exactly the card and follows its height.
 const WIDTH: f32 = 560.;
-const HEIGHT: f32 = 112.;
+const HEIGHT: f32 = 84.;
 const RADIUS: f32 = 14.;
+const CLOSE_AFTER: Duration = Duration::from_millis(2500);
+
+enum Stage {
+    Idle,
+    Working,
+    /// The assistant answered without changing anything: show its words.
+    Reply(String),
+    Done(Outcome),
+}
+
+struct Outcome {
+    line: String,
+    open: Option<Target>,
+    undo: Option<Target>,
+}
+
+#[derive(Clone)]
+enum Target {
+    Task(String),
+    Report(String),
+}
 
 pub struct QuickAdd {
     orbit: WeakEntity<Orbit>,
-    input: Entity<InputState>,
-    dismissed: HashSet<String>,
-    project: Option<String>,
-    picker: bool,
+    main: AnyWindowHandle,
+    input: Entity<TextareaState>,
+    stage: Stage,
     error: Option<String>,
+    hovered: bool,
     was_active: bool,
 }
 
+/// "Today", "Tomorrow" or "Thu 18 Dec" for a scheduled date.
+pub(crate) fn day_label(date: &str, today: chrono::NaiveDate) -> Option<String> {
+    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    Some(match (day - today).num_days() {
+        0 => "Today".into(),
+        1 => "Tomorrow".into(),
+        -1 => "Yesterday".into(),
+        _ => day.format("%a %-d %b").to_string(),
+    })
+}
+
+/// One confirmation line for what the assistant did, with what Open and
+/// Undo act on. None when it changed nothing.
+fn outcome(reply: &Value, today: chrono::NaiveDate) -> Option<Outcome> {
+    let actions = items(reply, "actions");
+    let first = actions.first()?;
+    let title = s(first, "title");
+    let kind = s(first, "type");
+    let task = first["taskId"].as_str().map(|id| Target::Task(id.into()));
+    let report = first["reportId"].as_str().map(|id| Target::Report(id.into()));
+    let mut line = match kind.as_str() {
+        "created" => format!("Task added: {title}"),
+        "updated" => format!("Task updated: {title}"),
+        "completed" => format!("Completed: {title}"),
+        "deleted" => format!("Deleted: {title}"),
+        "project_created" => format!("Project added: {title}"),
+        "report_created" => format!("Report filed (private): {title}"),
+        "report_updated" => format!("Report updated: {title}"),
+        "report_page_added" | "report_page_updated" => format!("Report notes saved: {title}"),
+        _ => title.clone(),
+    };
+    if kind == "report_created"
+        && let Some(n) = first["number"].as_i64()
+    {
+        line = format!("Report #{n} filed (private): {title}");
+    }
+    if let Some(day) = first["scheduledDate"]
+        .as_str()
+        .and_then(|d| day_label(d, today))
+    {
+        line.push_str(&format!(" · {day}"));
+    }
+    if actions.len() > 1 {
+        line.push_str(&format!(" (+{} more)", actions.len() - 1));
+    }
+    let undo = match kind.as_str() {
+        "created" => task.clone(),
+        "report_created" => report.clone(),
+        _ => None,
+    };
+    let open = if kind == "deleted" { None } else { task.or(report) };
+    Some(Outcome { line, open, undo })
+}
+
 impl QuickAdd {
-    fn new(orbit: WeakEntity<Orbit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        orbit: WeakEntity<Orbit>,
+        main: AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("New task…  #project, @label, p1–p4, tom, due:fri, 15m, !waiting")
+            TextareaState::new(window, cx)
+                .auto_grow(1, 4)
+                .submit_on_enter(true)
+                .placeholder("Add anything… a task, a bug, an idea")
         });
         cx.subscribe_in(
             &input,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.save(window, cx),
+                InputEvent::PressEnter { secondary, shift } if !shift => {
+                    if *secondary {
+                        this.plain(None, window, cx)
+                    } else {
+                        this.smart(window, cx)
+                    }
+                }
                 InputEvent::Change => {
-                    this.error = None;
-                    cx.notify()
+                    if this.error.take().is_some() || matches!(this.stage, Stage::Reply(_)) {
+                        if matches!(this.stage, Stage::Reply(_)) {
+                            this.stage = Stage::Idle
+                        }
+                        cx.notify()
+                    }
                 }
                 _ => {}
             },
@@ -53,59 +146,178 @@ impl QuickAdd {
         .detach();
         Self {
             orbit,
+            main,
             input,
-            dismissed: HashSet::new(),
-            project: None,
-            picker: false,
+            stage: Stage::Idle,
             error: None,
+            hovered: false,
             was_active: window.is_window_active(),
         }
     }
 
-    /// The projects and labels the parser matches against.
-    fn catalog(&self, cx: &App) -> Value {
-        self.orbit
-            .upgrade()
-            .map(|o| {
-                let data = &o.read(cx).data;
-                json!({"projects":items(data,"projects"),"labels":items(data,"labels")})
-            })
-            .unwrap_or(Value::Null)
+    fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().trim().to_string()
     }
 
-    fn parsed(&self, catalog: &Value, cx: &App) -> capture::Parsed {
-        let text = self.input.read(cx).value().to_string();
-        parse(catalog, &text, &self.dismissed, self.project.clone(), None)
-    }
-
-    fn insert(&mut self, insert: String, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.input.read(cx).value().to_string();
-        let tail = raw.rsplit(char::is_whitespace).next().unwrap_or_default();
-        let start = raw.len() - tail.len();
-        self.input.update(cx, |i, cx| {
-            i.set_value(format!("{}{insert}", &raw[..start]), window, cx);
-            i.focus(window, cx)
-        });
-        cx.notify()
-    }
-
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(orbit) = self.orbit.upgrade() else {
-            return window.remove_window();
-        };
+    fn signed_in(&mut self, cx: &mut Context<Self>) -> Option<Entity<Orbit>> {
+        let orbit = self.orbit.upgrade()?;
         if orbit.read(cx).data.is_null() {
-            self.error = Some("Sign in to Orbit first.".into());
-            return cx.notify();
+            self.error = Some("Sign in to Orbit first: press ⌥O to open it.".into());
+            cx.notify();
+            return None;
         }
-        let parsed = self.parsed(&self.catalog(cx), cx);
+        Some(orbit)
+    }
+
+    /// Enter: the assistant decides what the text is.
+    fn smart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        if text.is_empty() || matches!(self.stage, Stage::Working) {
+            return;
+        }
+        let Some(orbit) = self.signed_in(cx) else {
+            return;
+        };
+        let api = orbit.read(cx).account_api();
+        self.stage = Stage::Working;
+        self.error = None;
+        self.input.update(cx, |i, cx| i.set_disabled(true, cx));
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { audio::command(api, text) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.input.update(cx, |i, cx| i.set_disabled(false, cx));
+                match result {
+                    Ok(reply) => {
+                        if let Some(orbit) = this.orbit.upgrade() {
+                            orbit.update(cx, |app, cx| app.refresh(cx))
+                        }
+                        match outcome(&reply, chrono::Local::now().date_naive()) {
+                            Some(done) => this.finish(done, window, cx),
+                            None => {
+                                let words = s(&reply, "reply");
+                                this.stage = Stage::Reply(if words.is_empty() {
+                                    "Nothing to add from that.".into()
+                                } else {
+                                    words
+                                });
+                                this.input.update(cx, |i, cx| i.focus(window, cx));
+                                cx.notify()
+                            }
+                        }
+                    }
+                    // Not configured (503), offline or failed: never lose the text.
+                    Err(_) => this.plain(Some("Added as a task (AI unavailable)"), window, cx),
+                }
+            });
+        })
+        .detach()
+    }
+
+    /// Cmd+Enter, or the fallback: the local parser, through the task queue.
+    fn plain(&mut self, note: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(orbit) = self.signed_in(cx) else {
+            self.stage = Stage::Idle;
+            return;
+        };
+        let text = self.input.read(cx).value().to_string();
+        let data = orbit.read(cx).data.clone();
+        let catalog = json!({"projects":items(&data,"projects"),"labels":items(&data,"labels")});
+        let parsed = parse(&catalog, &text, &HashSet::new(), None, None);
         if let Err(message) = check(&parsed) {
+            self.stage = Stage::Idle;
             self.error = Some(message.into());
             return cx.notify();
         }
+        let title = s(&parsed.body, "title");
+        let day = parsed.body["scheduledDate"]
+            .as_str()
+            .and_then(|d| day_label(d, chrono::Local::now().date_naive()));
         orbit.update(cx, |app, cx| {
-            app.mutate("POST", "/api/v1/tasks", parsed.body, cx);
-            app.toast("Task added", cx)
+            app.mutate("POST", "/api/v1/tasks", parsed.body, cx)
         });
+        let line = match (note, day) {
+            (Some(note), _) => note.to_string(),
+            (None, Some(day)) => format!("Task added: {title} · {day}"),
+            (None, None) => format!("Task added: {title}"),
+        };
+        self.finish(
+            Outcome {
+                line,
+                open: None,
+                undo: None,
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// Shows the result, then closes unless the pointer rests on the card.
+    fn finish(&mut self, done: Outcome, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = Stage::Done(done);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            Timer::after(CLOSE_AFTER).await;
+            loop {
+                let Ok(hovered) = this.update(cx, |this, _| this.hovered) else {
+                    return;
+                };
+                if !hovered {
+                    break;
+                }
+                Timer::after(Duration::from_millis(400)).await;
+            }
+            let _ = this.update_in(cx, |_, window, _| window.remove_window());
+        })
+        .detach()
+    }
+
+    /// Brings Orbit forward on the task, or on the report's board with it open.
+    fn open(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(orbit) = self.orbit.upgrade() {
+            orbit.update(cx, |app, cx| match target {
+                Target::Task(id) => {
+                    app.navigate("all".into(), cx);
+                    app.select(Some(id), cx)
+                }
+                Target::Report(id) => {
+                    // The assistant files bugs unless it says otherwise; the
+                    // board is right once the reports reload.
+                    let kind = app.report(&id).map_or("bug".into(), |r| s(r, "type"));
+                    app.navigate(format!("reports:{kind}"), cx);
+                    app.reports.open = Some(id);
+                    app.load_reports(true, cx)
+                }
+            });
+        }
+        cx.activate(true);
+        let _ = self.main.update(cx, |_, w, _| w.activate_window());
+        window.remove_window()
+    }
+
+    /// Takes back what the assistant created: the task goes to the trash,
+    /// the report is deleted.
+    fn undo(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(orbit) = self.orbit.upgrade() {
+            orbit.update(cx, |app, cx| match target {
+                Target::Task(id) => {
+                    app.mutate("DELETE", &format!("/api/v1/tasks/{id}"), Value::Null, cx);
+                    app.toast("Quick add undone", cx)
+                }
+                Target::Report(id) => {
+                    let api = app.account_api();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = api.request("DELETE", &format!("/api/v1/reports/{id}"), Value::Null);
+                        })
+                        .detach();
+                    app.toast("Quick add undone", cx)
+                }
+            });
+        }
         window.remove_window()
     }
 }
@@ -116,136 +328,78 @@ impl Render for QuickAdd {
             return div().into_any_element();
         };
         let p = orbit.read(cx).palette(cx);
-        let catalog = self.catalog(cx);
-        let result = self.parsed(&catalog, cx);
-        let projects = items(&catalog, "projects");
-        let selected = projects
-            .iter()
-            .find(|t| t["id"] == result.body["projectId"]);
-        let mut card = col().gap_2().px_4().pt_4().pb(px(10.)).child(
-            Input::new(&self.input)
-                .appearance(false)
-                .text_size(px(15.))
-                .px_0(),
-        );
-        let hints = suggestions(&catalog, &self.input.read(cx).value());
-        if !hints.is_empty() {
-            card = card.child(row().flex_wrap().gap_1().children(
-                hints.into_iter().enumerate().map(|(i, (label, text))| {
-                    button(("suggest", i), p)
-                        .bg(p.hover)
-                        .child(label)
-                        .when(i == 0, |b| b.child(meta("Tab", p)))
-                        .on_click(cx.listener(move |a, _, w, cx| a.insert(text.clone(), w, cx)))
-                }),
-            ))
-        }
-        if !result.chips.is_empty() {
-            card = card.child(
+        let small = |id: &'static str| {
+            button(id, p)
+                .h(px(24.))
+                .text_size(px(12.))
+                .bg(p.hover)
+        };
+        let mut card = col().gap(px(10.)).px_4().pt(px(14.)).pb(px(10.));
+        card = match &self.stage {
+            Stage::Done(done) => card.child(
                 row()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(
-                        result
-                            .chips
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (id, label))| {
-                                button(("chip", i), p)
-                                    .h(px(23.))
-                                    .bg(p.active)
-                                    .child(label)
-                                    .child(icon("X", 11., p.secondary))
-                                    .on_click(cx.listener(move |a, _, _, cx| {
-                                        a.dismissed.insert(id.clone());
-                                        cx.notify()
-                                    }))
-                            }),
+                    .gap_2()
+                    .min_h(px(28.))
+                    .child(icon("CheckCircle2", 16., p.green))
+                    .child(div().flex_1().min_w_0().truncate().child(done.line.clone()))
+                    .when_some(done.open.clone(), |r, target| {
+                        r.child(small("quick-open").child("Open").on_click(cx.listener(
+                            move |a, _, w, cx| a.open(target.clone(), w, cx),
+                        )))
+                    })
+                    .when_some(done.undo.clone(), |r, target| {
+                        r.child(small("quick-undo").child("Undo").on_click(cx.listener(
+                            move |a, _, w, cx| a.undo(target.clone(), w, cx),
+                        )))
+                    }),
+            ),
+            stage => {
+                let working = matches!(stage, Stage::Working);
+                let mut card = card.child(
+                    div().when(working, |d| d.opacity(0.5)).child(
+                        Textarea::new(&self.input)
+                            .appearance(false)
+                            .text_size(px(15.))
+                            .px_0(),
                     ),
-            )
-        }
-        if self.picker {
-            let mut menu = col()
-                .id("quick-projects")
-                .max_h(px(150.))
-                .overflow_y_scroll();
-            for project in std::iter::once(&Value::Null).chain(projects.iter()) {
-                let id = project["id"].as_str().map(String::from);
-                menu = menu.child(
-                    button(SharedString::from(format!("quick-{}", s(project, "id"))), p)
-                        .justify_start()
-                        .flex_none()
-                        .child(project["name"].as_str().unwrap_or("Inbox").to_owned())
-                        .on_click(cx.listener(move |a, _, w, cx| {
-                            a.project = id.clone();
-                            a.picker = false;
-                            let catalog = a.catalog(cx);
-                            let mut text = a.input.read(cx).value().to_string();
-                            if let Some(index) = a.parsed(&catalog, cx).project_index {
-                                text = capture::remove_project(&text, index, &mut a.dismissed);
-                            }
-                            a.input.update(cx, |i, cx| {
-                                i.set_value(text, w, cx);
-                                i.focus(w, cx)
-                            });
-                            cx.notify()
-                        })),
                 );
-            }
-            card = card.child(menu)
-        }
-        if let Some(error) = &self.error {
-            card = card.child(meta(error.clone(), p).text_color(p.red))
-        }
-        card = card.child(
-            row()
-                .gap_2()
-                .border_t_1()
-                .border_color(p.border)
-                .pt_3()
-                .child(
-                    button("quick-project", p)
-                        .bg(p.hover)
-                        .child(if let Some(t) = selected {
-                            div()
-                                .size(px(9.))
-                                .rounded_full()
-                                .bg(p.tint(&s(t, "color")))
-                                .into_any_element()
-                        } else {
-                            icon("Inbox", 14., p.blue).into_any_element()
-                        })
+                if let Stage::Reply(words) = stage {
+                    card = card.child(div().text_size(px(13.)).text_color(p.secondary).child(words.clone()))
+                }
+                if let Some(error) = &self.error {
+                    card = card.child(meta(error.clone(), p).text_color(p.red))
+                }
+                card.child(if working {
+                    row()
+                        .gap_2()
                         .child(
-                            selected
-                                .map(|t| s(t, "name"))
-                                .unwrap_or_else(|| "Inbox".into()),
+                            icon("Loader2", 13., p.secondary).with_animation(
+                                "quick-spin",
+                                Animation::new(Duration::from_millis(900)).repeat(),
+                                |svg, t| svg.with_transformation(Transformation::rotate(percentage(t))),
+                            ),
                         )
-                        .child(icon("ChevronDown", 12., p.secondary))
-                        .on_click(cx.listener(|a, _, _, cx| {
-                            a.picker = !a.picker;
-                            cx.notify()
-                        })),
-                )
-                .child(meta(s(&result.body, "scheduledDate"), p))
-                .child(div().flex_1())
-                .child(meta("↵  Save   esc  Close", p))
-                .child(
-                    primary("quick-save", p)
-                        .child("Add task")
-                        .on_click(cx.listener(|a, _, w, cx| a.save(w, cx))),
-                ),
-        );
+                        .child(meta("Working…", p))
+                        .child(div().flex_1())
+                        .child(meta("esc  Cancel", p).text_color(p.tertiary))
+                        .into_any_element()
+                } else {
+                    meta("↵  Smart add      ⌘↵  Plain task      esc", p)
+                        .text_color(p.tertiary)
+                        .into_any_element()
+                })
+            }
+        };
         // Glass: the window blurs what is behind it and the card tints it,
         // like surface-z4 over the macOS backdrop.
         let (fill, edge) = if p.dark {
             (rgba(0x1c1c1e9e), white().opacity(0.10))
         } else {
-            (rgba(0xffffff99), black().opacity(0.08))
+            (rgba(0xffffffa8), black().opacity(0.08))
         };
         col()
             .on_children_prepainted(|children, window, cx| {
-                // Grow or shrink the window with the card (suggestions, the
-                // project list), keeping its top edge where it is.
+                // Grow or shrink the window with the card, top edge fixed.
                 let Some(card) = children.first() else { return };
                 let height = card.size.height + px(2.);
                 if (window.viewport_size().height - height).abs() > px(0.5) {
@@ -261,23 +415,14 @@ impl Render for QuickAdd {
             .text_color(p.text)
             .text_size(px(14.))
             .when(cfg!(target_os = "linux"), |d| d.font_family("Inter"))
-            .capture_key_down(cx.listener(|a, e: &KeyDownEvent, w, cx| {
-                match e.keystroke.key.as_str() {
-                    "escape" if a.picker => {
-                        a.picker = false;
-                        cx.notify()
-                    }
-                    "escape" => w.remove_window(),
-                    "tab" => {
-                        let raw = a.input.read(cx).value().to_string();
-                        match suggestions(&a.catalog(cx), &raw).into_iter().next() {
-                            Some((_, text)) => a.insert(text, w, cx),
-                            None => return,
-                        }
-                    }
-                    _ => return,
+            .on_hover(cx.listener(|a, hovered: &bool, _, _| a.hovered = *hovered))
+            .capture_key_down(cx.listener(|_, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape" {
+                    // While working this drops the answer; Orbit still
+                    // refreshes, so whatever the server did shows up there.
+                    w.remove_window();
+                    cx.stop_propagation()
                 }
-                cx.stop_propagation()
             }))
             .child(card)
             .into_any_element()
@@ -318,6 +463,7 @@ impl Orbit {
             size(px(WIDTH), px(HEIGHT)),
         );
         let orbit = cx.weak_entity();
+        let main = window.window_handle();
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -335,7 +481,7 @@ impl Orbit {
             },
             move |window, cx| {
                 fit(window, cx, px(HEIGHT));
-                cx.new(|cx| QuickAdd::new(orbit, window, cx))
+                cx.new(|cx| QuickAdd::new(orbit, main, window, cx))
             },
         );
         cx.spawn(async move |this, cx| {
@@ -423,4 +569,37 @@ fn fit(window: &Window, cx: &App, height: Pixels) {
 #[cfg(not(target_os = "macos"))]
 fn fit(window: &mut Window, _: &App, height: Pixels) {
     window.resize(size(px(WIDTH), height));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn today() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap()
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_new_task_reads_back_with_its_day_and_undo() {
+        let reply = json!({"actions":[{"type":"created","taskId":"t1","title":"Call Ravi","scheduledDate":"2026-12-17"}]});
+        let done = outcome(&reply, today()).unwrap();
+        assert_eq!(done.line, "Task added: Call Ravi · Tomorrow");
+        assert!(matches!(done.undo, Some(Target::Task(ref id)) if id == "t1"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_report_reads_back_with_its_number_and_stays_private() {
+        let reply = json!({"actions":[
+            {"type":"report_created","reportId":"r1","number":12,"title":"Checkout fails"},
+            {"type":"created","taskId":"t1","title":"Look into it"}]});
+        let done = outcome(&reply, today()).unwrap();
+        assert_eq!(done.line, "Report #12 filed (private): Checkout fails (+1 more)");
+        assert!(matches!(done.open, Some(Target::Report(ref id)) if id == "r1"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_plain_answer_changes_nothing() {
+        assert!(outcome(&json!({"reply":"You have 3 tasks today.","actions":[]}), today()).is_none());
+        assert_eq!(day_label("2026-12-18", today()).unwrap(), "Fri 18 Dec");
+    }
 }
