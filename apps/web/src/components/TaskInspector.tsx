@@ -295,7 +295,8 @@ export function TaskInspector({
             onRename={(pageId, name) => onUpdatePage(task.id, pageId, { title: name })}
             onMove={movePage}
             onDelete={(pageId) => {
-              setTab(NOTES);
+              // Phones can delete a tab that isn't open: then stay where you are.
+              if (tab === pageId) setTab(NOTES);
               onDeletePage(task.id, pageId);
             }}
           />

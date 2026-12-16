@@ -906,7 +906,8 @@ export function ReportPanel({
               onUpdatePage(report.id, pageId, { title });
             }}
             onDelete={(pageId) => {
-              setTab(pinnedId && pinnedId !== pageId ? pinnedId : OVERVIEW);
+              // Phones can delete a tab that isn't open: then stay where you are.
+              if (tab === pageId) setTab(pinnedId && pinnedId !== pageId ? pinnedId : OVERVIEW);
               onDeletePage(report.id, pageId);
             }}
           />

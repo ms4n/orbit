@@ -1,6 +1,7 @@
 import { Fragment, useRef, useState, type FocusEvent, type ReactNode } from "react";
-import { Button, Popover, PopoverContent, PopoverTrigger, cn } from "./ui";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2 } from "./ui/Icon";
+import { AnimatePresence } from "motion/react";
+import { BottomSheet, Button, Popover, PopoverContent, PopoverTrigger, cn } from "./ui";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Plus, Trash2 } from "./ui/Icon";
 
 /** The chip look shared by the report pickers and the phone tab switcher. */
 export const pill =
@@ -91,8 +92,8 @@ function useAddTab(onAdd: PageTabsProps["onAdd"], withNotes: boolean, done: () =
 
 /**
  * Tabs over Markdown pages: the main body first, then extra pages. Desktop
- * gets a row of tabs, phones one dropdown (`dropdown`). The open tab's menu
- * renames, moves or deletes it, plus whatever `renderSettings` adds.
+ * gets a row of tabs, phones a chip that opens a bottom sheet (`dropdown`).
+ * A tab's menu renames, moves or deletes it, plus whatever `renderSettings` adds.
  */
 export function PageTabs(props: PageTabsProps & { dropdown?: boolean }) {
   return props.dropdown ? <PageDropdown {...props} /> : <PageTabRow {...props} />;
@@ -137,7 +138,17 @@ function MoveRow({
   );
 }
 
-/** Phones: one dropdown holds every tab, plus rename, delete and add. */
+type SheetStep = { kind: "list" } | { kind: "tab"; id: string } | { kind: "add" };
+
+/** The phone sheet's text field (rename, new tab name): 16px so iOS doesn't zoom in. */
+const sheetField =
+  "w-full h-10 px-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none disabled:opacity-60";
+
+/**
+ * Phones: a chip that opens a bottom sheet, one step at a time. The list
+ * switches tabs; a row's ... opens that tab's settings, and + New tab the
+ * composer, each in the same sheet with a back arrow.
+ */
 function PageDropdown({
   tabs,
   mainId,
@@ -155,196 +166,275 @@ function PageDropdown({
   notesPlaceholder,
 }: PageTabsProps) {
   const [open, setOpen] = useState(false);
-  const { name, setName, notes, setNotes, busy, error, setError, add, busyLabel } = useAddTab(
-    onAdd,
-    notesPlaceholder !== undefined,
-    () => setOpen(false)
+  const [step, setStep] = useState<SheetStep>({ kind: "list" });
+  const withNotes = notesPlaceholder !== undefined;
+  const { name, setName, notes, setNotes, busy, error, setError, add, reset, busyLabel } = useAddTab(onAdd, withNotes, () =>
+    setOpen(false)
   );
   const [rename, setRename] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const current = tabs.find((t) => t.id === active) ?? tabs[0]!;
-  const isPage = current.id !== mainId;
   const pages = tabs.filter((t) => t.id !== mainId);
   const used = new Set(pages.map((p) => p.title.toLowerCase()));
   const canAdd = maxPages === undefined || pages.length < maxPages;
+  // The tab whose settings are open; gone if it was deleted meanwhile.
+  const editing = step.kind === "tab" ? tabs.find((t) => t.id === step.id) : undefined;
+  const editingPage = !!editing && editing.id !== mainId;
 
   const commitRename = () => {
     const next = rename.trim();
-    if (isPage && next && next !== current.title) onRename(current.id, next);
+    if (editing && editingPage && next && next !== editing.title) onRename(editing.id, next);
   };
+  const show = () => {
+    setStep({ kind: "list" });
+    setConfirmDelete(false);
+    reset();
+    setOpen(true);
+  };
+  const close = () => {
+    commitRename();
+    setOpen(false);
+  };
+  const back = () => {
+    commitRename();
+    setConfirmDelete(false);
+    setError(null);
+    setStep({ kind: "list" });
+  };
+  const openSettings = (t: PageTab) => {
+    setRename(t.title);
+    setConfirmDelete(false);
+    setStep({ kind: "tab", id: t.id });
+  };
+
+  const title = step.kind === "add" ? "New tab" : editing ? (editingPage ? "Tab settings" : editing.title) : "Tabs";
+  const row = cn(option, "min-h-[44px] text-[14.5px]");
+
   return (
-    <Popover
-      open={open}
-      onOpenChange={(o) => {
-        if (o) {
-          setRename(current.title);
-          setConfirmDelete(false);
-          setError(null);
-        } else commitRename();
-        setOpen(o);
-      }}
-    >
-      <PopoverTrigger asChild>
-        <button type="button" data-haptic aria-label={`Page: ${current.title}. Switch page`} className={pill}>
-          {renderLabel(current, <span className="max-w-[200px] truncate text-[var(--text-primary)]">{current.title}</span>)}
-          {pages.length > 0 && <span className="tabular-nums text-[var(--text-tertiary)]">{tabs.length}</span>}
-          <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-[280px] max-w-[calc(100vw-2rem)] p-1.5">
-        <div role="listbox" aria-label="Pages" className="max-h-[220px] overflow-y-auto">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="option"
-              aria-selected={t.id === current.id}
-              className={cn(option, "h-10")}
-              onClick={() => {
-                commitRename();
-                onSelect(t.id);
-                setOpen(false);
-              }}
-            >
-              {renderLabel(t, <span className="flex-1 truncate text-[14px]">{t.title}</span>)}
-              {t.id === current.id && <Check className="w-4 h-4 text-[var(--accent-primary)]" strokeWidth={2} />}
-            </button>
-          ))}
-        </div>
+    <>
+      <button
+        type="button"
+        data-haptic
+        aria-label={`Page: ${current.title}. Switch page`}
+        aria-haspopup="dialog"
+        className={pill}
+        onClick={show}
+      >
+        {renderLabel(current, <span className="max-w-[200px] truncate text-[var(--text-primary)]">{current.title}</span>)}
+        {pages.length > 0 && <span className="tabular-nums text-[var(--text-tertiary)]">{tabs.length}</span>}
+        <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
+      </button>
 
-        {(isPage || mainHasMenu) && (
-          <div className="mt-1 pt-1.5 border-t border-[var(--border-hairline)] space-y-1">
-            {isPage && (
-              <input
-                value={rename}
-                maxLength={60}
-                aria-label="Rename this tab"
-                onChange={(e) => setRename(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitRename();
-                    setOpen(false);
-                  }
-                }}
-                className="w-full h-10 px-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[16px] text-[var(--text-primary)] outline-none"
-              />
-            )}
-            {renderSettings && <Fragment key={current.id}>{renderSettings(current, true)}</Fragment>}
-            {isPage && onMove && (
-              <MoveRow
-                index={pages.findIndex((p) => p.id === current.id)}
-                count={pages.length}
-                onMove={(direction) => onMove(current.id, direction)}
-                vertical
-                className={cn(option, "h-10 text-[14px] flex-1")}
-              />
-            )}
-            {isPage &&
-              (confirmDelete ? (
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="flex-1 h-9 rounded-[8px] text-[13px] bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false);
-                      onDelete(current.id);
-                    }}
-                    className="flex-1 h-9 rounded-[8px] text-[13px] font-medium text-white cursor-pointer"
-                    style={{ backgroundColor: "var(--p1-urgent)" }}
-                  >
-                    Delete “{current.title}”
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className={cn(option, "h-10 text-[var(--p1-urgent)]")}
-                >
-                  <Trash2 className="w-4 h-4" strokeWidth={1.5} /> Delete this tab
-                </button>
-              ))}
-          </div>
-        )}
-
-        {canAdd && (
-          <div className="mt-1 pt-1.5 border-t border-[var(--border-hairline)] space-y-1.5">
-            <div className="flex items-center gap-2 h-10 px-2.5">
-              <Plus className="w-4 h-4 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.75} />
-              <input
-                value={name}
-                maxLength={60}
-                placeholder="New tab"
-                aria-label="New tab name"
-                enterKeyHint="done"
-                disabled={busy}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  setError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void add(name);
-                  }
-                }}
-                className="flex-1 min-w-0 bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
-              />
+      <AnimatePresence>
+        {open && (
+          <BottomSheet key="page-tabs-sheet" label={title} onClose={close}>
+            <div className={cn("shrink-0 flex items-center gap-1 pb-2", step.kind === "list" ? "px-5 pt-1" : "pl-2 pr-5")}>
+              {step.kind !== "list" && (
+                <Button variant="ghost" size="touch" data-haptic onClick={back} aria-label="Back to tabs">
+                  <ChevronLeft className="w-5 h-5" strokeWidth={1.5} />
+                </Button>
+              )}
+              <h2 className="min-w-0 truncate text-[19px] font-semibold tracking-[-0.02em]">{title}</h2>
             </div>
-            {notesPlaceholder !== undefined && (
-              <>
-                <div className="px-1">
-                  <textarea
-                    value={notes}
-                    rows={3}
-                    disabled={busy}
-                    aria-label="New tab notes"
-                    placeholder={notesPlaceholder}
-                    onChange={(e) => {
-                      setNotes(e.target.value);
-                      setError(null);
-                    }}
-                    className={notesField}
-                  />
+
+            {step.kind === "list" && (
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-2">
+                <div role="listbox" aria-label="Pages" className="space-y-0.5">
+                  {tabs.map((t) => {
+                    const on = t.id === current.id;
+                    const hasMenu = t.id !== mainId || mainHasMenu;
+                    return (
+                      <div key={t.id} className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={on}
+                          data-haptic
+                          className={cn(row, "flex-1 min-w-0")}
+                          onClick={() => {
+                            onSelect(t.id);
+                            setOpen(false);
+                          }}
+                        >
+                          {renderLabel(t, <span className="flex-1 truncate">{t.title}</span>)}
+                          {on && <Check className="w-4 h-4 shrink-0 text-[var(--accent-primary)]" strokeWidth={2} />}
+                        </button>
+                        {hasMenu ? (
+                          <Button
+                            variant="ghost"
+                            size="touch"
+                            data-haptic
+                            onClick={() => openSettings(t)}
+                            aria-label={`Settings for ${t.title}`}
+                            className="shrink-0"
+                          >
+                            <MoreHorizontal className="w-5 h-5" strokeWidth={1.5} />
+                          </Button>
+                        ) : (
+                          <span className="w-10 shrink-0" aria-hidden />
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-                {(name.trim() || notes.trim()) && (
-                  <div className="flex justify-end px-1">
-                    <Button variant="primary" className="h-9 px-4 text-[13.5px] rounded-full" disabled={busy} onClick={() => void add(name)}>
-                      {busy ? busyLabel : "Add tab"}
-                    </Button>
+                {canAdd && (
+                  <div className="mt-1 pt-1 border-t border-[var(--border-hairline)]">
+                    <button
+                      type="button"
+                      data-haptic
+                      className={cn(row, "text-[var(--text-secondary)]")}
+                      onClick={() => {
+                        setError(null);
+                        setStep({ kind: "add" });
+                      }}
+                    >
+                      <Plus className="w-4 h-4 shrink-0" strokeWidth={1.75} /> New tab
+                    </button>
                   </div>
                 )}
-              </>
-            )}
-            {suggestions.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 px-2.5 pb-1">
-                {suggestions
-                  .filter((x) => !used.has(x.toLowerCase()))
-                  .map((x) => (
-                    <button
-                      key={x}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void add(x)}
-                      className="inline-flex items-center h-8 px-2.5 rounded-full text-[13px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
-                    >
-                      {x}
-                    </button>
-                  ))}
               </div>
             )}
-            {error && <p className="px-2.5 orbit-meta text-[var(--p1-urgent)]">{error}</p>}
-          </div>
+
+            {step.kind === "tab" && editing && (
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 pb-2 space-y-1">
+                {editingPage && (
+                  <input
+                    value={rename}
+                    maxLength={60}
+                    aria-label="Tab name"
+                    enterKeyHint="done"
+                    onChange={(e) => setRename(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        back();
+                      }
+                    }}
+                    className={cn(sheetField, "mb-1")}
+                  />
+                )}
+                {renderSettings && <Fragment key={editing.id}>{renderSettings(editing, true)}</Fragment>}
+                {editingPage && onMove && (
+                  <MoveRow
+                    index={pages.findIndex((p) => p.id === editing.id)}
+                    count={pages.length}
+                    onMove={(direction) => onMove(editing.id, direction)}
+                    vertical
+                    className={cn(option, "h-10 text-[14px] flex-1")}
+                  />
+                )}
+                {editingPage && (
+                  <div className="pt-1 border-t border-[var(--border-hairline)]">
+                    {confirmDelete ? (
+                      <div className="space-y-1.5 pt-1">
+                        <p className="px-2.5 orbit-meta text-[var(--text-secondary)]">Delete “{editing.title}” and its notes?</p>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(false)}
+                            className="flex-1 h-10 rounded-[8px] text-[14px] bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            data-haptic
+                            onClick={() => {
+                              setOpen(false);
+                              onDelete(editing.id);
+                            }}
+                            className="flex-1 h-10 rounded-[8px] text-[14px] font-medium text-white cursor-pointer"
+                            style={{ backgroundColor: "var(--p1-urgent)" }}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button type="button" onClick={() => setConfirmDelete(true)} className={cn(option, "h-10 text-[14px] text-[var(--p1-urgent)]")}>
+                        <Trash2 className="w-4 h-4" strokeWidth={1.5} /> Delete this tab
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {step.kind === "add" && (
+              <>
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 pb-2 space-y-2">
+                  <input
+                    value={name}
+                    maxLength={60}
+                    placeholder="Tab name"
+                    aria-label="New tab name"
+                    enterKeyHint={withNotes ? "next" : "done"}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      setError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !withNotes) {
+                        e.preventDefault();
+                        void add(name);
+                      }
+                    }}
+                    className={sheetField}
+                  />
+                  {withNotes && (
+                    <textarea
+                      value={notes}
+                      rows={4}
+                      disabled={busy}
+                      aria-label="New tab notes"
+                      placeholder={notesPlaceholder}
+                      onChange={(e) => {
+                        setNotes(e.target.value);
+                        setError(null);
+                      }}
+                      className={notesField}
+                    />
+                  )}
+                  {suggestions.some((x) => !used.has(x.toLowerCase())) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {suggestions
+                        .filter((x) => !used.has(x.toLowerCase()))
+                        .map((x) => (
+                          <button
+                            key={x}
+                            type="button"
+                            data-haptic
+                            disabled={busy}
+                            onClick={() => void add(x)}
+                            className="inline-flex items-center h-8 px-2.5 rounded-full text-[13px] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
+                          >
+                            {x}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                  {error && <p className="px-1 orbit-meta text-[var(--p1-urgent)]">{error}</p>}
+                </div>
+                {/* Outside the scroll, so the keyboard never pushes it away; the sheet's own padding clears the home indicator. */}
+                <div className="shrink-0 px-5 pt-3 pb-1 border-t border-[var(--border-hairline)]">
+                  <Button
+                    variant="primary"
+                    size="md"
+                    data-haptic
+                    className="w-full justify-center max-md:h-11 max-md:rounded-full max-md:text-[15px]"
+                    disabled={busy || (!name.trim() && !(withNotes && notes.trim()))}
+                    onClick={() => void add(name)}
+                  >
+                    {busy ? busyLabel : "Add tab"}
+                  </Button>
+                </div>
+              </>
+            )}
+          </BottomSheet>
         )}
-      </PopoverContent>
-    </Popover>
+      </AnimatePresence>
+    </>
   );
 }
 
