@@ -6,6 +6,7 @@ import {
   REPORT_STATUS_LABELS,
   REPORT_TYPE_LABELS,
   type PublicReport,
+  type ReportStatus,
   type ReportType,
 } from "@orbit/shared";
 import {
@@ -14,6 +15,7 @@ import {
   Button,
   FloatingPanel,
   ProgressiveBlurBackdrop,
+  Segmented,
   StickyBlurHeader,
   TaskSheet,
   cn,
@@ -21,7 +23,6 @@ import {
 import { X } from "../../components/ui/Icon";
 import { useTheme } from "../../hooks/useTheme";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
-import { useSnapHaptic } from "../../hooks/useSnapHaptic";
 import { fetchPublicReports } from "../../lib/reportsApi";
 import { cssColor } from "../../lib/colors";
 import { ReportSheet } from "../../components/ReportSheet";
@@ -93,7 +94,8 @@ export function PublicBoardPage() {
  */
 export function PublicBoard({ embedded = false, header }: { embedded?: boolean; header?: ReactNode }) {
   const isDesktop = useMediaQuery("(min-width: 768px)");
-  const snapHaptic = useSnapHaptic<HTMLDivElement>();
+  /** Phones: the one stage on screen. */
+  const [stage, setStage] = useState<ReportStatus>("new");
   const query = useQuery({ queryKey: ["orbit", "public-board"], queryFn: fetchPublicReports, refetchInterval: 60_000 });
   const reports = useMemo(() => query.data?.reports ?? [], [query.data?.reports]);
   const projects = query.data?.projects ?? [];
@@ -199,6 +201,18 @@ export function PublicBoard({ embedded = false, header }: { embedded?: boolean; 
                   );
                 })}
             </div>
+            {/* Phones: one stage at a time, instead of columns side by side. */}
+            <Segmented
+              label="Stage"
+              className="md:hidden mt-2.5"
+              value={stage}
+              onChange={setStage}
+              options={REPORT_STATUSES.map((st) => ({
+                value: st,
+                label: REPORT_STATUS_LABELS[st],
+                count: shown.filter((r) => r.status === st).length,
+              }))}
+            />
           </StickyBlurHeader>
 
           {query.isLoading ? (
@@ -206,19 +220,20 @@ export function PublicBoard({ embedded = false, header }: { embedded?: boolean; 
           ) : query.error ? (
             <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">Couldn&apos;t load the board. Try again in a moment.</p>
           ) : (
-            <div
-              ref={snapHaptic}
-              className="max-w-[1180px] mx-auto px-3 sm:px-6 pb-16 grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:scroll-px-3 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden"
-            >
+            <div className="max-w-[1180px] mx-auto px-3 sm:px-6 pb-16 grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3">
               {REPORT_STATUSES.map((status) => {
                 const items = shown.filter((r) => r.status === status);
                 return (
                   <section
                     key={status}
                     aria-label={REPORT_STATUS_LABELS[status]}
-                    className="flex flex-col min-h-[160px] rounded-[calc(var(--radius-row)+6px)] p-1.5 bg-[var(--bg-canvas)] max-md:snap-start max-md:snap-always max-md:shrink-0 max-md:w-[82vw] max-md:max-w-[360px]"
+                    className={cn(
+                      "flex flex-col min-h-[160px] rounded-[calc(var(--radius-row)+6px)] p-1.5 bg-[var(--bg-canvas)]",
+                      status !== stage && "max-md:hidden"
+                    )}
                   >
-                    <header className="flex items-center justify-between px-2 pt-0.5 pb-2">
+                    {/* Phones: the stage segment above already names it and counts it. */}
+                    <header className="max-md:hidden flex items-center justify-between px-2 pt-0.5 pb-2">
                       <span className="orbit-section-header text-[var(--text-secondary)]">{REPORT_STATUS_LABELS[status]}</span>
                       <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{items.length}</span>
                     </header>
