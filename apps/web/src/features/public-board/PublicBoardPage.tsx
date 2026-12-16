@@ -202,18 +202,17 @@ export function PublicBoard({ embedded = false, header }: { embedded?: boolean; 
                 })}
             </div>
             {/* Phones: one stage at a time, instead of columns side by side. */}
-            <div className="md:hidden mt-2.5">
-              <Segmented
-                label="Stage"
-                value={stage}
-                onChange={setStage}
-                options={REPORT_STATUSES.map((st) => ({
-                  value: st,
-                  label: REPORT_STATUS_LABELS[st],
-                  count: shown.filter((r) => r.status === st).length,
-                }))}
-              />
-            </div>
+            <Segmented
+              label="Stage"
+              className="md:hidden mt-2.5"
+              value={stage}
+              onChange={setStage}
+              options={REPORT_STATUSES.map((st) => ({
+                value: st,
+                label: REPORT_STATUS_LABELS[st],
+                count: shown.filter((r) => r.status === st).length,
+              }))}
+            />
           </StickyBlurHeader>
 
           {query.isLoading ? (
