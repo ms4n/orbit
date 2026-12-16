@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { themeColor } from "../lib/themeColor";
+import { PHONE_QUERY, syncThemeColor } from "../lib/themeColor";
 
 export type ThemePreference = "light" | "dark" | "system";
 
@@ -33,8 +33,7 @@ export function useTheme() {
       const next = resolveTheme(preference);
       setResolved(next);
       document.documentElement.setAttribute("data-theme", next);
-      const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", themeColor(next === "dark"));
+      syncThemeColor();
     };
 
     apply();
@@ -45,6 +44,14 @@ export function useTheme() {
       return () => mq.removeEventListener("change", apply);
     }
   }, [preference]);
+
+  // The status bar colour depends on the layout too: follow rotation, split
+  // view and window resizes across the phone breakpoint.
+  useEffect(() => {
+    const mq = window.matchMedia(PHONE_QUERY);
+    mq.addEventListener("change", syncThemeColor);
+    return () => mq.removeEventListener("change", syncThemeColor);
+  }, []);
 
   const cycleTheme = () => {
     setPreference((p) => (p === "light" ? "dark" : p === "dark" ? "system" : "light"));

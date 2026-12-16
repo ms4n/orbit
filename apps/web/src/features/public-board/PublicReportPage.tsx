@@ -32,7 +32,7 @@ export function PublicReportPage({ number }: { number: number }) {
 
   return (
     <div className="h-full flex md:p-2 surface-z0 overflow-hidden">
-      <TaskSheet>
+      <TaskSheet bottomMist="subtle">
         <StickyBlurHeader>
           <a
             href={report ? `/board?type=${report.type}` : "/board"}

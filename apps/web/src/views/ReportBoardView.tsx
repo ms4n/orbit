@@ -37,6 +37,7 @@ import { Globe, HelpCircle, Layers, ListChecks, Lock, Paperclip, Plus } from "..
 import { NEEDS_INFO_STYLE, ReportSignals } from "../components/ReportSignals";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
+import { useSnapHaptic } from "../hooks/useSnapHaptic";
 import { perAccountKey } from "../lib/account";
 import { openExternal } from "../lib/desktop";
 
@@ -506,6 +507,8 @@ export function ReportBoardView({
     filter.save({ projects: next });
   };
 
+  const snapHaptic = useSnapHaptic<HTMLDivElement>();
+
   return (
     <TaskSheet>
       <StickyBlurHeader innerClassName="max-w-[1180px]">
@@ -684,7 +687,11 @@ export function ReportBoardView({
                       className="mb-2.5"
                     />
                   )}
-                  <div className="grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
+                  {/* Phones: the columns slide edge to edge and snap to the page margin. */}
+                  <div
+                    ref={snapHaptic}
+                    className="grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:-mx-3 max-md:px-3 max-md:scroll-px-3 sm:max-md:-mx-6 sm:max-md:px-6 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden"
+                  >
                     {REPORT_STATUSES.map((status) => {
                       const container = `${lane.key}|${status}`;
                       const ids = columns[container] ?? [];

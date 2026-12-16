@@ -2,6 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, u
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useMotionValueEvent, useSpring, useTransform } from "motion/react";
 import { haptic } from "../../lib/haptics";
+import { overrideThemeColor } from "../../lib/themeColor";
 import { ArrowUp, Mic, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
 import { sendCommand, sendVoice, type AssistantResult } from "./api";
 import { classifyMicError, micSettingsSteps, requestMic, type MicProblem } from "./micPermission";
@@ -525,13 +526,10 @@ export function VoiceDock({
 
   const active = phase !== "idle";
   useEffect(() => {
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (!meta || !active) return;
-    const previous = meta.getAttribute("content");
-    meta.setAttribute("content", LISTEN_COLOR);
-    return () => {
-      if (previous) meta.setAttribute("content", previous);
-    };
+    if (!active) return;
+    overrideThemeColor(LISTEN_COLOR);
+    // Back to the theme's colour as it is now (it may have changed meanwhile).
+    return () => overrideThemeColor(null);
   }, [active]);
 
   const mins = Math.floor(recorder.elapsed / 60);
