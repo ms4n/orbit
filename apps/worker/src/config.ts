@@ -23,6 +23,16 @@ const opt = (v: string | undefined) => (v && v.trim() !== "" ? v.trim() : undefi
  * Reads settings from the environment. Fails fast on what the server can't
  * run without; values are never printed.
  */
+/** An https origin with no path (e.g. https://product-files.liwip.com), or undefined. */
+function publicFilesOrigin(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const url = new URL(value);
+  if (url.protocol !== "https:" || (url.pathname !== "/" && url.pathname !== "") || url.search || url.hash) {
+    throw new Error("PUBLIC_FILES_ORIGIN must be an https origin with no path, like https://files.example.com");
+  }
+  return url.origin;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv, defaults: { staticDir: string }): Config {
   const missing: string[] = [];
   const required = (name: string) => {
@@ -55,6 +65,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, defaults: { staticDir: string
     STT_PROVIDER: opt(env.STT_PROVIDER),
     STT_MODEL: opt(env.STT_MODEL),
     LIVE_STT_MODEL: opt(env.LIVE_STT_MODEL),
+    PUBLIC_FILES_ORIGIN: publicFilesOrigin(opt(env.PUBLIC_FILES_ORIGIN)),
   };
 
   const port = Number(opt(env.PORT) ?? 8787);

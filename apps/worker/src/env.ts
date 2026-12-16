@@ -18,6 +18,11 @@ export interface Env {
   /** Note attachments and report screenshots in S3 (S3_BUCKET; uploads return 501 without it). */
   FILES?: FileStore;
   APP_URL: string;
+  /**
+   * Clean public address for files on public reports (https://product-files.liwip.com).
+   * The proxy maps /<id>/<name> there to /api/public/report-files/<id>/<name>.
+   */
+  PUBLIC_FILES_ORIGIN?: string;
   OWNER_EMAIL: string;
   /** More Google accounts allowed to sign in, comma or space separated. Each has its own separate data. */
   ALLOWED_EMAILS?: string;

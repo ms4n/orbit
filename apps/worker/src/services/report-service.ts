@@ -45,7 +45,7 @@ type ProjectRow = typeof reportProjects.$inferSelect;
 type PageRow = typeof reportPages.$inferSelect;
 type EventRow = typeof reportStatusEvents.$inferSelect;
 
-type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL"> & {
+type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL" | "PUBLIC_FILES_ORIGIN"> & {
   OPENAI_API_KEY?: string;
 };
 
@@ -173,8 +173,8 @@ export function maskEmails(text: string): string {
 }
 
 /** A report body as the public board shows it: emails masked, screenshot links pointing at the public route. */
-export function publicReportBody(body: string): string {
-  return maskEmails(body).replaceAll(PRIVATE_FILE_PATH, PUBLIC_FILE_PATH);
+export function publicReportBody(body: string, filesOrigin?: string): string {
+  return maskEmails(body).replaceAll(PRIVATE_FILE_PATH, filesOrigin ? `${filesOrigin}/` : PUBLIC_FILE_PATH);
 }
 
 /** One readable line from a zod error, so an AI caller can fix its request. */
@@ -842,7 +842,7 @@ export class ReportService {
         number: r.number,
         type: r.type as ReportType,
         title: maskEmails(r.title),
-        body: publicReportBody(r.body),
+        body: publicReportBody(r.body, this.env.PUBLIC_FILES_ORIGIN),
         status: r.status as ReportStatus,
         priority: (r.priority as ReportPriority | null) ?? null,
         project,
@@ -851,7 +851,7 @@ export class ReportService {
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
         pinnedPageId: r.pinnedPageId && (pages.get(r.id) ?? []).some((p) => p.id === r.pinnedPageId) ? r.pinnedPageId : null,
-        pages: (pages.get(r.id) ?? []).map((p) => ({ id: p.id, title: maskEmails(p.title), body: publicReportBody(p.body) })),
+        pages: (pages.get(r.id) ?? []).map((p) => ({ id: p.id, title: maskEmails(p.title), body: publicReportBody(p.body, this.env.PUBLIC_FILES_ORIGIN) })),
         timeline: toTimeline(events.get(r.id) ?? []),
       })),
       projects: projects.map((p) => ({ name: p.name, color: p.color })),
