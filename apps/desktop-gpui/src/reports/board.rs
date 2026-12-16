@@ -182,7 +182,10 @@ pub(crate) fn card_body(
         .min_w_0()
         .text_size(px(12.))
         .text_color(p.tertiary)
-        .child(div().flex_none().child(format!("#{}", report["number"])));
+        .child(div().flex_none().child(match report["number"].as_i64() {
+            Some(n) => format!("#{n}"),
+            None => "#…".into(),
+        }));
     if let Some(project) = project {
         meta_row = meta_row.child(
             row()
@@ -483,7 +486,8 @@ impl Orbit {
         column: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) {
-        if before.as_deref() == Some(drag.id.as_str()) {
+        // A report still on its way to the server can't move yet.
+        if before.as_deref() == Some(drag.id.as_str()) || drag.id.starts_with("local-") {
             return;
         }
         let Some(report) = self.report(&drag.id).cloned() else {

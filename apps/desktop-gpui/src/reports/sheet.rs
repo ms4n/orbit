@@ -177,7 +177,8 @@ impl Orbit {
                 .clone();
             self.public_report(&report, p, window, cx)
         } else {
-            let id = self.reports.open.clone()?;
+            // A new report opens once the server has numbered it.
+            let id = self.reports.open.clone().filter(|id| !id.starts_with("local-"))?;
             let report = self.report(&id)?.clone();
             self.report_panel(&report, p, window, cx)
         };

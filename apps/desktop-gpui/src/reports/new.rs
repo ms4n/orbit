@@ -338,6 +338,8 @@ impl Orbit {
         .detach()
     }
 
+    /// Files the report. It shows on the board at once, as the server will
+    /// place it; the server's copy replaces it, or it goes with a toast.
     fn save_new_report(
         &mut self,
         kind: &str,
@@ -346,43 +348,68 @@ impl Orbit {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let hidden = !self.publishing();
+        let project = self.dialog.project.clone();
         let input = json!({
-            "type": kind, "title": draft.0, "body": draft.1, "project": self.dialog.project,
-            "hiddenFromPublic": !self.publishing(),
+            "type": kind, "title": draft.0, "body": draft.1, "project": project,
+            "hiddenFromPublic": hidden,
         });
+        let key = uuid::Uuid::now_v7().to_string();
+        let local = format!("local-{key}");
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let shown = json!({
+            "id": local, "number": null, "type": kind, "title": draft.0, "body": draft.1,
+            "status": "new", "priority": null, "projectId": project, "owners": [],
+            "reporter": null, "source": "orbit", "hiddenFromPublic": hidden, "needsInfo": false,
+            "target": null, "sortOrder": crate::data::next_sort_order(&key),
+            "createdBy": s(&self.data["user"], "email"), "createdAt": now, "updatedAt": now,
+            "statusChangedAt": now, "pages": [], "pinnedPageId": null, "timeline": [],
+        });
+        match self.reports.data["reports"].as_array_mut() {
+            Some(rs) => rs.push(shown),
+            None => self.reports.data["reports"] = json!([shown]),
+        }
+        self.reports.open = Some(local.clone());
+        self.close(w, cx);
         let api = self.account_api();
-        let session = self.dialog.opened;
         let task = cx
             .background_executor()
             .spawn(async move { api.request("POST", "/api/v1/reports", input) });
-        cx.spawn_in(w, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update_in(cx, |app, w, cx| {
-                let current = app.dialog.opened == session;
+            let _ = this.update(cx, |app, cx| {
+                let rows = app.reports.data["reports"].as_array_mut();
                 match result {
-                    Ok(value) => {
+                    Ok(value) if value["report"].is_object() => {
                         let report = value["report"].clone();
-                        if report.is_object() {
-                            if let Some(note) = note {
-                                app.reports.writing.notes.insert(s(&report, "id"), note);
+                        let id = s(&report, "id");
+                        if let Some(rs) = rows {
+                            rs.retain(|r| r["id"] != id.as_str());
+                            match rs.iter_mut().find(|r| r["id"] == local.as_str()) {
+                                Some(slot) => *slot = report,
+                                None => rs.push(report),
                             }
-                            if let Some(rs) = app.reports.data["reports"].as_array_mut() {
-                                rs.push(report.clone())
-                            } else {
-                                app.reports.data["reports"] = json!([report.clone()])
-                            }
-                            app.reports.open = Some(s(&report, "id"));
                         }
-                        if current {
-                            app.close(w, cx)
+                        if let Some(note) = note {
+                            app.reports.writing.notes.insert(id.clone(), note);
                         }
-                        app.load_reports(true, cx)
+                        if app.reports.open.as_deref() == Some(local.as_str()) {
+                            app.reports.open = Some(id)
+                        }
                     }
-                    Err(e) if current => {
-                        app.dialog.saving = false;
-                        app.dialog.error = Some(format!("{e:#}"));
+                    other => {
+                        if let Some(rs) = rows {
+                            rs.retain(|r| r["id"] != local.as_str())
+                        }
+                        if app.reports.open.as_deref() == Some(local.as_str()) {
+                            app.reports.open = None
+                        }
+                        let reason = match other {
+                            Err(e) => format!("{e:#}"),
+                            Ok(_) => "No report came back".into(),
+                        };
+                        app.toast(format!("Couldn’t save the report · {reason}"), cx)
                     }
-                    Err(e) => app.toast(format!("Couldn’t save the report · {e:#}"), cx),
                 }
                 cx.notify()
             });

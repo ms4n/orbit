@@ -5,7 +5,7 @@ mod auth;
 mod store;
 mod sync;
 
-pub(crate) use sync::{page_target, project_page};
+pub(crate) use sync::{next_sort_order, page_target, project_page, project_write};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::{
@@ -241,9 +241,15 @@ impl Api {
     }
 
     pub fn request(&self, method: &str, path: &str, body: Value) -> Result<Value> {
+        self.request_keyed(method, path, body, None)
+    }
+
+    /// A write with the key the app chose, so a task it already shows as
+    /// `local-<key>` is the one the outbox sends and maps.
+    pub fn request_keyed(&self, method: &str, path: &str, body: Value, key: Option<String>) -> Result<Value> {
         let _guard = self.shared.changes.lock().unwrap();
         let email = self.active()?;
-        let key = Uuid::new_v4().to_string();
+        let key = key.unwrap_or_else(|| Uuid::now_v7().to_string());
         if method != "GET" && (path == "/api/v1/tasks" || path.starts_with("/api/v1/tasks/")) {
             ensure!(!email.is_empty(), "Sign in to change tasks");
             return self.mutate(&email, method, path, body, key);

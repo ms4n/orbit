@@ -75,9 +75,11 @@ impl Mutation {
             return;
         }
         if self.path == "/api/v1/tasks" {
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             let mut draft = json!({
                 "id":self.local_id(), "title":"", "priority":3, "status":"open",
-                "sortOrder":self.key, "version":1, "labels":[], "source":"manual"
+                "sortOrder":next_sort_order(&self.key), "version":1, "labels":[], "source":"manual",
+                "createdAt":now, "updatedAt":now,
             });
             patch(&mut draft, &self.body, &labels);
             tasks.push(draft);
@@ -115,6 +117,37 @@ impl Mutation {
             task["status"] != "completed" && task["status"] != "cancelled"
         });
     }
+}
+
+/// Where the server will put a new task: its own clock-based order, read
+/// from the write's time-ordered key so the draft keeps its place on every
+/// render and after a restart. Older random keys sort by the key itself.
+pub(crate) fn next_sort_order(key: &str) -> String {
+    let Some(ms) = uuid::Uuid::parse_str(key)
+        .ok()
+        .and_then(|id| id.get_timestamp())
+        .map(|t| { let (s, n) = t.to_unix(); s * 1000 + u64::from(n) / 1_000_000 })
+    else {
+        return key.to_string();
+    };
+    let mut digits = Vec::new();
+    let mut n = ms;
+    loop {
+        digits.push(std::char::from_digit((n % 36) as u32, 36).unwrap());
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    let base: String = digits.iter().rev().collect();
+    format!("{base:0>10}-{}", &key[key.len() - 4..])
+}
+
+/// A write shown before the server has it, as the outbox shows it offline:
+/// a new task appears as `local-<key>`, a new tab likewise.
+pub(crate) fn project_write(data: &mut Value, method: &str, path: &str, body: &Value, key: &str) {
+    Mutation { method: method.into(), path: path.into(), body: body.clone(), key: key.into() }
+        .project(data, &Value::Null)
 }
 
 /// The task and tab of a tab write: Some((task, None)) for a new tab,
@@ -383,7 +416,9 @@ impl Api {
             let done = queue.pending.pop_front().unwrap();
             // The editor can still be debouncing a draft on the UI thread.
             // Move it and publish its new id together, outside all network I/O.
-            let assigning = done.path == "/api/v1/tasks" && direct != Some(&done.key);
+            // The app shows a new task as local-<key> at once, online too, so
+            // every create maps its draft id to the one the server gave it.
+            let assigning = done.path == "/api/v1/tasks";
             // A tab made offline: later edits to it go to the id it was given.
             if done.method == "POST"
                 && matches!(page_target(&done.path), Some((_, None)))

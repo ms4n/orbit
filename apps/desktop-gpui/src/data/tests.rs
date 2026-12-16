@@ -357,3 +357,76 @@ fn offline_tab_writes_queue_and_follow_the_new_id() -> Result<()> {
     fs::remove_dir_all(path)?;
     Ok(())
 }
+
+#[test]
+fn a_new_task_shows_at_once_in_a_stable_place() {
+    let mut data = bootstrap("Old");
+    data["tasks"][0]["sortOrder"] = json!("0000000001-abcd");
+    let key = Uuid::now_v7().to_string();
+    let body = json!({"title":"Fresh","projectId":null,"scheduledDate":"2026-12-16"});
+    project_write(&mut data, "POST", "/api/v1/tasks", &body, &key);
+    let task = &data["tasks"][1];
+    assert_eq!(task["id"], format!("local-{key}"));
+    assert_eq!(task["title"], "Fresh");
+    assert_eq!(task["scheduledDate"], "2026-12-16");
+    let order = task["sortOrder"].as_str().unwrap().to_owned();
+    assert!(order.as_str() > "0000000001-abcd", "after older tasks, like the server's order");
+    assert_eq!(order.len(), 15);
+    // The same key gives the same place on every render and after a restart.
+    let mut again = bootstrap("Old");
+    project_write(&mut again, "POST", "/api/v1/tasks", &body, &key);
+    assert_eq!(again["tasks"][1]["sortOrder"], order.as_str());
+}
+
+#[test]
+fn an_online_create_maps_its_draft_id_to_the_server_id() -> Result<()> {
+    let path = root();
+    let created = json!({"id":"real","title":"Fresh","version":1,"status":"open"});
+    let mut after = bootstrap("Old");
+    after["tasks"].as_array_mut().unwrap().push(created.clone());
+    let after = after;
+    let (url, server) = server(vec![
+        (200, SESSION, bootstrap("Old")),
+        (201, "", json!({"task":created})),
+        (200, "", after),
+        (200, "", json!({"task":created})),
+    ]);
+    let api = Api::connect(&url, path.clone())?;
+    api.bootstrap()?;
+    let key = Uuid::now_v7().to_string();
+    api.request_keyed("POST", "/api/v1/tasks", json!({"title":"Fresh"}), Some(key.clone()))?;
+    let synced = api.bootstrap()?;
+    let local = format!("local-{key}");
+    assert_eq!(synced["_assigned"][local.as_str()], "real");
+    assert_eq!(synced["tasks"].as_array().unwrap().len(), 2, "no duplicate draft");
+    // An edit made to the draft before the answer goes to the real task.
+    api.request("PATCH", &format!("/api/v1/tasks/{local}"), json!({"title":"Fresher"}))?;
+    let requests = server.join().unwrap();
+    assert!(requests[1].contains(&format!("x-idempotency-key: {key}")));
+    assert!(requests[3].starts_with("PATCH /api/v1/tasks/real "), "{}", requests[3]);
+    fs::remove_dir_all(path)?;
+    Ok(())
+}
+
+#[test]
+fn a_rejected_create_rolls_back() -> Result<()> {
+    let path = root();
+    let (url, server) = server(vec![
+        (200, SESSION, bootstrap("Old")),
+        (400, "", json!({"error":"Title is too long"})),
+        (200, "", bootstrap("Old")),
+    ]);
+    let api = Api::connect(&url, path.clone())?;
+    api.bootstrap()?;
+    let error = api
+        .request_keyed("POST", "/api/v1/tasks", json!({"title":"x"}), Some(Uuid::now_v7().to_string()))
+        .unwrap_err();
+    assert!(error.to_string().contains("Title is too long"));
+    let after = api.bootstrap()?;
+    assert_eq!(after["_queued"], 0);
+    assert_eq!(after["tasks"].as_array().unwrap().len(), 1);
+    assert!(after["_assigned"].is_null());
+    server.join().unwrap();
+    fs::remove_dir_all(path)?;
+    Ok(())
+}

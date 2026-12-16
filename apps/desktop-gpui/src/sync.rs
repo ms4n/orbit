@@ -5,7 +5,8 @@ pub enum Job {
     Refresh,
     Login,
     Resolve(bool),
-    Write(String, String, Value),
+    /// Method, path, body, and the key a write the app already shows goes by.
+    Write(String, String, Value, Option<String>),
 }
 pub struct Queue {
     tx: mpsc::Sender<(data::Api, Job)>,
@@ -20,13 +21,13 @@ impl Queue {
         std::thread::spawn(move || {
             for (api, job) in rx {
                 let auth = matches!(job, Job::Login)
-                    || matches!(&job,Job::Write(_,path,_) if path.starts_with("/auth/"));
+                    || matches!(&job,Job::Write(_,path,..) if path.starts_with("/auth/"));
                 let result = (|| match job {
                     Job::Login => api.login(),
                     Job::Refresh => api.bootstrap(),
                     Job::Resolve(force) => api.resolve(force),
-                    Job::Write(method, path, body) => {
-                        let reply = api.request(&method, &path, body)?;
+                    Job::Write(method, path, body, key) => {
+                        let reply = api.request_keyed(&method, &path, body, key)?;
                         if path == "/auth/logout" && reply["user"].is_null() {
                             return Ok(Value::Null);
                         }
@@ -190,10 +191,18 @@ impl Orbit {
             self.flush_inspector(cx);
             self.auth_pending = true;
         }
-        if crate::data::page_target(path).is_some() {
+        // A new task or tab shows at once as local-<key>, the id the outbox
+        // gives it offline too; the server's id replaces it on the next sync.
+        let key = (method == "POST"
+            && (path == "/api/v1/tasks"
+                || matches!(crate::data::page_target(path), Some((_, None)))))
+        .then(|| uuid::Uuid::now_v7().to_string());
+        if let Some(key) = &key {
+            crate::data::project_write(&mut self.data, method, path, &body, key);
+            self.views_state.invalidate();
+        } else if crate::data::page_target(path).is_some() {
             // A tab write: the task's tab list changes, never the task row.
-            let local = (method == "POST").then(|| "pending".to_string());
-            crate::data::project_page(&mut self.data, method, path, &body, &Value::Null, local);
+            crate::data::project_page(&mut self.data, method, path, &body, &Value::Null, None);
         } else if let Some(id) = path.strip_prefix("/api/v1/tasks/") {
             if method == "PATCH" {
                 if let Some(t) = self.data["tasks"]
@@ -215,7 +224,7 @@ impl Orbit {
                 }
             }
         }
-        self.enqueue(Job::Write(method.into(), path.into(), body), cx);
+        self.enqueue(Job::Write(method.into(), path.into(), body, key), cx);
     }
     pub fn patch(&mut self, id: &str, mut patch: Value, cx: &mut Context<Self>) {
         if patch["version"].is_null()

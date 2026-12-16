@@ -200,7 +200,16 @@ impl Orbit {
                 app.reports.loading = false;
                 app.reports.loaded = Some(Instant::now());
                 match result {
-                    Ok(data) => {
+                    Ok(mut data) => {
+                        // Reports still on their way to the server stay on the board.
+                        let sending: Vec<Value> = items(&app.reports.data, "reports")
+                            .iter()
+                            .filter(|r| s(r, "id").starts_with("local-"))
+                            .cloned()
+                            .collect();
+                        if let Some(rs) = data["reports"].as_array_mut() {
+                            rs.extend(sending)
+                        }
                         app.reports.data = data;
                         app.reports.error = None;
                     }

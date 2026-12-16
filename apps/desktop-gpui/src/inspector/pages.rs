@@ -355,17 +355,28 @@ impl Orbit {
     ) -> (Div, Option<AnyElement>) {
         let list = summaries(t);
         let pages = &mut self.inspector_state.pages;
-        // A tab deleted elsewhere falls back to Notes; a new one opens once listed.
-        if let Some(tab) = &pages.tab
+        // A tab made here follows the id the server gave it; one deleted
+        // elsewhere falls back to Notes.
+        if let Some(tab) = pages.tab.clone()
             && !list.iter().any(|p| p["id"] == tab.as_str())
         {
-            pages.tab = None;
-            pages.editor = None;
+            match self.data["_assigned"][tab.as_str()].as_str() {
+                Some(id) if list.iter().any(|p| p["id"] == id) => {
+                    pages.tab = Some(id.to_string());
+                    if let Some((page, _)) = &mut pages.editor {
+                        *page = id.to_string()
+                    }
+                }
+                _ => {
+                    pages.tab = None;
+                    pages.editor = None;
+                }
+            }
         }
         if let Some(title) = pages.waiting_for.clone()
             && let Some(row) = list
                 .iter()
-                .find(|p| s(p, "title").eq_ignore_ascii_case(&title) && !s(p, "id").starts_with("pending"))
+                .find(|p| s(p, "title").eq_ignore_ascii_case(&title))
         {
             pages.waiting_for = None;
             pages.tab = Some(s(row, "id"));
