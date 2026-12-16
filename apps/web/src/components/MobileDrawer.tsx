@@ -133,9 +133,10 @@ export function MobileDrawer({
             role="dialog"
             aria-label="Menu"
             // Flush with the screen's top, bottom and left edges, so no page shows through a
-            // corner gap; only the open right edge is rounded. Its header row lines up with the
+            // corner gap. Only the bottom-right corner is rounded: the top-right stays square so
+            // the top edge meets the flat status bar cleanly. Its header row lines up with the
             // page header's (see --header-top), and the footer clears the home indicator.
-            className="surface-z3 surface-drawer absolute inset-y-0 left-0 w-[300px] max-w-[84vw] rounded-r-[22px] flex flex-col overflow-hidden touch-pan-y select-none pt-[var(--header-top)] pb-[max(env(safe-area-inset-bottom,0px),0.5rem)]"
+            className="surface-z3 surface-drawer absolute inset-y-0 left-0 w-[300px] max-w-[84vw] rounded-br-[22px] flex flex-col overflow-hidden touch-pan-y select-none pt-[var(--header-top)] pb-[max(env(safe-area-inset-bottom,0px),0.5rem)]"
             // Starts past its own right-edge shadow, so none of it shows before the slide.
             initial={{ x: "calc(-100% - 40px)" }}
             animate={{ x: 0 }}
