@@ -368,7 +368,33 @@ impl Orbit {
                                 },
                             )))
                         }),
-                )
+                );
+                #[cfg(target_os = "macos")]
+                {
+                    let login = background::login::enabled();
+                    let hint = if background::login::installed() {
+                        "Start Orbit in the menu bar when you log in, ready for ⌥O and ⌥P."
+                    } else {
+                        "Start Orbit in the menu bar when you log in. Works once Orbit is in Applications."
+                    };
+                    d = d.child(
+                        row()
+                            .gap_3()
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .gap(px(2.))
+                                    .child("Open at login")
+                                    .child(meta(hint, p)),
+                            )
+                            .child(switch("login", login, p).on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    background::login::set(!login);
+                                    cx.notify()
+                                },
+                            ))),
+                    )
+                }
             }
             _ => {
                 let active = self.prefs["reminders"] == true;
