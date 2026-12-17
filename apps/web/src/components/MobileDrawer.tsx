@@ -1,11 +1,10 @@
 import { useId, useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
-  Calendar,
   Check,
   ChevronDown,
-  Clock,
   Filter,
+  Folder,
   Inbox,
   Layers,
   LogOut,
@@ -16,7 +15,6 @@ import {
   Settings,
   RefreshCw,
   Sun,
-  SunMedium,
   Trash2,
   UserPlus,
   X,
@@ -24,10 +22,18 @@ import {
 } from "./ui/Icon";
 import type { Project, SavedView } from "@orbit/shared";
 import type { ThemePreference } from "../hooks/useTheme";
-import { FEEDBACK_ITEMS, ROADMAP_ITEM, type ActiveRoute } from "./Sidebar";
+import {
+  FEEDBACK_ITEMS,
+  ROADMAP_ITEM,
+  TODAY_PILL_ACTIVE_STYLE,
+  TODAY_PILL_STYLE,
+  type ActiveRoute,
+  type ReportProjectsNav,
+  type TaskCounts,
+} from "./Sidebar";
 import { Button, ProjectDot, cn } from "./ui";
 import { updateStatusText, useAppUpdate } from "../lib/appUpdate";
-import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
+import { cssColor, paletteVar } from "../lib/colors";
 import { PANEL_FADE, PANEL_SPRING, SHEET_SPRING } from "../lib/motion";
 import { Avatar, type ProfileUser } from "./ProfileMenu";
 import { CLOSE_MOBILE_MENU_EVENT } from "./AccountMenuButton";
@@ -39,11 +45,15 @@ interface MobileDrawerProps {
   route: ActiveRoute;
   projects: Project[];
   savedViews: SavedView[];
-  counts: { inbox: number; today: number; upcoming: number; waiting: number; all: number };
+  counts: TaskCounts;
   /** Open top-level task count per project id. */
   projectCounts: Map<string, number>;
   /** How many reports are still New on each feedback board. */
   feedbackCounts?: { bug: number; feature: number };
+  reportProjects?: ReportProjectsNav;
+  /** The Tasks section is folded shut (remembered between visits). */
+  tasksCollapsed: boolean;
+  onToggleTasks: () => void;
   themePref: ThemePreference;
   onClose: () => void;
   onSelectRoute: (route: ActiveRoute) => void;
@@ -54,19 +64,6 @@ interface MobileDrawerProps {
   onLogout: () => void;
   user?: ProfileUser;
 }
-
-const NAV_ITEMS: Array<{
-  key: "inbox" | "today" | "upcoming" | "waiting" | "all";
-  label: string;
-  icon: IconComponent;
-  tint: PaletteKey;
-}> = [
-  { key: "inbox", label: "Inbox", icon: Inbox, tint: "blue" },
-  { key: "today", label: "Today", icon: SunMedium, tint: "orange" },
-  { key: "upcoming", label: "Upcoming", icon: Calendar, tint: "red" },
-  { key: "waiting", label: "Waiting", icon: Clock, tint: "purple" },
-  { key: "all", label: "All", icon: Layers, tint: "indigo" },
-];
 
 const THEME_ICON: Record<ThemePreference, IconComponent> = { dark: Moon, light: Sun, system: Monitor };
 
@@ -79,6 +76,9 @@ export function MobileDrawer({
   savedViews,
   counts,
   projectCounts,
+  reportProjects,
+  tasksCollapsed,
+  onToggleTasks,
   themePref,
   onClose,
   onSelectRoute,
@@ -91,6 +91,7 @@ export function MobileDrawer({
 }: MobileDrawerProps) {
   // The status bar dims with the page under the scrim.
   useScrimThemeColor(open);
+  const tasksId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -178,47 +179,97 @@ export function MobileDrawer({
                 <Search className="w-[18px] h-[18px]" strokeWidth={1.6} /> Search
               </button>
 
-              <nav className="space-y-0.5">
-                {NAV_ITEMS.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <DrawerRow
-                      key={item.key}
-                      active={route.kind === item.key}
-                      onClick={() => go({ kind: item.key })}
-                      icon={<Icon className="w-5 h-5" strokeWidth={1.6} style={{ color: paletteVar(item.tint) }} />}
-                      label={item.label}
-                      count={counts[item.key]}
-                    />
-                  );
-                })}
-              </nav>
-
+              {/* ---- Tasks: Inbox and All; Today is the amber pill, the rest live in Search ---- */}
               <div className="space-y-0.5">
-                <div className="flex items-center justify-between pl-3 pr-0.5 h-9">
-                  <span className="orbit-section-header text-[var(--text-tertiary)]">Smart Views</span>
-                  <Button
-                    variant="ghost"
-                    size="touch"
-                    className="!h-9 !w-9"
-                    onClick={leaveTo(onOpenViewBuilder)}
-                    aria-label="New smart view"
+                <div className="flex items-center gap-1.5 pr-1 h-9">
+                  <button
+                    type="button"
+                    data-haptic
+                    onClick={onToggleTasks}
+                    aria-expanded={!tasksCollapsed}
+                    aria-controls={tasksId}
+                    className="flex-1 min-w-0 h-9 flex items-center gap-1.5 pl-3 pr-1 rounded-[9px] text-left cursor-pointer active:bg-[var(--bg-active)] transition-colors duration-100 touch-manipulation"
                   >
-                    <Plus className="w-[18px] h-[18px]" strokeWidth={1.75} />
-                  </Button>
+                    <span className="orbit-section-header text-[var(--text-tertiary)]">Tasks</span>
+                    <ChevronDown
+                      aria-hidden
+                      className={cn(
+                        "w-3.5 h-3.5 text-[var(--text-tertiary)] transition-transform duration-200 ease-[var(--ease-orbit)] motion-reduce:transition-none",
+                        tasksCollapsed && "-rotate-90"
+                      )}
+                      strokeWidth={2}
+                    />
+                    {tasksCollapsed && counts.all > 0 && (
+                      <span className="ml-auto orbit-meta text-[var(--text-tertiary)] tabular-nums">{counts.all}</span>
+                    )}
+                  </button>
+                  {tasksCollapsed && counts.today > 0 && (
+                    <DrawerTodayPill count={counts.today} active={route.kind === "today"} onClick={() => go({ kind: "today" })} />
+                  )}
                 </div>
-                {savedViews.map((v) => (
-                  <DrawerRow
-                    key={v.id}
-                    active={route.kind === "saved-view" && route.viewId === v.id}
-                    onClick={() => go({ kind: "saved-view", viewId: v.id })}
-                    icon={<Filter className="w-[18px] h-[18px]" strokeWidth={1.6} style={{ color: cssColor(v.color) }} />}
-                    label={v.name}
-                  />
-                ))}
+                {!tasksCollapsed && (
+                  <nav id={tasksId} aria-label="Tasks" className="space-y-0.5">
+                    <DrawerRow
+                      active={route.kind === "inbox"}
+                      onClick={() => go({ kind: "inbox" })}
+                      icon={<Inbox className="w-5 h-5" strokeWidth={1.6} style={{ color: paletteVar("blue") }} />}
+                      label="Inbox"
+                      count={counts.inbox}
+                    />
+                    <DrawerRow
+                      active={route.kind === "all"}
+                      onClick={() => go({ kind: "all" })}
+                      icon={<Layers className="w-5 h-5" strokeWidth={1.6} style={{ color: paletteVar("indigo") }} />}
+                      label="All"
+                      count={counts.all}
+                      accessory={
+                        counts.today > 0 ? (
+                          <DrawerTodayPill count={counts.today} active={route.kind === "today"} onClick={() => go({ kind: "today" })} />
+                        ) : undefined
+                      }
+                    />
+                    {projects.map((p) => (
+                      <DrawerRow
+                        key={p.id}
+                        active={route.kind === "project" && route.projectId === p.id}
+                        onClick={() => go({ kind: "project", projectId: p.id })}
+                        icon={<ProjectDot color={p.color} className="w-2.5 h-2.5" />}
+                        label={p.name}
+                        count={projectCounts.get(p.id)}
+                      />
+                    ))}
+                  </nav>
+                )}
               </div>
 
-              <div className="space-y-0.5">
+              {/* Only when there is something in it: phones have little room, and Search reaches every view. */}
+              {savedViews.length > 0 && (
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between pl-3 pr-0.5 h-9">
+                    <span className="orbit-section-header text-[var(--text-tertiary)]">Smart Views</span>
+                    <Button
+                      variant="ghost"
+                      size="touch"
+                      className="!h-9 !w-9"
+                      onClick={leaveTo(onOpenViewBuilder)}
+                      aria-label="New smart view"
+                    >
+                      <Plus className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                    </Button>
+                  </div>
+                  {savedViews.map((v) => (
+                    <DrawerRow
+                      key={v.id}
+                      active={route.kind === "saved-view" && route.viewId === v.id}
+                      onClick={() => go({ kind: "saved-view", viewId: v.id })}
+                      icon={<Filter className="w-[18px] h-[18px]" strokeWidth={1.6} style={{ color: cssColor(v.color) }} />}
+                      label={v.name}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-0.5 pt-3 border-t border-[var(--border-hairline)]">
                 <div className="flex items-center pl-3 h-9">
                   <span className="orbit-section-header text-[var(--text-tertiary)]">Feedback</span>
                 </div>
@@ -243,21 +294,42 @@ export function MobileDrawer({
                 />
               </div>
 
-              {projects.length > 0 && (
+              {reportProjects && reportProjects.total > 0 && (
                 <div className="space-y-0.5">
                   <div className="flex items-center pl-3 h-9">
                     <span className="orbit-section-header text-[var(--text-tertiary)]">Projects</span>
                   </div>
-                  {projects.map((p) => (
+                  {reportProjects.items.map(({ project, open }) => (
                     <DrawerRow
-                      key={p.id}
-                      active={route.kind === "project" && route.projectId === p.id}
-                      onClick={() => go({ kind: "project", projectId: p.id })}
-                      icon={<ProjectDot color={p.color} className="w-2.5 h-2.5" />}
-                      label={p.name}
-                      count={projectCounts.get(p.id)}
+                      key={project.id}
+                      active={route.kind === "report-project" && route.projectId === project.id}
+                      onClick={() => go({ kind: "report-project", projectId: project.id })}
+                      icon={<ProjectDot color={project.color} className="w-2.5 h-2.5" />}
+                      label={project.name}
+                      count={open}
                     />
                   ))}
+                  {reportProjects.total > 5 ? (
+                    <DrawerRow
+                      quiet
+                      active={route.kind === "report-projects"}
+                      onClick={() => go({ kind: "report-projects" })}
+                      icon={<Folder className="w-[18px] h-[18px]" strokeWidth={1.6} />}
+                      label="All projects"
+                      count={reportProjects.total}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      data-haptic
+                      onClick={() => go({ kind: "report-projects" })}
+                      aria-current={route.kind === "report-projects" ? "page" : undefined}
+                      style={{ backgroundColor: route.kind === "report-projects" ? "var(--bg-active)" : undefined }}
+                      className="w-full h-10 flex items-center px-3 rounded-[11px] text-[14px] font-medium text-[var(--text-tertiary)] text-left cursor-pointer active:bg-[var(--bg-active)] transition-colors duration-100"
+                    >
+                      All projects
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -467,19 +539,45 @@ function DrawerRow({
   label,
   count,
   trailing,
+  accessory,
   active = false,
   quiet = false,
+  className,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
   count?: number;
   trailing?: string;
+  /** A control of its own beside the count (the Today pill): laid over the row, never inside its button. */
+  accessory?: ReactNode;
   active?: boolean;
   /** Secondary rows (footer) read a step quieter than navigation. */
   quiet?: boolean;
+  className?: string;
   onClick: () => void;
 }) {
+  if (accessory) {
+    return (
+      <div className="relative">
+        <DrawerRow
+          icon={icon}
+          label={label}
+          trailing={trailing}
+          active={active}
+          quiet={quiet}
+          onClick={onClick}
+          className="pr-[132px]"
+        />
+        <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-2">
+          {accessory}
+          {count !== undefined && count > 0 && (
+            <span className="orbit-meta text-[var(--text-tertiary)] pointer-events-none">{count}</span>
+          )}
+        </span>
+      </div>
+    );
+  }
   return (
     <button
       type="button"
@@ -489,7 +587,8 @@ function DrawerRow({
       style={{ backgroundColor: active ? "var(--bg-active)" : undefined }}
       className={cn(
         "w-full h-11 flex items-center gap-3 px-3 rounded-[11px] orbit-nav-item text-left cursor-pointer active:bg-[var(--bg-active)] transition-colors duration-100",
-        quiet ? "text-[var(--text-secondary)]" : "text-[var(--text-primary)]"
+        quiet ? "text-[var(--text-secondary)]" : "text-[var(--text-primary)]",
+        className
       )}
     >
       <span className="w-5 shrink-0 flex items-center justify-center">{icon}</span>
@@ -498,6 +597,27 @@ function DrawerRow({
       {count !== undefined && count > 0 && (
         <span className="orbit-meta text-[var(--text-tertiary)]">{count}</span>
       )}
+    </button>
+  );
+}
+
+/** The amber "<N> today" pill, sized for a finger (a 32px tall hit area around a compact pill). */
+function DrawerTodayPill({ count, active, onClick }: { count: number; active: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      data-haptic
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      aria-label={`${count} today: open Today`}
+      className="shrink-0 h-8 -my-1 flex items-center cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent]"
+    >
+      <span
+        style={active ? TODAY_PILL_ACTIVE_STYLE : TODAY_PILL_STYLE}
+        className="inline-flex items-center h-[22px] px-2 rounded-full text-[12.5px] leading-none font-medium tabular-nums whitespace-nowrap active:scale-[0.96] motion-reduce:active:scale-100 transition-transform duration-100"
+      >
+        {count} today
+      </span>
     </button>
   );
 }

@@ -4,6 +4,7 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   REPORT_TYPE_LABELS,
   getLocalToday,
+  reportProjectIds,
   type Report,
   type ReportType,
   type ReportsPayload,
@@ -23,7 +24,9 @@ import { useEdgeSwipeOpen } from "./hooks/useEdgeSwipeOpen";
 import { PANEL_TRANSITION } from "./lib/motion";
 import { BottomSheet } from "./components/ui";
 import { UnauthorizedError, api } from "./lib/api";
-import { Sidebar, type ActiveRoute } from "./components/Sidebar";
+import { Sidebar, isReportRoute, type ActiveRoute, type ReportProjectsNav } from "./components/Sidebar";
+import { useReportProjectRanking } from "./hooks/useReportProjectRanking";
+import { useStoredFlag } from "./hooks/useStoredFlag";
 import { MobileNav } from "./components/MobileNav";
 import { MobileDrawer } from "./components/MobileDrawer";
 import { TaskInspector } from "./components/TaskInspector";
@@ -46,6 +49,8 @@ import { nextProjectColor } from "./lib/colors";
 import { VoiceDock, assistantUndo, isReportAction, type AssistantResult, type VoiceDockHandle } from "./features/assistant";
 import { TrashView } from "./views/TrashView";
 import { ReportBoardView } from "./views/ReportBoardView";
+import { ReportProjectWorkspaceView } from "./views/ReportProjectWorkspaceView";
+import { ReportProjectsDirectoryView } from "./views/ReportProjectsDirectoryView";
 import { ReportPanel } from "./components/ReportPanel";
 import { ReportSheet } from "./components/ReportSheet";
 import { NewReportDialog } from "./components/NewReportDialog";
@@ -111,6 +116,7 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [completedTodayCount, setCompletedTodayCount] = useState(0);
+  const [tasksCollapsed, toggleTasksCollapsed] = useStoredFlag("orbit_sidebar_tasks_collapsed");
 
   const todayIso = getLocalToday();
   const closeInspector = useCallback(() => setSelectedTaskId(null), []);
@@ -119,6 +125,55 @@ export function App() {
   const reportsData = useReports(!bootstrapQuery.isLoading && !(bootstrapQuery.error instanceof UnauthorizedError));
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [newReportType, setNewReportType] = useState<ReportType | null>(null);
+  /** A project workspace's + New pre-tags the report with its project; undefined keeps the dialog's last pick. */
+  const [newReportProjectId, setNewReportProjectId] = useState<string | null | undefined>(undefined);
+  const openNewReport = (type: ReportType, projectId?: string | null) => {
+    setNewReportProjectId(projectId);
+    setNewReportType(type);
+  };
+  const onReportRoute = isReportRoute(route);
+
+  // ---- Report projects: sidebar ranking, workspace tabs ----------------------
+  const ranking = useReportProjectRanking(reportsData.projects, reportsData.reports);
+  /** Each workspace's tab, for this session. */
+  const [projectTabs, setProjectTabs] = useState<Record<string, ReportType>>(() => {
+    try {
+      const raw = JSON.parse(sessionStorage.getItem("orbit_report_project_tabs") ?? "{}") as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(raw).filter(([, v]) => v === "bug" || v === "feature")) as Record<string, ReportType>;
+    } catch {
+      return {};
+    }
+  });
+  const setProjectTab = useCallback((projectId: string, tab: ReportType) => {
+    setProjectTabs((cur) => {
+      if (cur[projectId] === tab) return cur;
+      const next = { ...cur, [projectId]: tab };
+      try {
+        sessionStorage.setItem("orbit_report_project_tabs", JSON.stringify(next));
+      } catch {
+        /* storage unavailable */
+      }
+      return next;
+    });
+  }, []);
+  /** The remembered tab, else the one with open items (bugs when both or neither have some). */
+  const projectTab = (projectId: string): ReportType => {
+    const remembered = projectTabs[projectId];
+    if (remembered) return remembered;
+    const a = ranking.activity.get(projectId);
+    return a && a.openBugs === 0 && a.openFeatures > 0 ? "feature" : "bug";
+  };
+  /** The sidebar's report project rows: the steady top five, plus the open one when it isn't among them. */
+  const reportProjectsNav = useMemo((): ReportProjectsNav => {
+    const open = (id: string) => ranking.activity.get(id)?.open ?? 0;
+    const items = ranking.top.map((project) => ({ project, open: open(project.id) }));
+    const activeId = route.kind === "report-project" ? route.projectId : null;
+    if (activeId && !items.some((i) => i.project.id === activeId)) {
+      const active = reportsData.projects.find((p) => p.id === activeId);
+      if (active) items.push({ project: active, open: open(active.id) });
+    }
+    return { items, total: reportsData.projects.length };
+  }, [ranking.top, ranking.activity, route, reportsData.projects]);
   const [reportPinned, setReportPinned] = useState(() => {
     try {
       return localStorage.getItem("orbit_report_pinned") === "1";
@@ -152,8 +207,8 @@ export function App() {
    */
   const [askReportId, setAskReportId] = useState<string | null>(null);
   useEffect(() => {
-    if (route.kind !== "reports") setAskReportId(null);
-  }, [route.kind]);
+    if (!onReportRoute) setAskReportId(null);
+  }, [onReportRoute]);
   useEffect(() => {
     if (selectedReportId) setAskReportId((cur) => (cur && cur !== selectedReportId ? null : cur));
   }, [selectedReportId]);
@@ -221,7 +276,14 @@ export function App() {
   }, [tasks]);
 
   const { sections: viewSections, flatTasks } = useMemo(() => {
-    if (route.kind === "design-system" || route.kind === "trash" || route.kind === "reports" || route.kind === "roadmap") {
+    if (
+      route.kind === "design-system" ||
+      route.kind === "trash" ||
+      route.kind === "reports" ||
+      route.kind === "roadmap" ||
+      route.kind === "report-project" ||
+      route.kind === "report-projects"
+    ) {
       return { sections: [], flatTasks: [] };
     }
     if (route.kind === "project") {
@@ -336,7 +398,7 @@ export function App() {
       else if (settingsOpen) setSettingsOpen(false);
       else if (helpOpen) setHelpOpen(false);
       else if (multiSelectedIds.size > 0) setMultiSelectedIds(new Set());
-      else if (route.kind === "reports" && selectedReportId) {
+      else if (onReportRoute && selectedReportId) {
         if (!(isDesktop && reportPinned)) setSelectedReportId(null);
       }
       else if (selectedTaskId) setSelectedTaskId(null);
@@ -353,6 +415,34 @@ export function App() {
       !newReportType,
     () => setMobileMenuOpen(true)
   );
+
+  const openMobileMenu = () => {
+    haptic("light");
+    setMobileMenuOpen(true);
+  };
+  /** Closing the drawer is the safe moment to re-rank its project rows (nothing is under a thumb). */
+  const closeMobileMenu = () => {
+    setMobileMenuOpen(false);
+    ranking.refresh();
+  };
+
+  /** Every route change: report project visits count toward the sidebar's ranking. */
+  const navigate = (next: ActiveRoute) => {
+    setRoute(next);
+    setFocusedTaskId(null);
+    setMultiSelectedIds(new Set());
+    if (next.kind === "report-project") ranking.recordClick(next.projectId);
+  };
+
+  /** Opens a report: in the open project workspace when it belongs there, else on its board. */
+  const openReport = (r: Report) => {
+    if (route.kind === "report-project" && reportProjectIds(r).includes(route.projectId)) {
+      setProjectTab(route.projectId, r.type);
+    } else {
+      setRoute({ kind: "reports", type: r.type });
+    }
+    setSelectedReportId(r.id);
+  };
 
   if (bootstrapQuery.error instanceof UnauthorizedError) return <SignInScreen />;
   if (bootstrapQuery.isLoading) {
@@ -430,7 +520,7 @@ export function App() {
   ) : null;
 
   // Desktop: the open report goes with each command. Phones: the one "Ask AI" picked.
-  const attachedReportId = (isDesktop && route.kind === "reports" && selectedReportId) || askReportId;
+  const attachedReportId = (isDesktop && onReportRoute && selectedReportId) || askReportId;
   const attachedReport = attachedReportId ? reportsData.reports.find((r) => r.id === attachedReportId) : undefined;
 
   const onAssistantApplied = (result: AssistantResult) => {
@@ -458,11 +548,12 @@ export function App() {
     // Desktop, on a board with nothing open: a report filed by voice opens once it's
     // loaded, ready for screenshots or a target. The dock moves into its sheet, so the reply stays in view.
     const created = [...reportActions].reverse().find((a) => a.type === "report_created");
-    if (created && isDesktop && route.kind === "reports" && !selectedReportId) {
+    if (created && isDesktop && onReportRoute && !selectedReportId) {
       void refreshed.then(() => {
         const r = queryClient.getQueryData<ReportsPayload>(REPORTS_KEY)?.reports.find((x) => x.id === created.reportId);
         if (!r) return;
         setRoute((cur) => (cur.kind === "reports" && cur.type !== r.type ? { kind: "reports", type: r.type } : cur));
+        if (route.kind === "report-project" && reportProjectIds(r).includes(route.projectId)) setProjectTab(route.projectId, r.type);
         setSelectedReportId((cur) => cur ?? r.id);
       });
     }
@@ -480,9 +571,14 @@ export function App() {
   };
 
   const inspectorEl =
-    route.kind === "reports" && !isDesktop ? (
+    onReportRoute && !isDesktop ? (
       reportEl
-    ) : route.kind !== "design-system" && route.kind !== "reports" && route.kind !== "trash" && route.kind !== "roadmap" && selectedTask ? (
+    ) : route.kind !== "design-system" &&
+      !onReportRoute &&
+      route.kind !== "trash" &&
+      route.kind !== "roadmap" &&
+      route.kind !== "report-projects" &&
+      selectedTask ? (
         <TaskInspector
           variant={isDesktop ? "panel" : "sheet"}
           task={selectedTask}
@@ -556,13 +652,12 @@ export function App() {
         projectCounts={projectCounts}
         counts={counts}
         feedbackCounts={reportsData.newCounts}
+        reportProjects={reportProjectsNav}
+        tasksCollapsed={tasksCollapsed}
+        onToggleTasks={toggleTasksCollapsed}
         themePref={themePref}
         onCycleTheme={cycleTheme}
-        onSelectRoute={(next) => {
-          setRoute(next);
-          setFocusedTaskId(null);
-          setMultiSelectedIds(new Set());
-        }}
+        onSelectRoute={navigate}
         onQuickCapture={() => setQuickCaptureOpen(true)}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenViewBuilder={() => setViewBuilderOpen(true)}
@@ -589,12 +684,12 @@ export function App() {
         counts={counts}
         projectCounts={projectCounts}
         feedbackCounts={reportsData.newCounts}
+        reportProjects={reportProjectsNav}
+        tasksCollapsed={tasksCollapsed}
+        onToggleTasks={toggleTasksCollapsed}
         themePref={themePref}
-        onClose={() => setMobileMenuOpen(false)}
-        onSelectRoute={(next) => {
-          setRoute(next);
-          setFocusedTaskId(null);
-        }}
+        onClose={closeMobileMenu}
+        onSelectRoute={navigate}
         onCycleTheme={cycleTheme}
         onOpenSearch={() => setCommandPaletteOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -619,12 +714,41 @@ export function App() {
           error={reportsData.query.error ? "Couldn't load reports. Check your connection and try again." : null}
           selectedId={selectedReportId}
           onOpen={(id) => setSelectedReportId((cur) => (cur === id ? null : id))}
-          onCreate={() => setNewReportType(route.type)}
+          onCreate={() => openNewReport(route.type)}
           onMove={(id, patch) => reportsData.updateReport.mutate({ id, data: patch })}
-          onOpenMobileMenu={() => {
-            haptic("light");
-            setMobileMenuOpen(true);
-          }}
+          onOpenMobileMenu={openMobileMenu}
+        />
+      ) : route.kind === "report-project" ? (
+        <ReportProjectWorkspaceView
+          key={route.projectId}
+          projectId={route.projectId}
+          tab={projectTab(route.projectId)}
+          onTabChange={(tab) => setProjectTab(route.projectId, tab)}
+          pinned={ranking.isPinned(route.projectId)}
+          onTogglePin={() => ranking.togglePin(route.projectId)}
+          onCreate={(type) => openNewReport(type, route.projectId)}
+          onOpenAllProjects={() => navigate({ kind: "report-projects" })}
+          reports={reportsData.reports}
+          projects={reportsData.projects}
+          teams={reportsData.teams}
+          users={reportsData.users}
+          me={bootstrapQuery.data?.user?.email?.toLowerCase()}
+          loading={reportsData.query.isLoading}
+          error={reportsData.query.error ? "Couldn't load reports. Check your connection and try again." : null}
+          selectedId={selectedReportId}
+          onOpen={(id) => setSelectedReportId((cur) => (cur === id ? null : id))}
+          onMove={(id, patch) => reportsData.updateReport.mutate({ id, data: patch })}
+          onOpenMobileMenu={openMobileMenu}
+        />
+      ) : route.kind === "report-projects" ? (
+        <ReportProjectsDirectoryView
+          ranked={ranking.ranked}
+          activity={ranking.activity}
+          isPinned={ranking.isPinned}
+          onTogglePin={ranking.togglePin}
+          onOpenProject={(projectId) => navigate({ kind: "report-project", projectId })}
+          onOpenMobileMenu={openMobileMenu}
+          loading={reportsData.query.isLoading}
         />
       ) : route.kind === "roadmap" ? (
         <Suspense fallback={null}>
@@ -719,8 +843,8 @@ export function App() {
       {inspectorEl && !isDesktop && (
         <BottomSheet
           key="inspector-sheet"
-          label={route.kind === "reports" ? "Report" : "Task details"}
-          onClose={route.kind === "reports" ? () => setSelectedReportId(null) : closeInspector}
+          label={onReportRoute ? "Report" : "Task details"}
+          onClose={onReportRoute ? () => setSelectedReportId(null) : closeInspector}
         >
           {inspectorEl}
         </BottomSheet>
@@ -762,13 +886,7 @@ export function App() {
       )}
       </AnimatePresence>
 
-      <MobileNav
-        route={route}
-        onSelectRoute={(next) => {
-          setRoute(next);
-          setFocusedTaskId(null);
-        }}
-      />
+      <MobileNav route={route} onSelectRoute={navigate} />
 
       <BulkActionBar
         selectedIds={selectedIdsArr}
@@ -801,16 +919,16 @@ export function App() {
         }}
         attachedReport={attachedReport ? { id: attachedReport.id, number: attachedReport.number, title: attachedReport.title } : null}
         placeholder={
-          route.kind !== "reports"
+          !onReportRoute
             ? undefined
             : attachedReport
               ? `update #${attachedReport.number}, flag needs info, set a target`
-              : route.type === "bug"
+              : (route.kind === "reports" ? route.type : route.kind === "report-project" ? projectTab(route.projectId) : "bug") === "bug"
                 ? "file a bug, or ask what needs info"
                 : "request a feature, or ask what needs info"
         }
         onDetach={() => setAskReportId(null)}
-        container={isDesktop && route.kind === "reports" && reportEl ? dockHost : null}
+        container={isDesktop && onReportRoute && reportEl ? dockHost : null}
         hidden={multiSelectedIds.size > 0 || (!isDesktop && !!selectedTask)}
         shortcutsEnabled={
           !(quickCaptureOpen || commandPaletteOpen || rescheduleOpen || viewBuilderOpen || settingsOpen || helpOpen)
@@ -821,7 +939,7 @@ export function App() {
 
       {isDesktop && (
         <ReportSheet
-          open={route.kind === "reports" && !!reportEl}
+          open={onReportRoute && !!reportEl}
           label={selectedReport ? `#${selectedReport.number} ${selectedReport.title}` : "Report"}
           pinned={reportPinned}
           onClose={() => setSelectedReportId(null)}
@@ -836,6 +954,7 @@ export function App() {
       <NewReportDialog
         type={newReportType}
         projects={reportsData.projects}
+        defaultProjectId={newReportProjectId}
         onCreate={async (input) => {
           const { report } = await reportsData.createReport.mutateAsync(input);
           setSelectedReportId(report.id);
@@ -862,10 +981,17 @@ export function App() {
         tasks={tasks}
         projects={projects}
         savedViews={savedViews}
+        reports={reportsData.reports}
+        reportProjects={ranking.ranked}
+        reportActivity={ranking.activity}
         theme={resolvedTheme}
         onClose={() => setCommandPaletteOpen(false)}
-        onSelectRoute={(next) => setRoute(next)}
+        onSelectRoute={navigate}
         onSelectTask={(id) => setSelectedTaskId(id)}
+        onOpenReport={openReport}
+        onNewReport={(type) =>
+          openNewReport(type, route.kind === "report-project" ? route.projectId : undefined)
+        }
         onQuickCapture={() => setQuickCaptureOpen(true)}
         onToggleTheme={cycleTheme}
         onOpenSettings={() => setSettingsOpen(true)}

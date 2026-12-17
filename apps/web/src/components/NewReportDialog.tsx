@@ -12,6 +12,11 @@ import { classifyMicError, micSettingsSteps } from "../features/assistant/micPer
 interface NewReportDialogProps {
   type: ReportType | null;
   projects: ReportProject[];
+  /**
+   * Pre-tags the new report with this project each time the dialog opens
+   * (a project workspace's + New). Left out, the last pick stays.
+   */
+  defaultProjectId?: string | null;
   /** Resolves with the new report's id; the board then opens it. */
   onCreate: (input: {
     type: ReportType;
@@ -41,7 +46,7 @@ const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).pa
  * A quick way to file a report by hand, laid out like Quick Capture. Type or
  * dictate; on save the AI tidies the text into a report (Undo in the sheet).
  */
-export function NewReportDialog({ type, projects, onCreate, onClose }: NewReportDialogProps) {
+export function NewReportDialog({ type, projects, defaultProjectId, onCreate, onClose }: NewReportDialogProps) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -91,6 +96,7 @@ export function NewReportDialog({ type, projects, onCreate, onClose }: NewReport
     setSaving(false);
     setTidying(false);
     setIsPublic(false);
+    if (defaultProjectId !== undefined) setProjectId(defaultProjectId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [type]);
 

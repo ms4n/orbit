@@ -12,7 +12,7 @@
     "build": "pnpm --filter @orbit/shared build && pnpm --filter @orbit/web build && pnpm --filter @orbit/worker build",
     "start": "pnpm --filter @orbit/worker start",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter @orbit/shared test",
+    "test": "pnpm --filter @orbit/shared test && pnpm --filter @orbit/web test",
     "db:migrate": "pnpm --filter @orbit/worker db:migrate",
     "db:copy-from-d1": "node --env-file-if-exists=.env --import tsx scripts/d1-to-pg.ts"
   },
