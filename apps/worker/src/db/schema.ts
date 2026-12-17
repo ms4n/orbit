@@ -401,3 +401,17 @@ export const desktopLoginCodes = pgTable(
     expiresIdx: index("idx_desktop_login_expiry").on(table.expiresAt),
   })
 );
+
+/** Daily use of the in-app AI features (migrations-pg/0007_ai_usage.sql; see middleware/ai-limit.ts). */
+export const aiUsage = pgTable(
+  "ai_usage",
+  {
+    accountId: text("account_id").notNull(),
+    feature: text("feature").notNull(),
+    day: text("day").notNull(),
+    count: integer("count").notNull().default(0),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.accountId, table.feature, table.day] }),
+  })
+);

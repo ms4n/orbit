@@ -1,6 +1,7 @@
 import { HTTPException } from "hono/http-exception";
 import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
+import { checkAiLimit } from "../middleware/ai-limit";
 import { zValidator } from "@hono/zod-validator";
 import { z, type ZodError } from "zod";
 import {
@@ -342,6 +343,9 @@ reportRoutes.get("/similar", async (c) => {
   if (!Number.isInteger(limit) || limit < 1 || limit > 10) {
     return c.json({ error: "limit: must be an integer between 1 and 10." }, 400);
   }
+  // Embeds the query with OpenAI: per-person (or per-token) limits.
+  const limited = await checkAiLimit(c as unknown as Context<AppBindings>, "similar");
+  if (limited) return limited;
   const matches = await new ReportService(c.env).findSimilar({
     query: q,
     type: c.req.query("type") || undefined,

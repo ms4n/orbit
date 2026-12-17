@@ -14,6 +14,10 @@ import { signSessionToken } from "../src/middleware/auth";
 import { ReportService } from "../src/services/report-service";
 import { createReportToolExecutor } from "../src/assistant/report-tools";
 import { EMBEDDING_MODEL } from "../src/services/report-embeddings";
+import { AiLimiter, memoryUsageStore, resetSharedAiLimiter } from "../src/middleware/ai-limit";
+
+// AI limits count in memory here (fresh per file); ai-limit.test.ts covers the limits and the Postgres store.
+resetSharedAiLimiter(new AiLimiter({ store: memoryUsageStore() }));
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const ORIGIN = "https://orbit.test";

@@ -12,6 +12,10 @@ import { openLiveUpstream, relayLive } from "../src/assistant/live";
 import { createApp } from "../src/app";
 import type { Env } from "../src/env";
 import { signSessionToken } from "../src/middleware/auth";
+import { AiLimiter, memoryUsageStore, resetSharedAiLimiter } from "../src/middleware/ai-limit";
+
+// AI limits count in memory here (fresh per file); ai-limit.test.ts covers the limits and the Postgres store.
+resetSharedAiLimiter(new AiLimiter({ store: memoryUsageStore() }));
 
 /** The browser's side of the relay: records what it is sent and how it is closed. */
 class FakeClient extends EventEmitter {

@@ -10,6 +10,7 @@ import { AssistantError } from "../assistant/types";
 import { LiveUpstreamError, abandonAfter, openLiveUpstream, relayLive } from "../assistant/live";
 import { isNodeUpgrade, upgradeWebSocket } from "../runtime/ws";
 import { isOwnOrigin } from "../middleware/origin";
+import { aiCaller, aiLimit, aiLimitResponse, AiLimitError, checkAiLimit, sharedAiLimiter } from "../middleware/ai-limit";
 
 const SPOKEN_COMMAND_PROMPT =
   "a short spoken command for a personal task app: adding, rescheduling, completing or noting tasks";
@@ -48,6 +49,7 @@ assistantRoutes.onError((err, c) => {
 /** Typed command: { text, today, timezone, reportId? } */
 assistantRoutes.post(
   "/command",
+  aiLimit("assistant"),
   async (c) => {
     const parsed = commandSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
@@ -69,7 +71,7 @@ assistantRoutes.post(
 );
 
 /** Spoken command: multipart with `audio` (webm/mp4/ogg/wav) plus today and timezone. */
-assistantRoutes.post("/voice", async (c) => {
+assistantRoutes.post("/voice", aiLimit("assistant"), async (c) => {
   const form = await c.req.formData().catch(() => null);
   const audio = form?.get("audio");
   if (!(audio instanceof File) || audio.size === 0) throw new AssistantError("No audio received.", 400);
@@ -115,6 +117,23 @@ assistantRoutes.get("/live", async (c, next) => {
   }
   const apiKey = c.env.OPENAI_API_KEY;
   if (!apiKey) throw new AssistantError("The assistant isn't set up: OPENAI_API_KEY is missing on the server.", 503);
+  // One open session per member (two for the owner), counted against the daily cap.
+  const caller = aiCaller(c);
+  let release: () => void;
+  try {
+    release = sharedAiLimiter(c.env.DB).acquireLive(caller);
+  } catch (err) {
+    if (err instanceof AiLimitError) return aiLimitResponse(c, err);
+    throw err;
+  }
+  const limited = await checkAiLimit(c, "live").catch((err: unknown) => {
+    release();
+    throw err;
+  });
+  if (limited) {
+    release();
+    return limited;
+  }
   let upstream: Awaited<ReturnType<typeof openLiveUpstream>>;
   try {
     upstream = await openLiveUpstream(apiKey, {
@@ -123,9 +142,12 @@ assistantRoutes.get("/live", async (c, next) => {
       keywords: await transcriptionKeywords(c.get("db")),
     });
   } catch (err) {
+    release();
     if (err instanceof LiveUpstreamError) throw new AssistantError(err.message, 502);
     throw err;
   }
+  // The upstream always closes (session cap, either side hanging up, or an abandoned handshake).
+  upstream.once("close", release);
   // If the browser's handshake fails, its socket closes before onOpen: drop the upstream at once.
   const incoming = (c.env as unknown as { incoming?: IncomingMessage }).incoming;
   const connected = abandonAfter(upstream, incoming?.socket);

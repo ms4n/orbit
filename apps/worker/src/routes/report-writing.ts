@@ -9,6 +9,7 @@ import { createChatProvider, createSpeechProvider } from "../assistant/providers
 import { AssistantError, type ChatProvider, type SpeechProvider } from "../assistant/types";
 import { zodMessage } from "../services/report-service";
 import { MAX_AUDIO_BYTES } from "./assistant";
+import { aiLimit } from "../middleware/ai-limit";
 
 /**
  * Smart report writing for the signed-in app: POST /compose tidies raw text,
@@ -62,14 +63,14 @@ reportWritingRoutes.onError((err, c) => {
 });
 
 /** { kind, type?, title?, text } -> { title, body, changed } */
-reportWritingRoutes.post("/compose", personOnly, async (c) => {
+reportWritingRoutes.post("/compose", personOnly, aiLimit("compose"), async (c) => {
   const parsed = composeReportSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: zodMessage(parsed.error) }, 400);
   return c.json(await composeReport(chatProvider(c.env), parsed.data, { signal: c.req.raw.signal }));
 });
 
 /** Multipart `audio` (webm/mp4/ogg/wav) -> { text }. Runs no assistant command. */
-reportWritingRoutes.post("/transcribe", personOnly, async (c) => {
+reportWritingRoutes.post("/transcribe", personOnly, aiLimit("transcribe"), async (c) => {
   const form = await c.req.formData().catch(() => null);
   const audio = form?.get("audio");
   if (!(audio instanceof File) || audio.size === 0) throw new AssistantError("No audio received.", 400);
