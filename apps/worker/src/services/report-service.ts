@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { ZodError } from "zod";
 import {
   REPORT_STATUSES,
@@ -8,6 +8,7 @@ import {
   type CreateReportInput,
   type CreateReportPageInput,
   type CreateReportProjectInput,
+  type CreateReportTeamInput,
   type PublicReport,
   type PublicReportComment,
   type Report,
@@ -18,6 +19,7 @@ import {
   type ReportProject,
   type ReportSettings,
   type ReportStatus,
+  type ReportTeam,
   type ReportType,
   type ReportUser,
   type ReportWebhookEvent,
@@ -25,6 +27,7 @@ import {
   type UpdateReportInput,
   type UpdateReportPageInput,
   type UpdateReportProjectInput,
+  type UpdateReportTeamInput,
 } from "@orbit/shared";
 import type { Env } from "../env";
 import { allowedEmails, devBypassAccounts, isDevBypass } from "../accounts";
@@ -32,9 +35,13 @@ import {
   reportComments,
   reportOwners,
   reportPages,
+  reportProjectLinks,
   reportProjects,
   reportSettings,
   reportStatusEvents,
+  reportTeamLinks,
+  reportTeamMembers,
+  reportTeams,
   reports,
 } from "../db/schema";
 import { isUniqueViolation, READ_SNAPSHOT, type Db, type Executor } from "../db/client";
@@ -56,10 +63,18 @@ type ProjectRow = typeof reportProjects.$inferSelect;
 type PageRow = typeof reportPages.$inferSelect;
 type EventRow = typeof reportStatusEvents.$inferSelect;
 type CommentRow = typeof reportComments.$inferSelect;
+type TeamRow = typeof reportTeams.$inferSelect;
 
 export interface ReportCommentChange extends ReportChange {
   comment: ReportComment;
 }
+
+/** A report's projects (in order, the primary first) and teams (in team order). */
+interface ReportLinks {
+  projectIds: string[];
+  teamIds: string[];
+}
+const NO_LINKS: ReportLinks = { projectIds: [], teamIds: [] };
 
 type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL" | "PUBLIC_FILES_ORIGIN"> & {
   OPENAI_API_KEY?: string;
@@ -80,8 +95,10 @@ export interface ReportPageChange extends ReportChange {
 export interface ReportFilters {
   type?: string;
   status?: string;
-  /** Project id or name. */
+  /** Project id or name: reports tagged with it (primary or not). */
   project?: string;
+  /** Team id or name, or "none" for reports with no team. */
+  team?: string;
   /** Owner email. */
   owner?: string;
   /** Free-text search across number, title, body, tabs, reporter, and target. */
@@ -114,6 +131,10 @@ export function toReportProject(row: ProjectRow): ReportProject {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+}
+
+function toReportTeam(row: TeamRow, members: string[]): ReportTeam {
+  return { id: row.id, name: row.name, color: row.color, sortOrder: row.sortOrder, members: [...members].sort() };
 }
 
 function toReportPage(row: PageRow): ReportPage {
@@ -172,6 +193,7 @@ function toReport(
   owners: string[],
   pages: PageRow[],
   events: EventRow[],
+  links: ReportLinks = NO_LINKS,
   commentCounts?: Record<string, number>
 ): Report {
   return {
@@ -182,7 +204,9 @@ function toReport(
     body: row.body,
     status: row.status as ReportStatus,
     priority: (row.priority as ReportPriority | null) ?? null,
-    projectId: row.projectId,
+    projectId: links.projectIds[0] ?? null,
+    projectIds: links.projectIds,
+    teamIds: links.teamIds,
     owners: [...owners].sort(),
     reporter: row.reporter,
     source: row.source,
@@ -337,14 +361,165 @@ export class ReportService {
     return this.getProject(id);
   }
 
-  /** Its reports stay, with no project (so they also leave the public board). */
+  /**
+   * Its reports stay, without it: each keeps its other projects, the next one
+   * becoming primary (a report with no project left also leaves the public board).
+   */
   async deleteProject(id: string): Promise<void> {
     await this.getProject(id);
-    // reports.project_id is ON DELETE SET NULL too; clearing it first doesn't depend on that.
     const now = new Date().toISOString();
     await this.#db.transaction(async (tx) => {
-      await tx.update(reports).set({ projectId: null, updatedAt: now }).where(eq(reports.projectId, id));
+      // Lock the project first: a create or update adding it waits on its
+      // foreign key check, then fails with a 400 once it is gone, so no report
+      // can gain the project after the affected ones are read below.
+      const [locked] = await tx
+        .select({ id: reportProjects.id })
+        .from(reportProjects)
+        .where(eq(reportProjects.id, id))
+        .for("update");
+      if (!locked) throw new HttpError(404, "Project not found");
+      const affected = await tx
+        .select({ id: reports.id })
+        .from(reports)
+        .where(
+          or(
+            eq(reports.projectId, id),
+            inArray(
+              reports.id,
+              tx.select({ id: reportProjectLinks.reportId }).from(reportProjectLinks).where(eq(reportProjectLinks.projectId, id))
+            )
+          )
+        )
+        .orderBy(asc(reports.id))
+        .for("update");
+      await tx.delete(reportProjectLinks).where(eq(reportProjectLinks.projectId, id));
+      if (affected.length > 0) {
+        // reports.project_id is ON DELETE SET NULL too; recomputing it first doesn't depend on that.
+        await tx
+          .update(reports)
+          .set({ projectId: primaryProjectSql(), updatedAt: now })
+          .where(inArray(reports.id, affected.map((r) => r.id)));
+      }
       await tx.delete(reportProjects).where(eq(reportProjects.id, id));
+    });
+  }
+
+  // Teams (the route lets only the owner account change them)
+
+  async listTeams(): Promise<ReportTeam[]> {
+    const [rows, members] = await this.#db.transaction(
+      async (tx) =>
+        [
+          await tx.select().from(reportTeams).orderBy(asc(reportTeams.sortOrder), asc(reportTeams.name)),
+          await tx.select().from(reportTeamMembers),
+        ] as const,
+      READ_SNAPSHOT
+    );
+    const byTeam = groupBy(members, (m) => m.teamId);
+    return rows.map((r) => toReportTeam(r, (byTeam.get(r.id) ?? []).map((m) => m.email)));
+  }
+
+  /** A team by id or exact name (any case). Unknown: 400 naming the valid ones. */
+  async resolveTeam(ref: string, known?: ReportTeam[]): Promise<ReportTeam> {
+    const all = known ?? (await this.listTeams());
+    const wanted = ref.trim();
+    const found = all.find((t) => t.id === wanted) ?? all.find((t) => t.name.toLowerCase() === wanted.toLowerCase());
+    if (found) return found;
+    throw new HttpError(
+      400,
+      all.length > 0
+        ? `Unknown team "${wanted}". Use one of: ${all.map((t) => `"${t.name}"`).join(", ")}.`
+        : `Unknown team "${wanted}". There are no teams yet, so leave teams out.`
+    );
+  }
+
+  async getTeam(id: string): Promise<ReportTeam> {
+    const team = (await this.listTeams()).find((t) => t.id === id);
+    if (!team) throw new HttpError(404, "Team not found");
+    return team;
+  }
+
+  async createTeam(input: CreateReportTeamInput): Promise<ReportTeam> {
+    const all = await this.listTeams();
+    if (all.some((t) => t.name.toLowerCase() === input.name.toLowerCase())) {
+      throw new HttpError(409, `There's already a team called "${input.name}"`);
+    }
+    const members = this.#checkUsers(input.members ?? [], "Team members");
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    try {
+      await this.#db.transaction(async (tx) => {
+        await tx.insert(reportTeams).values({
+          id,
+          name: input.name,
+          color: input.color ?? CATEGORY_COLORS[all.length % CATEGORY_COLORS.length]!,
+          sortOrder: nextSortOrder(),
+          createdAt: now,
+          updatedAt: now,
+        });
+        if (members.length > 0) await tx.insert(reportTeamMembers).values(members.map((email) => ({ teamId: id, email })));
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw new HttpError(409, `There's already a team called "${input.name}"`);
+      throw err;
+    }
+    return this.getTeam(id);
+  }
+
+  async updateTeam(id: string, input: UpdateReportTeamInput): Promise<ReportTeam> {
+    const current = await this.getTeam(id);
+    if (input.name && input.name.toLowerCase() !== current.name.toLowerCase()) {
+      const all = await this.listTeams();
+      if (all.some((t) => t.id !== id && t.name.toLowerCase() === input.name!.toLowerCase())) {
+        throw new HttpError(409, `There's already a team called "${input.name}"`);
+      }
+    }
+    let members: string[] | undefined;
+    if (input.members !== undefined) {
+      // Only people being added must still be Orbit users: someone who has
+      // since left the allowlist can stay on (or be taken off) the team.
+      members = [...new Set(input.members.map((e) => e.trim().toLowerCase()))];
+      this.#checkUsers(members.filter((e) => !current.members.includes(e)), "Team members");
+    }
+    try {
+      await this.#db.transaction(async (tx) => {
+        // Only the fields sent change, so two edits at once don't undo each other.
+        const set: Partial<TeamRow> = { updatedAt: new Date().toISOString() };
+        if (input.name !== undefined) set.name = input.name;
+        if (input.color !== undefined) set.color = input.color;
+        if (input.sortOrder !== undefined) set.sortOrder = input.sortOrder;
+        const [row] = await tx.update(reportTeams).set(set).where(eq(reportTeams.id, id)).returning({ id: reportTeams.id });
+        if (!row) throw new HttpError(404, "Team not found");
+        if (members !== undefined) {
+          await tx.delete(reportTeamMembers).where(eq(reportTeamMembers.teamId, id));
+          if (members.length > 0) await tx.insert(reportTeamMembers).values(members.map((email) => ({ teamId: id, email })));
+        }
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw new HttpError(409, `There's already a team called "${input.name}"`);
+      throw err;
+    }
+    return this.getTeam(id);
+  }
+
+  /** Its reports stay, without it. */
+  async deleteTeam(id: string): Promise<void> {
+    await this.getTeam(id);
+    const now = new Date().toISOString();
+    await this.#db.transaction(async (tx) => {
+      // As with projects: a report gaining this team now waits, then fails cleanly.
+      const [locked] = await tx.select({ id: reportTeams.id }).from(reportTeams).where(eq(reportTeams.id, id)).for("update");
+      if (!locked) throw new HttpError(404, "Team not found");
+      const affected = await tx
+        .select({ id: reportTeamLinks.reportId })
+        .from(reportTeamLinks)
+        .where(eq(reportTeamLinks.teamId, id));
+      await tx.delete(reportTeamLinks).where(eq(reportTeamLinks.teamId, id));
+      await tx.delete(reportTeamMembers).where(eq(reportTeamMembers.teamId, id));
+      if (affected.length > 0) {
+        await tx.update(reports).set({ updatedAt: now }).where(inArray(reports.id, affected.map((r) => r.id)));
+      }
+      await tx.delete(reportTeams).where(eq(reportTeams.id, id));
     });
   }
 
@@ -365,7 +540,15 @@ export class ReportService {
       conds.push(eq(reports.status, filters.status));
     }
     if (filters.project) {
-      conds.push(eq(reports.projectId, (await this.resolveProject(filters.project)).id));
+      conds.push(this.#taggedWithProject((await this.resolveProject(filters.project)).id));
+    }
+    if (filters.team) {
+      const teamIds = this.#db.select({ id: reportTeamLinks.reportId }).from(reportTeamLinks);
+      if (filters.team.trim().toLowerCase() === "none") conds.push(notInArray(reports.id, teamIds));
+      else {
+        const team = await this.resolveTeam(filters.team);
+        conds.push(inArray(reports.id, teamIds.where(eq(reportTeamLinks.teamId, team.id))));
+      }
     }
     if (filters.owner) {
       const owned = this.#db
@@ -385,8 +568,8 @@ export class ReportService {
     if (completedSinceIso) {
       conds.push(eq(reports.status, "done"));
     }
-    // One shared board, small enough to read the owner table whole.
-    const [rows, ownerRows, pageRows, eventRows, commentRefRows] = await this.#db.transaction(
+    // One shared board, small enough to read the owner and link tables whole.
+    const [rows, ownerRows, pageRows, eventRows, links, commentRefRows] = await this.#db.transaction(
       async (tx) =>
         [
           await tx
@@ -397,6 +580,7 @@ export class ReportService {
           await tx.select().from(reportOwners),
           await tx.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
           await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.seq)),
+          await readLinks(tx),
           await tx.select({ reportId: reportComments.reportId, pageId: reportComments.pageId }).from(reportComments),
         ] as const,
       READ_SNAPSHOT
@@ -411,6 +595,7 @@ export class ReportService {
         (owners.get(r.id) ?? []).map((o) => o.email),
         pages.get(r.id) ?? [],
         events.get(r.id) ?? [],
+        links.get(r.id),
         commentCountMap(commentsByReport.get(r.id) ?? [])
       )
     );
@@ -468,10 +653,10 @@ export class ReportService {
       conds.push(eq(reports.type, params.type));
     }
     if (params.project) {
-      conds.push(eq(reports.projectId, (await this.resolveProject(params.project)).id));
+      conds.push(this.#taggedWithProject((await this.resolveProject(params.project)).id));
     }
 
-    const [rows, projectRows, ownerRows, pageRows, eventRows] = await this.#db.transaction(
+    const [rows, projectRows, ownerRows, pageRows, eventRows, links] = await this.#db.transaction(
       async (tx) =>
         [
           await tx
@@ -483,6 +668,7 @@ export class ReportService {
           await tx.select().from(reportOwners),
           await tx.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
           await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.seq)),
+          await readLinks(tx),
         ] as const,
       READ_SNAPSHOT
     );
@@ -549,9 +735,10 @@ export class ReportService {
         row,
         (owners.get(row.id) ?? []).map((o) => o.email),
         pages.get(row.id) ?? [],
-        events.get(row.id) ?? []
+        events.get(row.id) ?? [],
+        links.get(row.id)
       );
-      const isPublicReport = Boolean(row.projectId && publicProjectIds.has(row.projectId) && row.hiddenFromPublic === 0);
+      const isPublicReport = row.hiddenFromPublic === 0 && report.projectIds.some((id) => publicProjectIds.has(id));
       scored.push({
         report,
         score: Number(score.toFixed(4)),
@@ -583,8 +770,11 @@ export class ReportService {
     if (by.byPerson === false && input.target !== undefined && input.target !== null && input.target.trim() !== "") {
       throw new HttpError(403, "Only a person signed in to Orbit can set a target window.");
     }
-    const owners = this.#checkOwners(input.owners ?? []);
-    const projectId = input.project ? (await this.resolveProject(input.project)).id : null;
+    const owners = this.#checkUsers(input.owners ?? [], "Owners");
+    const listed = input.projects ? await this.#resolveProjectIds(input.projects) : [];
+    const primary = input.project ? (await this.resolveProject(input.project)).id : null;
+    const projectIds = primary ? [primary, ...listed.filter((p) => p !== primary)] : listed;
+    const teamIds = input.teams ? await this.#resolveTeamIds(input.teams) : [];
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const status = input.status ?? "new";
@@ -608,34 +798,43 @@ export class ReportService {
 
     // One transaction: the counter bump locks its row until the insert that
     // uses the number commits, so concurrent creates get consecutive numbers.
-    await this.#db.transaction(async (tx) => {
-      const number = await this.#allocateNumber(tx);
-      await tx.insert(reports).values({
-        id,
-        number,
-        type: input.type,
-        title: input.title,
-        body: input.body ?? "",
-        status,
-        priority: input.priority ?? null,
-        projectId,
-        reporter: input.reporter || null,
-        source: input.source || by.source,
-        hiddenFromPublic: input.hiddenFromPublic ? 1 : 0,
-        needsInfo: input.needsInfo ? 1 : 0,
-        target: input.target?.trim() || null,
-        sortOrder,
-        createdBy: by.actor,
-        createdAt: now,
-        updatedAt: now,
-        statusChangedAt: now,
+    try {
+      await this.#db.transaction(async (tx) => {
+        const number = await this.#allocateNumber(tx);
+        await tx.insert(reports).values({
+          id,
+          number,
+          type: input.type,
+          title: input.title,
+          body: input.body ?? "",
+          status,
+          priority: input.priority ?? null,
+          projectId: projectIds[0] ?? null,
+          reporter: input.reporter || null,
+          source: input.source || by.source,
+          hiddenFromPublic: input.hiddenFromPublic ? 1 : 0,
+          needsInfo: input.needsInfo ? 1 : 0,
+          target: input.target?.trim() || null,
+          sortOrder,
+          createdBy: by.actor,
+          createdAt: now,
+          updatedAt: now,
+          statusChangedAt: now,
+        });
+        await tx.insert(reportStatusEvents).values({ id: crypto.randomUUID(), reportId: id, status, at: now });
+        if (owners.length > 0) await tx.insert(reportOwners).values(owners.map((email) => ({ reportId: id, email })));
+        await writeLinks(tx, id, projectIds, teamIds);
+        if (pages.length > 0) await tx.insert(reportPages).values(pages);
+        // After the pages: pinned_page_id references them.
+        if (pinnedPageId) await tx.update(reports).set({ pinnedPageId }).where(eq(reports.id, id));
       });
-      await tx.insert(reportStatusEvents).values({ id: crypto.randomUUID(), reportId: id, status, at: now });
-      if (owners.length > 0) await tx.insert(reportOwners).values(owners.map((email) => ({ reportId: id, email })));
-      if (pages.length > 0) await tx.insert(reportPages).values(pages);
-      // After the pages: pinned_page_id references them.
-      if (pinnedPageId) await tx.update(reports).set({ pinnedPageId }).where(eq(reports.id, id));
-    });
+    } catch (err) {
+      // A project or team deleted since it was looked up.
+      if ((projectIds.length > 0 || teamIds.length > 0) && isForeignKeyViolation(err)) {
+        throw new HttpError(400, "A project or team you picked no longer exists.");
+      }
+      throw err;
+    }
 
     const report = await this.get(id);
     this.#scheduleEmbedding(report);
@@ -661,9 +860,11 @@ export class ReportService {
     const found = await this.#findRow(ref);
     if (!found) throw new HttpError(404, `Report ${ref} not found`);
     // Checks that don't depend on the report itself.
-    const owners = input.owners !== undefined ? this.#checkOwners(input.owners) : undefined;
-    const project =
-      input.project === undefined ? undefined : input.project === null ? null : await this.resolveProject(input.project);
+    const owners = input.owners !== undefined ? this.#checkUsers(input.owners, "Owners") : undefined;
+    const primary =
+      input.project === undefined ? undefined : input.project === null ? null : (await this.resolveProject(input.project)).id;
+    const listed = input.projects !== undefined ? await this.#resolveProjectIds(input.projects) : undefined;
+    const teamIds = input.teams !== undefined ? await this.#resolveTeamIds(input.teams) : undefined;
 
     let before!: Report;
     try {
@@ -685,18 +886,30 @@ export class ReportService {
         if (input.hiddenFromPublic !== undefined) set.hiddenFromPublic = input.hiddenFromPublic ? 1 : 0;
         if (input.needsInfo !== undefined) set.needsInfo = input.needsInfo ? 1 : 0;
         if (input.target !== undefined) set.target = input.target?.trim() || null;
-        if (project !== undefined) {
-          set.projectId = project?.id ?? null;
-          if (!opts.byPerson && project && project.id !== row.projectId) {
-            // Read the flag under a share lock: a project made public at this
+        // `projects` is the exact list (`project` with it picks the primary);
+        // `project` alone swaps the primary and keeps the rest; null alone
+        // removes the primary, and the next one (if any) becomes primary.
+        const had = before.projectIds;
+        let projectIds: string[] | undefined;
+        if (listed !== undefined) projectIds = primary ? [primary, ...listed.filter((p) => p !== primary)] : listed;
+        else if (primary === null) projectIds = had.slice(1);
+        else if (primary !== undefined) {
+          projectIds = had.includes(primary) ? [primary, ...had.filter((p) => p !== primary)] : [primary, ...had.slice(1)];
+        }
+        const projectsChanged = projectIds !== undefined && projectIds.join(",") !== had.join(",");
+        if (projectIds && projectsChanged) {
+          set.projectId = projectIds[0] ?? null;
+          const added = projectIds.filter((p) => !had.includes(p));
+          if (!opts.byPerson && added.length > 0) {
+            // Read the flags under a share lock: a project made public at this
             // moment waits for this commit, so the move can't slip past the rule.
-            const [target] = await tx
-              .select({ isPublic: reportProjects.isPublic })
+            const targets = await tx
+              .select({ id: reportProjects.id, isPublic: reportProjects.isPublic })
               .from(reportProjects)
-              .where(eq(reportProjects.id, project.id))
+              .where(inArray(reportProjects.id, added))
               .for("share");
-            if (!target) throw new HttpError(400, `Project "${project.name}" no longer exists.`);
-            if (target.isPublic) set.hiddenFromPublic = 1;
+            if (targets.length !== added.length) throw new HttpError(400, "A project you picked no longer exists.");
+            if (targets.some((t) => t.isPublic)) set.hiddenFromPublic = 1;
           }
         }
         // Belt and braces: whatever the input, a token or MCP never un-hides a report.
@@ -724,11 +937,16 @@ export class ReportService {
         if (owners && owners.length > 0) {
           await tx.insert(reportOwners).values(owners.map((email) => ({ reportId: row.id, email })));
         }
+        await writeLinks(tx, row.id, projectsChanged ? projectIds : undefined, teamIds);
       });
     } catch (err) {
       // The pinned page went away after all (the lock makes this unlikely): a 400, not a 500.
       if (input.pinnedPageId && isForeignKeyViolation(err)) {
         throw new HttpError(400, `pinnedPageId: "${input.pinnedPageId.trim()}" is no longer a page of this report.`);
+      }
+      // A project or team deleted since it was looked up.
+      if ((listed !== undefined || primary || teamIds !== undefined) && isForeignKeyViolation(err)) {
+        throw new HttpError(400, "A project or team you picked no longer exists.");
       }
       throw err;
     }
@@ -754,7 +972,13 @@ export class ReportService {
       "target",
       "pinnedPageId",
     ] as const;
-    if (fields.some((f) => report[f] !== before[f])) events.push({ event: "report.updated", report });
+    const linksChanged =
+      report.projectIds.join(",") !== before.projectIds.join(",") || report.teamIds.join(",") !== before.teamIds.join(",");
+    if (linksChanged) {
+      events.push({ event: "report.updated", report, previous: { projectIds: before.projectIds, teamIds: before.teamIds } });
+    } else if (fields.some((f) => report[f] !== before[f])) {
+      events.push({ event: "report.updated", report });
+    }
     if (report.type !== before.type || report.title !== before.title || report.body !== before.body) {
       this.#scheduleEmbedding(report);
     }
@@ -766,6 +990,8 @@ export class ReportService {
     await this.#db.transaction(async (tx) => {
       await lockReport(tx, report.id);
       await tx.delete(reportOwners).where(eq(reportOwners.reportId, report.id));
+      await tx.delete(reportProjectLinks).where(eq(reportProjectLinks.reportId, report.id));
+      await tx.delete(reportTeamLinks).where(eq(reportTeamLinks.reportId, report.id));
       await tx.delete(reportPages).where(eq(reportPages.reportId, report.id));
       await tx.delete(reportStatusEvents).where(eq(reportStatusEvents.reportId, report.id));
       await tx.delete(reports).where(eq(reports.id, report.id));
@@ -945,17 +1171,16 @@ export class ReportService {
   /** Resolves a public report row and its public page ids; throws 404 if not visible on In the Works. */
   async #publicReportContext(number: number): Promise<{ report: ReportRow; publicPageIds: Set<string> }> {
     const [found] = await this.#db
-      .select({ report: reports })
+      .select()
       .from(reports)
-      .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
-      .where(and(eq(reports.number, number), eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0)))
+      .where(and(eq(reports.number, number), this.#publiclyVisible()))
       .limit(1);
     if (!found) throw new HttpError(404, "Report not found.");
     const pages = await this.#db
       .select({ id: reportPages.id })
       .from(reportPages)
-      .where(and(eq(reportPages.reportId, found.report.id), eq(reportPages.isPublic, 1)));
-    return { report: found.report, publicPageIds: new Set(pages.map((p) => p.id)) };
+      .where(and(eq(reportPages.reportId, found.id), eq(reportPages.isPublic, 1)));
+    return { report: found, publicPageIds: new Set(pages.map((p) => p.id)) };
   }
 
   /** Whether a public report exists by number (used to gate open file uploads on public comments). */
@@ -963,8 +1188,7 @@ export class ReportService {
     const [found] = await this.#db
       .select({ id: reports.id })
       .from(reports)
-      .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
-      .where(and(eq(reports.number, number), eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0)))
+      .where(and(eq(reports.number, number), this.#publiclyVisible()))
       .limit(1);
     return Boolean(found);
   }
@@ -1060,13 +1284,26 @@ export class ReportService {
   async publicBoard(): Promise<{ reports: PublicReport[]; projects: { name: string; color: string }[] }> {
     const projects = (await this.listProjects()).filter((p) => p.isPublic);
     if (projects.length === 0) return { reports: [], projects: [] };
-    const rows = await this.#db
-      .select({ report: reports, project: { name: reportProjects.name, color: reportProjects.color } })
-      .from(reports)
-      .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
-      .where(and(eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0)))
-      .orderBy(asc(reports.sortOrder), desc(reports.number));
-    const ids = rows.map((r) => r.report.id);
+    // On the board when any of its projects is public. Names of its private projects, its teams and owners never leave.
+    const [rows, publicLinks] = await this.#db.transaction(
+      async (tx) =>
+        [
+          await tx
+            .select()
+            .from(reports)
+            .where(this.#publiclyVisible())
+            .orderBy(asc(reports.sortOrder), desc(reports.number)),
+          await tx
+            .select({ reportId: reportProjectLinks.reportId, name: reportProjects.name, color: reportProjects.color })
+            .from(reportProjectLinks)
+            .innerJoin(reportProjects, eq(reportProjectLinks.projectId, reportProjects.id))
+            .where(eq(reportProjects.isPublic, 1))
+            .orderBy(asc(reportProjectLinks.position), asc(reportProjectLinks.projectId)),
+        ] as const,
+      READ_SNAPSHOT
+    );
+    const shownProjects = groupBy(publicLinks, (l) => l.reportId);
+    const ids = rows.map((r) => r.id);
     // Statuses and times only: safe for the public board.
     const events = groupBy(await this.#events(ids), (e) => e.reportId);
     // Public pages only, masked like the body.
@@ -1074,7 +1311,8 @@ export class ReportService {
     const publicCommentsRef = await this.#publicCommentRefs(ids);
     const commentsByReport = groupBy(publicCommentsRef, (c) => c.reportId);
     return {
-      reports: rows.map(({ report: r, project }) => {
+      reports: rows.map((r) => {
+        const own = (shownProjects.get(r.id) ?? []).map((p) => ({ name: p.name, color: p.color }));
         const pubPages = pages.get(r.id) ?? [];
         const pubPageIds = new Set(pubPages.map((p) => p.id));
         const visibleComments = (commentsByReport.get(r.id) ?? []).filter((c) => c.pageId === null || pubPageIds.has(c.pageId));
@@ -1086,7 +1324,8 @@ export class ReportService {
           body: publicReportBody(r.body, this.env.PUBLIC_FILES_ORIGIN),
           status: r.status as ReportStatus,
           priority: (r.priority as ReportPriority | null) ?? null,
-          project,
+          project: own[0] ?? null,
+          projects: own,
           needsInfo: r.needsInfo === 1,
           target: r.target ? maskEmails(r.target) : null,
           createdAt: r.createdAt,
@@ -1104,11 +1343,10 @@ export class ReportService {
   /** Whether some report on the public board, a public page, or a public comment links to this uploaded file. */
   async isPublicFile(fileId: string): Promise<boolean> {
     const needle = `${PRIVATE_FILE_PATH}${fileId}/`;
-    const visible = and(eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0));
+    const visible = this.#publiclyVisible();
     const [inBody] = await this.#db
       .select({ id: reports.id })
       .from(reports)
-      .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
       .where(and(visible, sql`strpos(${reports.body}, ${needle}) > 0`))
       .limit(1);
     if (inBody) return true;
@@ -1116,7 +1354,6 @@ export class ReportService {
       .select({ id: reportPages.id })
       .from(reportPages)
       .innerJoin(reports, eq(reportPages.reportId, reports.id))
-      .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
       .where(and(visible, eq(reportPages.isPublic, 1), sql`strpos(${reportPages.body}, ${needle}) > 0`))
       .limit(1);
     if (inPage) return true;
@@ -1124,7 +1361,6 @@ export class ReportService {
       .select({ id: reportComments.id })
       .from(reportComments)
       .innerJoin(reports, eq(reportComments.reportId, reports.id))
-      .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
       .where(and(visible, isNull(reportComments.pageId), sql`strpos(${reportComments.body}, ${needle}) > 0`))
       .limit(1);
     if (inOverviewComment) return true;
@@ -1132,7 +1368,6 @@ export class ReportService {
       .select({ id: reportComments.id })
       .from(reportComments)
       .innerJoin(reports, eq(reportComments.reportId, reports.id))
-      .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
       .innerJoin(reportPages, eq(reportComments.pageId, reportPages.id))
       .where(and(visible, eq(reportPages.isPublic, 1), sql`strpos(${reportComments.body}, ${needle}) > 0`))
       .limit(1);
@@ -1140,6 +1375,47 @@ export class ReportService {
   }
 
   // Helpers
+
+  /** Reports tagged with this project, primary or not. */
+  #taggedWithProject(projectId: string): SQL {
+    return inArray(
+      reports.id,
+      this.#db.select({ id: reportProjectLinks.reportId }).from(reportProjectLinks).where(eq(reportProjectLinks.projectId, projectId))
+    );
+  }
+
+  /** On In the Works: not hidden, and tagged with at least one public project. */
+  #publiclyVisible(): SQL {
+    return and(
+      eq(reports.hiddenFromPublic, 0),
+      inArray(
+        reports.id,
+        this.#db
+          .select({ id: reportProjectLinks.reportId })
+          .from(reportProjectLinks)
+          .innerJoin(reportProjects, eq(reportProjectLinks.projectId, reportProjects.id))
+          .where(eq(reportProjects.isPublic, 1))
+      )
+    )!;
+  }
+
+  /** Project refs (ids or names) to ids, in order, each once. */
+  async #resolveProjectIds(refs: string[]): Promise<string[]> {
+    if (refs.length === 0) return [];
+    const known = await this.listProjects();
+    const ids: string[] = [];
+    for (const ref of refs) ids.push((await this.resolveProject(ref, known)).id);
+    return [...new Set(ids)];
+  }
+
+  /** Team refs (ids or names) to ids, each once. */
+  async #resolveTeamIds(refs: string[]): Promise<string[]> {
+    if (refs.length === 0) return [];
+    const known = await this.listTeams();
+    const ids: string[] = [];
+    for (const ref of refs) ids.push((await this.resolveTeam(ref, known)).id);
+    return [...new Set(ids)];
+  }
 
   async #findRow(ref: string): Promise<ReportRow | undefined> {
     const wanted = ref.trim().replace(/^#/, "");
@@ -1155,14 +1431,16 @@ export class ReportService {
         await tx.select().from(reportOwners).where(eq(reportOwners.reportId, row.id)),
         await tx.select().from(reportPages).where(eq(reportPages.reportId, row.id)).orderBy(asc(reportPages.sortOrder)),
         await this.#events([row.id], tx),
+        await readLinks(tx, row.id),
         await tx.select({ pageId: reportComments.pageId }).from(reportComments).where(eq(reportComments.reportId, row.id)),
       ] as const;
-    const [owners, pages, events, commentRefs] = inTx ? await read(inTx) : await this.#db.transaction(read, READ_SNAPSHOT);
+    const [owners, pages, events, links, commentRefs] = inTx ? await read(inTx) : await this.#db.transaction(read, READ_SNAPSHOT);
     return toReport(
       row,
       owners.map((o) => o.email),
       pages,
       events,
+      links.get(row.id),
       commentCountMap(commentRefs)
     );
   }
@@ -1229,13 +1507,13 @@ export class ReportService {
     throw new HttpError(404, `Report #${report.number} has no page "${wanted}".${titles ? ` Its pages: ${titles}.` : ""}`);
   }
 
-  /** Owners must be people who can sign in; unknown ones are named in a 400. */
-  #checkOwners(owners: string[]): string[] {
-    const wanted = [...new Set(owners.map((e) => e.trim().toLowerCase()))];
+  /** Owners and team members must be people who can sign in; unknown ones are named in a 400. */
+  #checkUsers(emails: string[], who: "Owners" | "Team members"): string[] {
+    const wanted = [...new Set(emails.map((e) => e.trim().toLowerCase()))];
     const known = this.users().map((u) => u.email);
     const unknown = wanted.filter((e) => !known.includes(e));
     if (unknown.length > 0) {
-      throw new HttpError(400, `Not Orbit users: ${unknown.join(", ")}. Owners must be one of: ${known.join(", ")}.`);
+      throw new HttpError(400, `Not Orbit users: ${unknown.join(", ")}. ${who} must be one of: ${known.join(", ")}.`);
     }
     return wanted;
   }
@@ -1301,6 +1579,55 @@ function pinnablePage(report: Report, wanted: string): ReportPage {
     400,
     `pinnedPageId: report #${report.number} has no page "${ref}".${titles ? ` Its pages: ${titles}.` : " It has no pages."}`
   );
+}
+
+/**
+ * Project and team links of one report (or of every report, for the board):
+ * projects by position, teams in team order.
+ */
+async function readLinks(db: Executor, reportId?: string): Promise<Map<string, ReportLinks>> {
+  const projectRows = await db
+    .select({ reportId: reportProjectLinks.reportId, id: reportProjectLinks.projectId })
+    .from(reportProjectLinks)
+    .where(reportId ? eq(reportProjectLinks.reportId, reportId) : undefined)
+    .orderBy(asc(reportProjectLinks.position), asc(reportProjectLinks.projectId));
+  const teamRows = await db
+    .select({ reportId: reportTeamLinks.reportId, id: reportTeamLinks.teamId })
+    .from(reportTeamLinks)
+    .innerJoin(reportTeams, eq(reportTeamLinks.teamId, reportTeams.id))
+    .where(reportId ? eq(reportTeamLinks.reportId, reportId) : undefined)
+    .orderBy(asc(reportTeams.sortOrder), asc(reportTeams.name));
+  const out = new Map<string, ReportLinks>();
+  const entry = (id: string) => {
+    let links = out.get(id);
+    if (!links) out.set(id, (links = { projectIds: [], teamIds: [] }));
+    return links;
+  };
+  for (const r of projectRows) entry(r.reportId).projectIds.push(r.id);
+  for (const r of teamRows) entry(r.reportId).teamIds.push(r.id);
+  return out;
+}
+
+/**
+ * Replaces a report's project links (in order) and team links. undefined
+ * leaves that kind as it is. The caller keeps reports.project_id in step.
+ */
+async function writeLinks(tx: Executor, reportId: string, projectIds?: string[], teamIds?: string[]): Promise<void> {
+  if (projectIds !== undefined) {
+    await tx.delete(reportProjectLinks).where(eq(reportProjectLinks.reportId, reportId));
+    if (projectIds.length > 0) {
+      await tx.insert(reportProjectLinks).values(projectIds.map((projectId, position) => ({ reportId, projectId, position })));
+    }
+  }
+  if (teamIds !== undefined) {
+    await tx.delete(reportTeamLinks).where(eq(reportTeamLinks.reportId, reportId));
+    if (teamIds.length > 0) await tx.insert(reportTeamLinks).values(teamIds.map((teamId) => ({ reportId, teamId })));
+  }
+}
+
+/** A report's primary project from its links (for an UPDATE of reports). */
+function primaryProjectSql(): SQL {
+  return sql`(SELECT ${reportProjectLinks.projectId} FROM ${reportProjectLinks} WHERE ${reportProjectLinks.reportId} = ${reports.id} ORDER BY ${reportProjectLinks.position}, ${reportProjectLinks.projectId} LIMIT 1)`;
 }
 
 /** Postgres foreign_key_violation, possibly wrapped in another error's cause. */

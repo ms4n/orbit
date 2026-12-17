@@ -528,8 +528,9 @@ impl Orbit {
         }
         let tidy_note = self.reports.writing.notes.get(&id).cloned();
         let e = self.reports.editor.as_ref().unwrap();
-        let project = self.report_project(&report["projectId"]).cloned();
-        let public_project = project.as_ref().is_some_and(|p| p["isPublic"] == true);
+        let projects: Vec<Value> = self.projects_of(report).into_iter().cloned().collect();
+        let project = projects.first().cloned();
+        let public_project = projects.iter().any(|p| p["isPublic"] == true);
         let on_works = public_project && report["hiddenFromPublic"] != true;
         let users = items(&self.reports.data, "users").to_vec();
         let owners: Vec<String> = items(report, "owners")
@@ -675,16 +676,30 @@ impl Orbit {
                         project.as_ref().map(|pr| s(pr, "name")).unwrap_or_else(|| "No project".into()),
                     ),
                 )
+                .when(projects.len() > 1, |d| {
+                    d.child(div().text_color(p.tertiary).child(format!("+{}", projects.len() - 1)))
+                })
                 .when(public_project, |d| d.child(icon("Globe", 12., p.secondary)))
                 .child(icon("ChevronDown", 12., p.tertiary))
                 .on_click(cx.listener(|a, _, _, cx| a.open_report_menu("project", cx))),
         );
+        // Several projects on a server with teams; one on an older server.
+        let multi = self.reports.teams.is_some();
+        let chosen_ids: Vec<String> = projects.iter().map(|pr| s(pr, "id")).collect();
         if menu == Some("project") {
             let mut list = col();
             let none = json!({"id":null,"name":"No project","color":""});
             for pr in std::iter::once(&none).chain(self.report_projects()) {
                 let pid = pr["id"].as_str().map(str::to_owned);
-                let chosen = report["projectId"].as_str().map(str::to_owned) == pid;
+                let chosen = match &pid {
+                    Some(pid) => chosen_ids.contains(pid),
+                    None => chosen_ids.is_empty(),
+                };
+                let next: Vec<String> = match &pid {
+                    None => vec![],
+                    Some(pid) if chosen => chosen_ids.iter().filter(|k| *k != pid).cloned().collect(),
+                    Some(pid) => chosen_ids.iter().cloned().chain([pid.clone()]).collect(),
+                };
                 let color = s(pr, "color");
                 let rid = id.clone();
                 list = list.child(
@@ -699,15 +714,79 @@ impl Orbit {
                         .when(pr["isPublic"] == true, |d| d.child(icon("Globe", 12., p.tertiary)))
                         .when(chosen, |d| d.child(icon("Check", 14., p.text)))
                         .on_click(cx.listener(move |a, _, _, cx| {
-                            a.close_report_menu(cx);
-                            if !chosen {
-                                a.update_report(&rid, json!({"project":pid.clone()}), cx)
+                            if !multi {
+                                a.close_report_menu(cx);
+                                if !chosen {
+                                    a.update_report(&rid, json!({"project":pid.clone()}), cx)
+                                }
+                            } else if pid.is_none() {
+                                a.close_report_menu(cx);
+                                if !chosen {
+                                    a.update_report(&rid, json!({"projects":[]}), cx)
+                                }
+                            } else {
+                                a.update_report(&rid, json!({"projects":next.clone()}), cx)
                             }
                         })),
                 )
             }
             project_pill = project_pill.child(self.report_popover(220., list, p, cx))
         }
+
+        // Teams, once any exist.
+        let all_teams = self.report_teams();
+        let report_teams: Vec<&Value> = team_ids(report)
+            .iter()
+            .filter_map(|t| all_teams.iter().find(|x| x["id"] == t.as_str()))
+            .collect();
+        let team_ids_now: Vec<String> = report_teams.iter().map(|t| s(t, "id")).collect();
+        let team_pill = (!all_teams.is_empty()).then(|| {
+            let first = report_teams.first();
+            let mut team_pill = col().relative().child(
+                pill("report-teams", p)
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(first.map(|t| p.tint(&s(t, "color"))).unwrap_or(p.strong)),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(140.))
+                            .truncate()
+                            .child(first.map(|t| s(t, "name")).unwrap_or_else(|| "No team".into())),
+                    )
+                    .when(report_teams.len() > 1, |d| {
+                        d.child(div().text_color(p.tertiary).child(format!("+{}", report_teams.len() - 1)))
+                    })
+                    .child(icon("ChevronDown", 12., p.tertiary))
+                    .on_click(cx.listener(|a, _, _, cx| a.open_report_menu("teams", cx))),
+            );
+            if menu == Some("teams") {
+                let mut list = col();
+                for team in all_teams {
+                    let tid = s(team, "id");
+                    let on = team_ids_now.contains(&tid);
+                    let next: Vec<String> = if on {
+                        team_ids_now.iter().filter(|t| **t != tid).cloned().collect()
+                    } else {
+                        team_ids_now.iter().cloned().chain([tid.clone()]).collect()
+                    };
+                    let rid = id.clone();
+                    list = list.child(
+                        option(SharedString::from(format!("rt-{tid}")), p)
+                            .child(div().size(px(8.)).rounded_full().bg(p.tint(&s(team, "color"))))
+                            .child(div().flex_1().truncate().child(s(team, "name")))
+                            .when(on, |d| d.child(icon("Check", 14., p.text)))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.update_report(&rid, json!({"teams":next.clone()}), cx)
+                            })),
+                    )
+                }
+                team_pill = team_pill.child(self.report_popover(220., list, p, cx))
+            }
+            team_pill
+        });
 
         // Priority.
         let priority = s(report, "priority");
@@ -908,6 +987,7 @@ impl Orbit {
             .flex_wrap()
             .gap(px(6.))
             .child(project_pill)
+            .children(team_pill)
             .child(priority_pill)
             .child(owners_pill)
             .child(target_pill)

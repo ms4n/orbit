@@ -1,6 +1,7 @@
 import { HTTPException } from "hono/http-exception";
 import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
+import { checkAiLimit } from "../middleware/ai-limit";
 import { zValidator } from "@hono/zod-validator";
 import { z, type ZodError } from "zod";
 import {
@@ -8,11 +9,13 @@ import {
   createReportPageSchema,
   createReportProjectSchema,
   createReportSchema,
+  createReportTeamSchema,
   updateReportCommentSchema,
   updateReportPageSchema,
   updateReportProjectSchema,
   updateReportSchema,
   updateReportSettingsSchema,
+  updateReportTeamSchema,
   type ReportsPayload,
 } from "@orbit/shared";
 import type { AppBindings, AppVariables, Env } from "../env";
@@ -108,6 +111,7 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
     const ctx = c as unknown as Context<AppBindings>;
     ctx.set("db", db);
     ctx.set("apiTokenId", found.tokenId);
+    ctx.set("apiTokenAccountId", found.accountId);
     return idempotencyMiddleware(ctx, next);
   }
 
@@ -166,6 +170,12 @@ function requireOwnerSession(c: Context<ReportBindings>) {
     throw new HttpError(403, "Only the owner account, signed in to Orbit, can do this.");
   }
 }
+
+/** requireOwnerSession before anything else (body validation included), so others always get the 403. */
+const ownerOnly = createMiddleware<ReportBindings>(async (c, next) => {
+  requireOwnerSession(c);
+  await next();
+});
 
 /** Serves a stored screenshot with the same safe headers as note attachments. */
 export async function serveReportFile(bucket: FileStore, id: string, rawName: string, cacheControl: string): Promise<Response> {
@@ -276,6 +286,24 @@ reportRoutes.delete("/projects/:id", async (c) => {
   return c.body(null, 204);
 });
 
+// Teams: anyone signed in sees them and tags reports with them; only the
+// owner account, signed in to Orbit, creates, edits or deletes them.
+
+reportRoutes.get("/teams", async (c) => c.json({ teams: await new ReportService(c.env).listTeams() }));
+
+reportRoutes.post("/teams", ownerOnly, zValidator("json", createReportTeamSchema, onInvalid), async (c) => {
+  return c.json({ team: await new ReportService(c.env).createTeam(c.req.valid("json")) }, 201);
+});
+
+reportRoutes.patch("/teams/:id", ownerOnly, zValidator("json", updateReportTeamSchema, onInvalid), async (c) => {
+  return c.json({ team: await new ReportService(c.env).updateTeam(c.req.param("id") ?? "", c.req.valid("json")) });
+});
+
+reportRoutes.delete("/teams/:id", ownerOnly, async (c) => {
+  await new ReportService(c.env).deleteTeam(c.req.param("id"));
+  return c.body(null, 204);
+});
+
 // Screenshots
 
 /** Multipart `file`, or JSON { filename, contentType, dataBase64 } (easier for an AI). */
@@ -357,6 +385,9 @@ reportRoutes.get("/similar", async (c) => {
   if (!Number.isInteger(limit) || limit < 1 || limit > 10) {
     return c.json({ error: "limit: must be an integer between 1 and 10." }, 400);
   }
+  // Embeds the query with OpenAI: per-person (or per-token) limits.
+  const limited = await checkAiLimit(c as unknown as Context<AppBindings>, "similar");
+  if (limited) return limited;
   const matches = await new ReportService(c.env).findSimilar({
     query: q,
     type: c.req.query("type") || undefined,
@@ -374,6 +405,7 @@ reportRoutes.get("/", async (c) => {
       type: q.type,
       status: q.status,
       project: q.project,
+      team: q.team,
       owner: q.owner,
       q: q.q,
       reporter: q.reporter,
@@ -382,6 +414,7 @@ reportRoutes.get("/", async (c) => {
       completedSince: q.completedSince,
     }),
     projects: await svc.listProjects(),
+    teams: await svc.listTeams(),
     users: svc.users(),
   };
   return c.json(payload);

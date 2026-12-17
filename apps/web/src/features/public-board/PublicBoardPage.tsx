@@ -126,7 +126,8 @@ export function PublicBoard({ embedded = false, header }: { embedded?: boolean; 
   }, [embedded]);
 
   const ofType = reports.filter((r) => r.type === type);
-  const shown = ofType.filter((r) => !project || r.project?.name === project);
+  // A report with several public projects shows under each of them.
+  const shown = ofType.filter((r) => !project || (r.projects ?? (r.project ? [r.project] : [])).some((p) => p.name === project));
   const open = reports.find((r) => r.number === openNumber) ?? null;
   useEffect(() => {
     if (open && open.type !== type) setType(open.type);

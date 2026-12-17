@@ -171,7 +171,7 @@ pub(crate) fn priority_badge(priority: &str, p: Palette) -> Option<Div> {
 /// The body of a card, shared with the public board.
 pub(crate) fn card_body(
     report: &Value,
-    project: Option<&Value>,
+    projects: &[&Value],
     users: &[Value],
     stale: bool,
     p: Palette,
@@ -186,7 +186,7 @@ pub(crate) fn card_body(
             Some(n) => format!("#{n}"),
             None => "#…".into(),
         }));
-    if let Some(project) = project {
+    if let Some(project) = projects.first() {
         meta_row = meta_row.child(
             row()
                 .min_w_0()
@@ -198,9 +198,12 @@ pub(crate) fn card_body(
                         .rounded_full()
                         .bg(p.tint(&s(project, "color"))),
                 )
-                .child(div().truncate().child(s(project, "name"))),
+                .child(div().truncate().child(s(project, "name")))
+                .when(projects.len() > 1, |d| {
+                    d.child(div().flex_none().child(format!("+{}", projects.len() - 1)))
+                }),
         );
-        if project["isPublic"] == true && report["hiddenFromPublic"] == true {
+        if projects.iter().any(|pr| pr["isPublic"] == true) && report["hiddenFromPublic"] == true {
             meta_row = meta_row.child(icon("Lock", 12., p.tertiary))
         }
     }
@@ -338,22 +341,35 @@ impl Orbit {
         p: Palette,
         cx: &Context<Self>,
     ) -> Div {
-        let picked: Vec<String> = items(filter, "projects")
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect();
+        let list = |key: &str| -> Vec<String> {
+            items(filter, key)
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        };
+        let picked = list("projects");
+        let teams = self.report_teams();
+        let picked_teams = if teams.is_empty() { vec![] } else { list("teams") };
         let mine = filter["mine"] == true;
+        let me = s(&self.data["user"], "email");
+        let in_teams = !my_teams(teams, &me).is_empty();
+        let my_teams_on = filter["myTeams"] == true && in_teams;
         let grouped = filter["grouped"] == true;
         let needs_count = of_type.iter().filter(|r| r["needsInfo"] == true).count();
         let needs_on = filter["needsInfo"] == true && needs_count > 0;
-        let filtering = mine || needs_on || !picked.is_empty();
+        let filtering =
+            mine || my_teams_on || needs_on || !picked.is_empty() || !picked_teams.is_empty();
+        let known: Vec<String> = self.report_projects().iter().map(|p| s(p, "id")).collect();
+        let known_teams: Vec<String> = teams.iter().map(|t| s(t, "id")).collect();
         let mut counts = std::collections::HashMap::<String, usize>::new();
+        let mut team_counts = std::collections::HashMap::<String, usize>::new();
         for r in of_type {
-            let key = self
-                .report_project(&r["projectId"])
-                .map(|p| s(p, "id"))
-                .unwrap_or_else(|| NO_PROJECT.into());
-            *counts.entry(key).or_default() += 1;
+            for key in project_keys(r, &known) {
+                *counts.entry(key).or_default() += 1;
+            }
+            for key in team_keys(r, &known_teams) {
+                *team_counts.entry(key).or_default() += 1;
+            }
         }
         let set = {
             let kind = kind.to_string();
@@ -367,14 +383,14 @@ impl Orbit {
                 }
             }
         };
-        let toggle_project = |key: String| {
-            let mut next = picked.clone();
+        let toggle = |field: &'static str, from: &[String], key: String| {
+            let mut next = from.to_vec();
             if let Some(i) = next.iter().position(|k| *k == key) {
                 next.remove(i);
             } else {
                 next.push(key)
             }
-            set("projects", json!(next))
+            set(field, json!(next))
         };
         let on_style = |c: Stateful<Div>| c.bg(p.text.opacity(0.06)).text_color(p.text);
         let mut out = row()
@@ -398,7 +414,9 @@ impl Orbit {
                     move |a, _, _, cx| {
                         let mut f = filter.clone();
                         f["projects"] = json!([]);
+                        f["teams"] = json!([]);
                         f["mine"] = json!(false);
+                        f["myTeams"] = json!(false);
                         f["needsInfo"] = json!(false);
                         a.save_report_filter(&kind, f.clone(), cx)
                     }
@@ -410,6 +428,14 @@ impl Orbit {
                     .child("Assigned to me")
                     .on_click(cx.listener(set("mine", json!(!mine))))
             });
+        if in_teams {
+            let c = chip("my-teams", p);
+            out = out.child(
+                if my_teams_on { on_style(c) } else { chip_off(c, p) }
+                    .child("My teams")
+                    .on_click(cx.listener(set("myTeams", json!(!my_teams_on)))),
+            )
+        }
         if needs_count > 0 {
             let c = chip("needs-info", p);
             let c = if needs_on {
@@ -425,6 +451,7 @@ impl Orbit {
                     .on_click(cx.listener(set("needsInfo", json!(!needs_on)))),
             )
         }
+        let divider = || div().flex_none().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.border);
         out = out
             .child({
                 let c = chip("grouped", p);
@@ -433,54 +460,75 @@ impl Orbit {
                     .child("Group by project")
                     .on_click(cx.listener(set("grouped", json!(!grouped))))
             })
-            .child(div().flex_none().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.border));
-        for project in self.report_projects() {
-            let id = s(project, "id");
-            let on = picked.contains(&id);
-            let n = counts.get(&id).copied().unwrap_or(0);
-            if !on && n == 0 {
-                continue;
+            .child(divider());
+        // Projects, then teams: the same chips, one per value plus None.
+        type Group<'a, 'b> = (
+            &'static str,
+            &'a [Value],
+            &'b [String],
+            &'b std::collections::HashMap<String, usize>,
+            &'static str,
+        );
+        let groups: [Group<'_, '_>; 2] = [
+            ("projects", self.report_projects(), &picked, &counts, "No project"),
+            ("teams", teams, &picked_teams, &team_counts, "No team"),
+        ];
+        for (field, values, chosen, counts, none_label) in groups {
+            if field == "teams" {
+                if teams.is_empty() {
+                    break;
+                }
+                out = out.child(divider())
             }
-            let tint = p.tint(&s(project, "color"));
-            let c = chip(SharedString::from(format!("project-{id}")), p);
-            out = out.child(
-                if on {
-                    c.text_color(tint).bg(tint.opacity(0.16))
-                } else {
-                    chip_off(c, p)
+            for value in values {
+                let id = s(value, "id");
+                let on = chosen.contains(&id);
+                let n = counts.get(&id).copied().unwrap_or(0);
+                if !on && n == 0 {
+                    continue;
                 }
-                .child(div().size(px(8.)).rounded_full().bg(tint))
-                .child(s(project, "name"))
-                .when(project["isPublic"] == true, |d| {
-                    d.child(icon("Globe", 12., p.secondary).opacity(0.6))
-                })
-                .child(count(n))
-                .on_click(cx.listener(toggle_project(id))),
-            )
-        }
-        let none = counts.get(NO_PROJECT).copied().unwrap_or(0);
-        if none > 0 {
-            let on = picked.iter().any(|k| k == NO_PROJECT);
-            let c = chip("no-project", p);
-            out = out.child(
-                if on {
-                    c.bg(p.active).text_color(p.text).border_1().border_color(p.strong)
-                } else {
-                    chip_off(c, p)
-                }
-                .child("No project")
-                .child(count(none))
-                .on_click(cx.listener(toggle_project(NO_PROJECT.into()))),
-            )
+                let tint = p.tint(&s(value, "color"));
+                let c = chip(SharedString::from(format!("{field}-{id}")), p);
+                out = out.child(
+                    if on {
+                        c.text_color(tint).bg(tint.opacity(0.16))
+                    } else {
+                        chip_off(c, p)
+                    }
+                    .child(div().size(px(8.)).rounded_full().bg(tint))
+                    .child(s(value, "name"))
+                    .when(value["isPublic"] == true, |d| {
+                        d.child(icon("Globe", 12., p.secondary).opacity(0.6))
+                    })
+                    .child(count(n))
+                    .on_click(cx.listener(toggle(field, chosen, id))),
+                )
+            }
+            let none = counts.get(NO_PROJECT).copied().unwrap_or(0);
+            if none > 0 {
+                let on = chosen.iter().any(|k| k == NO_PROJECT);
+                let c = chip(SharedString::from(format!("no-{field}")), p);
+                out = out.child(
+                    if on {
+                        c.bg(p.active).text_color(p.text).border_1().border_color(p.strong)
+                    } else {
+                        chip_off(c, p)
+                    }
+                    .child(none_label)
+                    .child(count(none))
+                    .on_click(cx.listener(toggle(field, chosen, NO_PROJECT.into()))),
+                )
+            }
         }
         div().child(out)
     }
 
-    /// Moves a dragged card into a column, before `before` or at the end.
+    /// Moves a dragged card into a column, before `before` or at the end. Only
+    /// the stage and order change: a report shows in every lane of its projects.
     fn drop_report(
         &mut self,
         drag: &DraggedReport,
-        lane: Option<Option<String>>,
+        lane: Option<&str>,
         status: &str,
         before: Option<String>,
         column: Vec<(String, String)>,
@@ -493,6 +541,11 @@ impl Orbit {
         let Some(report) = self.report(&drag.id).cloned() else {
             return;
         };
+        // A lane of a project the report isn't tagged with takes no drop.
+        let known: Vec<String> = self.report_projects().iter().map(|p| s(p, "id")).collect();
+        if !drop_allowed(&report, lane, &known) {
+            return;
+        }
         let ids: Vec<&(String, String)> = column.iter().filter(|(id, _)| *id != drag.id).collect();
         let at = before
             .and_then(|b| ids.iter().position(|(id, _)| *id == b))
@@ -503,14 +556,7 @@ impl Orbit {
         if report["status"] != status {
             patch["status"] = json!(status)
         }
-        if let Some(project) = lane {
-            let current = self.report_project(&report["projectId"]).map(|p| s(p, "id"));
-            if current != project {
-                patch["project"] = json!(project)
-            }
-        }
         if patch.get("status").is_none()
-            && patch.get("project").is_none()
             && column.iter().position(|(id, _)| *id == drag.id) == Some(at)
         {
             return;
@@ -523,29 +569,39 @@ impl Orbit {
         let p = self.palette(cx);
         let me = s(&self.data["user"], "email");
         let filter = self.report_filter(kind);
-        let picked: Vec<String> = items(&filter, "projects")
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect();
+        let list = |key: &str| -> Vec<String> {
+            items(&filter, key)
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        };
+        let picked = list("projects");
+        let teams = self.report_teams();
+        let picked_teams = if teams.is_empty() { vec![] } else { list("teams") };
+        let mine_teams = my_teams(teams, &me);
         let grouped = filter["grouped"] == true;
         let of_type: Vec<&Value> = self.reports().iter().filter(|r| r["type"] == kind).collect();
         let needs_on =
             filter["needsInfo"] == true && of_type.iter().any(|r| r["needsInfo"] == true);
-        let filtering = filter["mine"] == true || needs_on || !picked.is_empty();
-        let lane_of = |r: &Value| {
-            self.report_project(&r["projectId"])
-                .map(|p| s(p, "id"))
-                .unwrap_or_else(|| NO_PROJECT.into())
+        let my_teams_on = filter["myTeams"] == true && !mine_teams.is_empty();
+        let known: Vec<String> = self.report_projects().iter().map(|p| s(p, "id")).collect();
+        let known_teams: Vec<String> = teams.iter().map(|t| s(t, "id")).collect();
+        let board_filter = BoardFilter {
+            me: &me,
+            mine: filter["mine"] == true,
+            my_teams: my_teams_on.then_some(mine_teams.as_slice()),
+            needs_info: needs_on,
+            projects: &picked,
+            teams: &picked_teams,
+            known_projects: &known,
+            known_teams: &known_teams,
         };
-        let shown: Vec<&Value> = of_type
-            .iter()
-            .copied()
-            .filter(|r| {
-                (filter["mine"] != true || items(r, "owners").iter().any(|o| *o == me.as_str()))
-                    && (!needs_on || r["needsInfo"] == true)
-                    && (picked.is_empty() || picked.contains(&lane_of(r)))
-            })
-            .collect();
+        let filtering = board_filter.mine
+            || my_teams_on
+            || needs_on
+            || !picked.is_empty()
+            || !picked_teams.is_empty();
+        let shown: Vec<&Value> = of_type.iter().copied().filter(|r| board_filter.shows(r)).collect();
         let users = items(&self.reports.data, "users");
         // Lanes: one per project when grouped (in project order), else one.
         let mut lanes: Vec<(Option<Value>, String)> = vec![];
@@ -557,7 +613,8 @@ impl Orbit {
                 }
             }
             if (picked.is_empty() || picked.iter().any(|k| k == NO_PROJECT))
-                && (shown.iter().any(|r| lane_of(r) == NO_PROJECT) || lanes.is_empty())
+                && (shown.iter().any(|r| project_keys(r, &known).iter().any(|k| k == NO_PROJECT))
+                    || lanes.is_empty())
             {
                 lanes.push((None, NO_PROJECT.into()))
             }
@@ -588,9 +645,11 @@ impl Orbit {
                 let in_lane: Vec<&Value> = shown
                     .iter()
                     .copied()
-                    .filter(|r| !grouped || lane_of(r) == *key)
+                    .filter(|r| !grouped || project_keys(r, &known).contains(key))
                     .collect();
                 let cols = columns(&in_lane);
+                // Neighbours for sortOrder come from this lane's own columns.
+                let lane_key: Option<String> = grouped.then(|| key.clone());
                 let mut lane = col();
                 if grouped {
                     let total: usize = cols.iter().map(Vec::len).sum();
@@ -616,9 +675,6 @@ impl Orbit {
                             .child(meta(total.to_string(), p).text_color(p.tertiary)),
                     )
                 }
-                let target_lane: Option<Option<String>> = grouped.then(|| {
-                    (key != NO_PROJECT).then(|| key.clone())
-                });
                 let mut grid = row().items_start().gap(px(12.)).w_full();
                 for (i, (status, label)) in STATUSES.iter().enumerate() {
                     let order: Vec<(String, String)> = cols[i]
@@ -637,10 +693,10 @@ impl Orbit {
                         .border_color(transparent_black())
                         .drag_over::<DraggedReport>(move |d, _, _, _| d.border_color(p.text.opacity(0.6)))
                         .on_drop(cx.listener({
-                            let lane = target_lane.clone();
                             let order = order.clone();
+                            let lane = lane_key.clone();
                             move |a, drag: &DraggedReport, _, cx| {
-                                a.drop_report(drag, lane.clone(), status, None, order.clone(), cx)
+                                a.drop_report(drag, lane.as_deref(), status, None, order.clone(), cx)
                             }
                         }))
                         .child(
@@ -662,9 +718,7 @@ impl Orbit {
                     for report in &cols[i] {
                         let id = s(report, "id");
                         let selected = self.reports.open.as_deref() == Some(id.as_str());
-                        let project = (!grouped)
-                            .then(|| self.report_project(&report["projectId"]))
-                            .flatten();
+                        let projects = if grouped { vec![] } else { self.projects_of(report) };
                         let drag = DraggedReport {
                             id: id.clone(),
                             title: s(report, "title"),
@@ -672,7 +726,7 @@ impl Orbit {
                         };
                         cards = cards.child(
                             div()
-                                .id(SharedString::from(format!("report-{id}")))
+                                .id(SharedString::from(format!("report-{key}-{id}")))
                                 .rounded(px(10.))
                                 .p(px(12.))
                                 .bg(p.surface)
@@ -680,18 +734,18 @@ impl Orbit {
                                 .cursor_pointer()
                                 .border_color(if selected { p.text.opacity(0.22) } else { p.border })
                                 .when(!selected, |d| d.hover(move |d| d.border_color(p.strong)))
-                                .child(card_body(report, project, users, true, p))
+                                .child(card_body(report, &projects, users, true, p))
                                 .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                                 .drag_over::<DraggedReport>(move |d, _, _, _| d.border_color(p.text.opacity(0.6)))
                                 .on_drop(cx.listener({
-                                    let lane = target_lane.clone();
                                     let order = order.clone();
                                     let before = id.clone();
+                                    let lane = lane_key.clone();
                                     move |a, drag: &DraggedReport, _, cx| {
                                         cx.stop_propagation();
                                         a.drop_report(
                                             drag,
-                                            lane.clone(),
+                                            lane.as_deref(),
                                             status,
                                             Some(before.clone()),
                                             order.clone(),

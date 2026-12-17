@@ -7,6 +7,9 @@ import { z } from "zod";
  *
  * Projects can be marked public: their reports (minus owners, reporter and
  * any email addresses) show on the public notice board at /board.
+ *
+ * A report is about one or more projects (the first is its primary one) and
+ * is handled by zero or more teams. Projects and teams are independent.
  */
 
 export const REPORT_TYPES = ["bug", "feature"] as const;
@@ -52,6 +55,20 @@ export interface ReportProject {
   sortOrder: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * A group of people who handle reports (Design, Backend...). Only the owner
+ * account creates, edits and deletes teams and sets their members; anyone
+ * can tag a report with a team. Never shown on the public board.
+ */
+export interface ReportTeam {
+  id: string;
+  name: string;
+  color: string;
+  sortOrder: string;
+  /** Lowercased emails of its members, sorted. */
+  members: string[];
 }
 
 /**
@@ -124,7 +141,12 @@ export interface Report {
   body: string;
   status: ReportStatus;
   priority: ReportPriority | null;
+  /** The primary project: always projectIds[0], or null when it has none. Kept for older clients. */
   projectId: string | null;
+  /** Every project it is about, in order; the first is the primary one. Older servers leave it out. */
+  projectIds: string[];
+  /** The teams that handle it, in team order. Older servers leave it out. */
+  teamIds: string[];
   /** Lowercased emails of Orbit users who own it. */
   owners: string[];
   /** Who reported it (free text, e.g. a teammate's name). Never shown publicly. */
@@ -167,7 +189,10 @@ export interface PublicReport {
   body: string;
   status: ReportStatus;
   priority: ReportPriority | null;
+  /** Its first public project. */
   project: { name: string; color: string } | null;
+  /** All of its public projects, in order (project is the first). Missing means just project. */
+  projects?: { name: string; color: string }[];
   /** True when engineering is waiting on details from the reporter. */
   needsInfo?: boolean;
   /** Optional target window set by engineering (e.g. "This week"). */
@@ -209,6 +234,16 @@ export function reportTimeline(r: {
   return events;
 }
 
+/** A report's projects, primary first. Servers from before multiple projects send only projectId. */
+export function reportProjectIds(r: { projectId: string | null; projectIds?: string[] }): string[] {
+  return r.projectIds ?? (r.projectId ? [r.projectId] : []);
+}
+
+/** A report's teams. Servers from before teams leave them out. */
+export function reportTeamIds(r: { teamIds?: string[] }): string[] {
+  return r.teamIds ?? [];
+}
+
 /** An Orbit user that reports can be assigned to. */
 export interface ReportUser {
   email: string;
@@ -218,6 +253,8 @@ export interface ReportUser {
 export interface ReportsPayload {
   reports: Report[];
   projects: ReportProject[];
+  /** Older servers leave it out: treat missing as none. */
+  teams?: ReportTeam[];
   users: ReportUser[];
 }
 
@@ -242,8 +279,11 @@ export interface ReportSettings {
 export interface ReportWebhookEvent {
   event: "report.created" | "report.status_changed" | "report.owners_changed" | "report.updated" | "report.deleted";
   report: Report;
-  /** For status_changed / owners_changed: the values before. */
-  previous?: { status?: ReportStatus; owners?: string[] };
+  /**
+   * For status_changed / owners_changed: the values before. On report.updated,
+   * projectIds and teamIds before, when either of them changed.
+   */
+  previous?: { status?: ReportStatus; owners?: string[]; projectIds?: string[]; teamIds?: string[] };
   /** Who did it: an Orbit user's email, or "api:<key name>". */
   actor: string;
   /** Link to open it in Orbit. */
@@ -252,6 +292,8 @@ export interface ReportWebhookEvent {
 }
 
 const email = z.string().trim().toLowerCase().email().max(254);
+/** A project or team: its id, or its exact name (case-insensitive). */
+const ref = z.string().trim().min(1).max(120);
 
 export const createReportSchema = z.object({
   type: z.enum(REPORT_TYPES),
@@ -259,8 +301,12 @@ export const createReportSchema = z.object({
   body: z.string().max(100_000).default(""),
   status: z.enum(REPORT_STATUSES).default("new"),
   priority: z.enum(REPORT_PRIORITIES).nullable().optional(),
-  /** A project id, or its exact name (case-insensitive). */
-  project: z.string().trim().min(1).max(120).nullable().optional(),
+  /** A project id, or its exact name (case-insensitive). With `projects`, it becomes the primary one. */
+  project: ref.nullable().optional(),
+  /** Every project (ids or names), the first being the primary one. */
+  projects: z.array(ref).max(20).optional(),
+  /** Teams (ids or names). */
+  teams: z.array(ref).max(20).optional(),
   owners: z.array(email).max(20).default([]),
   reporter: z.string().trim().max(120).nullable().optional(),
   source: z.string().trim().max(40).nullable().optional(),
@@ -275,8 +321,17 @@ export const updateReportSchema = z.object({
   body: z.string().max(100_000).optional(),
   status: z.enum(REPORT_STATUSES).optional(),
   priority: z.enum(REPORT_PRIORITIES).nullable().optional(),
-  /** A project id, or its exact name (case-insensitive); null clears it. */
-  project: z.string().trim().min(1).max(120).nullable().optional(),
+  /**
+   * A project id, or its exact name (case-insensitive). Alone, it replaces the
+   * primary project and keeps the others (one already on the report moves to
+   * first); null with no `projects` removes only the primary project, and the
+   * next one (if any) becomes primary.
+   */
+  project: ref.nullable().optional(),
+  /** The exact list of projects (ids or names), the first being the primary one. */
+  projects: z.array(ref).max(20).optional(),
+  /** The exact list of teams (ids or names); [] clears them. */
+  teams: z.array(ref).max(20).optional(),
   owners: z.array(email).max(20).optional(),
   reporter: z.string().trim().max(120).nullable().optional(),
   hiddenFromPublic: z.boolean().optional(),
@@ -323,6 +378,21 @@ export const updateReportProjectSchema = z.object({
   sortOrder: z.string().min(1).max(1024).optional(),
 });
 
+export const createReportTeamSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  color: z.string().max(32).optional(),
+  /** Emails of Orbit users. */
+  members: z.array(email).max(100).optional(),
+});
+
+export const updateReportTeamSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  color: z.string().max(32).optional(),
+  /** The exact list of members (emails of Orbit users). */
+  members: z.array(email).max(100).optional(),
+  sortOrder: z.string().min(1).max(1024).optional(),
+});
+
 export const updateReportSettingsSchema = z.object({
   /** https only; null turns the webhook off. */
   webhookUrl: z.string().trim().url().max(2048).startsWith("https://").nullable().optional(),
@@ -338,6 +408,8 @@ export type CreateReportCommentInput = z.infer<typeof createReportCommentSchema>
 export type UpdateReportCommentInput = z.infer<typeof updateReportCommentSchema>;
 export type CreateReportProjectInput = z.infer<typeof createReportProjectSchema>;
 export type UpdateReportProjectInput = z.infer<typeof updateReportProjectSchema>;
+export type CreateReportTeamInput = z.infer<typeof createReportTeamSchema>;
+export type UpdateReportTeamInput = z.infer<typeof updateReportTeamSchema>;
 export type UpdateReportSettingsInput = z.infer<typeof updateReportSettingsSchema>;
 
 /** Token scopes for the reports API (REST and MCP). */

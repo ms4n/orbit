@@ -24,6 +24,7 @@ import {
 import type { AppBindings } from "../env";
 import { requireAuth } from "../middleware/auth";
 import { idempotencyMiddleware } from "../middleware/idempotency";
+import { aiLimit, tryAiLimit } from "../middleware/ai-limit";
 import { stripNulFromBody } from "../middleware/request-limits";
 import { ProjectService } from "../services/project-service";
 import { HttpError, TaskService } from "../services/task-service";
@@ -83,7 +84,8 @@ apiRoutes.post("/tasks", zValidator("json", createTaskSchema), async (c) => {
   // No category given: AI picks one in the background, if the account has
   // categories (the app refreshes a few seconds later). The save itself never
   // waits for it, so the new task has its real id at once.
-  if (input.categoryId === undefined && !input.parentTaskId) {
+  // Counted (auto-sort spends AI); over the limit the task is saved unsorted.
+  if (input.categoryId === undefined && !input.parentTaskId && (await tryAiLimit(c, "autosort"))) {
     try {
       const chat = createChatProvider(c.env);
       waitUntil(
@@ -240,12 +242,12 @@ apiRoutes.delete("/categories/:id", async (c) => {
 });
 
 /** No categories yet: AI proposes some from the open tasks and sorts every task. */
-apiRoutes.post("/categories/suggest", async (c) => {
+apiRoutes.post("/categories/suggest", aiLimit("categories"), async (c) => {
   return c.json(await suggestAndSort(c.get("db"), createChatProvider(c.env)));
 });
 
 /** AI sorts every open task without a category into the existing ones. */
-apiRoutes.post("/categories/sort", async (c) => {
+apiRoutes.post("/categories/sort", aiLimit("categories"), async (c) => {
   return c.json({ sorted: await sortTasks(c.get("db"), createChatProvider(c.env)) });
 });
 

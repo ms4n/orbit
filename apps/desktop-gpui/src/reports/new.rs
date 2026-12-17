@@ -359,7 +359,8 @@ impl Orbit {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let shown = json!({
             "id": local, "number": null, "type": kind, "title": draft.0, "body": draft.1,
-            "status": "new", "priority": null, "projectId": project, "owners": [],
+            "status": "new", "priority": null, "projectId": project,
+            "projectIds": project.iter().collect::<Vec<_>>(), "teamIds": [], "owners": [],
             "reporter": null, "source": "orbit", "hiddenFromPublic": hidden, "needsInfo": false,
             "target": null, "sortOrder": crate::data::next_sort_order(&key),
             "createdBy": s(&self.data["user"], "email"), "createdAt": now, "updatedAt": now,

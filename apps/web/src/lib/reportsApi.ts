@@ -9,12 +9,14 @@ import type {
   ReportComment,
   ReportProject,
   ReportSettings,
+  ReportTeam,
   ReportsPayload,
   ReportPage,
   UpdateReportInput,
   UpdateReportPageInput,
   UpdateReportProjectInput,
   UpdateReportSettingsInput,
+  UpdateReportTeamInput,
   TranscribeReportResult,
 } from "@orbit/shared";
 import { request } from "./api";
@@ -64,6 +66,13 @@ export const reportsApi = {
       body: JSON.stringify(input),
     }),
   deleteProject: (id: string) => request<void>(`/api/v1/reports/projects/${id}`, { method: "DELETE" }),
+
+  /** Teams: the owner account only (others get 403). */
+  createTeam: (input: { name: string; color?: string; members?: string[] }) =>
+    request<{ team: ReportTeam }>("/api/v1/reports/teams", { method: "POST", body: JSON.stringify(input) }),
+  updateTeam: (id: string, input: UpdateReportTeamInput) =>
+    request<{ team: ReportTeam }>(`/api/v1/reports/teams/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  deleteTeam: (id: string) => request<void>(`/api/v1/reports/teams/${id}`, { method: "DELETE" }),
 
   getSettings: () => request<ReportSettings>("/api/v1/reports/settings"),
   updateSettings: (input: UpdateReportSettingsInput) =>

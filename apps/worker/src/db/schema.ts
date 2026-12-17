@@ -296,6 +296,65 @@ export const reportOwners = pgTable(
   })
 );
 
+/** A report's projects, in order: the lowest position is its primary one (mirrored in reports.project_id). */
+export const reportProjectLinks = pgTable(
+  "report_project_links",
+  {
+    reportId: text("report_id")
+      .notNull()
+      .references(() => reports.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => reportProjects.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.reportId, table.projectId] }),
+    projectIdx: index("idx_report_project_links_project").on(table.projectId),
+  })
+);
+
+/** Groups of people who handle reports. Only the owner account changes them. */
+export const reportTeams = pgTable("report_teams", {
+  id: text("id").primaryKey(),
+  /** Unique ignoring ASCII case (a unique index on lower(name) in the migration). */
+  name: text("name").notNull(),
+  color: text("color").notNull().default("#8E8E93"),
+  sortOrder: text("sort_order").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const reportTeamMembers = pgTable(
+  "report_team_members",
+  {
+    teamId: text("team_id")
+      .notNull()
+      .references(() => reportTeams.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.teamId, table.email] }),
+    emailIdx: index("idx_report_team_members_email").on(table.email),
+  })
+);
+
+export const reportTeamLinks = pgTable(
+  "report_team_links",
+  {
+    reportId: text("report_id")
+      .notNull()
+      .references(() => reports.id, { onDelete: "cascade" }),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => reportTeams.id, { onDelete: "cascade" }),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.reportId, table.teamId] }),
+    teamIdx: index("idx_report_team_links_team").on(table.teamId),
+  })
+);
+
 /** Key/value: webhook_url, webhook_secret, last_report_number. */
 export const reportSettings = pgTable("report_settings", {
   key: text("key").primaryKey(),
@@ -423,5 +482,19 @@ export const desktopLoginCodes = pgTable(
   },
   (table) => ({
     expiresIdx: index("idx_desktop_login_expiry").on(table.expiresAt),
+  })
+);
+
+/** Daily use of the in-app AI features (migrations-pg/0007_ai_usage.sql; see middleware/ai-limit.ts). */
+export const aiUsage = pgTable(
+  "ai_usage",
+  {
+    accountId: text("account_id").notNull(),
+    feature: text("feature").notNull(),
+    day: text("day").notNull(),
+    count: integer("count").notNull().default(0),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.accountId, table.feature, table.day] }),
   })
 );

@@ -1,18 +1,24 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   REPORT_PRIORITIES,
   REPORT_STATUSES,
   REPORT_STATUS_LABELS,
   REPORT_TARGET_PRESETS,
   REPORT_TYPE_LABELS,
+  reportProjectIds,
+  reportTeamIds,
+  type ReportsPayload,
   type Report,
   type ReportPage,
   type ReportPriority,
   type ReportProject,
+  type ReportTeam,
   type ReportUser,
   type UpdateReportInput,
 } from "@orbit/shared";
+import { REPORTS_KEY } from "../hooks/useReports";
 import { NotesEditor } from "./editor/NotesEditor";
 import { Button, FloatingPanel, Popover, PopoverContent, PopoverTrigger, ProgressiveBlurBackdrop, cn } from "./ui";
 import {
@@ -33,6 +39,7 @@ import {
   Sparkles,
   Trash2,
   UserPlus,
+  Users,
   X,
 } from "./ui/Icon";
 import { NEEDS_INFO_STYLE } from "./ReportSignals";
@@ -51,6 +58,8 @@ interface ReportPanelProps {
   variant?: "panel" | "overlay" | "sheet";
   report: Report;
   projects: ReportProject[];
+  /** Anyone can tag a report with teams; only the owner makes them (Settings, Reports). */
+  teams: ReportTeam[];
   users: ReportUser[];
   onUpdate: (id: string, data: UpdateReportInput) => void;
   onDelete: (id: string) => void;
@@ -198,7 +207,7 @@ function orderTabs(pages: ReportPage[], pinnedId: string | null): Tab[] {
 interface ReportTabSettingsProps {
   /** The pinned page (an existing one), or null for Overview. */
   pinnedId: string | null;
-  /** The project is public, so pages can be switched on for In the Works. */
+  /** A project of the report is public, so pages can be switched on for In the Works. */
   canPublish: boolean;
   /** The report itself is kept off In the Works. */
   reportHidden: boolean;
@@ -281,7 +290,7 @@ function TabSettings({
             {tab.isPublic && reportHidden && <p className={note}>Shows once the report is on In the Works.</p>}
           </>
         ) : (
-          <p className={note}>The project isn&apos;t public, so this tab stays private.</p>
+          <p className={note}>No public project, so this tab stays private.</p>
         ))}
       {error && <p className={cn(note, "!text-[var(--p1-urgent)]")}>{error}</p>}
     </div>
@@ -535,6 +544,7 @@ export function ReportPanel({
   variant = "panel",
   report,
   projects,
+  teams,
   users,
   onUpdate,
   onDelete,
@@ -626,7 +636,14 @@ export function ReportPanel({
     setTitle(report.title);
   }, [report.id, report.title]);
 
-  const project = projects.find((p) => p.id === report.projectId);
+  const projectIds = reportProjectIds(report);
+  const teamIds = reportTeamIds(report);
+  /** Its projects that still exist, primary first. */
+  const reportProjects = projectIds.flatMap((id) => projects.find((p) => p.id === id) ?? []);
+  const reportTeams = teams.filter((t) => teamIds.includes(t.id));
+  const project = reportProjects[0];
+  /** In the Works shows it when any of its projects is public. */
+  const anyPublic = reportProjects.some((p) => p.isPublic);
   const sheet = variant === "sheet";
   const wide = variant === "overlay";
   const Shell = sheet ? "div" : FloatingPanel;
@@ -635,6 +652,13 @@ export function ReportPanel({
   const update = (data: UpdateReportInput) => {
     haptic("light");
     onUpdate(report.id, data);
+  };
+  const qc = useQueryClient();
+  /** Ticks a project or team on or off from the cached lists, so quick clicks build on each other. */
+  const toggle = (field: "projects" | "teams", id: string) => {
+    const now = qc.getQueryData<ReportsPayload>(REPORTS_KEY)?.reports.find((r) => r.id === report.id) ?? report;
+    const ids = field === "projects" ? reportProjectIds(now) : reportTeamIds(now);
+    update({ [field]: ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id] });
   };
 
   const page = pages.find((p) => p.id === tab) ?? null;
@@ -708,7 +732,7 @@ export function ReportPanel({
     }
   };
 
-  const onInTheWorks = !!project?.isPublic && !report.hiddenFromPublic;
+  const onInTheWorks = anyPublic && !report.hiddenFromPublic;
   const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(publicReportUrl(report.number));
@@ -778,9 +802,9 @@ export function ReportPanel({
                   ? linkCopied
                     ? "Public link copied"
                     : "Copy public link"
-                  : project?.isPublic
+                  : anyPublic
                     ? "Hidden from In the Works, so there's no public link"
-                    : "The project isn't public, so there's no public link"
+                    : "No public project, so there's no public link"
               }
             >
               <Button variant="ghost" size={actionSize} onClick={copyLink} disabled={!onInTheWorks} aria-label="Copy public link">
@@ -810,11 +834,13 @@ export function ReportPanel({
                 on={onInTheWorks}
                 onToggle={() => update({ hiddenFromPublic: !report.hiddenFromPublic })}
                 blocked={
-                  project?.isPublic
+                  anyPublic
                     ? null
-                    : project
+                    : reportProjects.length === 1 && project
                       ? `Project “${project.name}” isn't public, so this report stays private.`
-                      : "No project, so this report stays private."
+                      : project
+                        ? "None of its projects is public, so this report stays private."
+                        : "No project, so this report stays private."
                 }
               />
             )}
@@ -946,43 +972,95 @@ export function ReportPanel({
             </Picker>
           )}
           <Picker
-            label="Project"
+            label="Projects"
+            title={reportProjects.length > 1 ? `Projects: ${reportProjects.map((p) => p.name).join(", ")}` : undefined}
             trigger={
               <>
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: project ? cssColor(project.color) : "var(--border-strong)" }} />
                 <span className="max-w-[140px] truncate">{project?.name ?? "No project"}</span>
-                {project?.isPublic && <Globe className="w-3 h-3 opacity-70" strokeWidth={1.75} aria-label="Public" />}
+                {reportProjects.length > 1 && <span className="tabular-nums text-[var(--text-tertiary)]">+{reportProjects.length - 1}</span>}
+                {anyPublic && <Globe className="w-3 h-3 opacity-70" strokeWidth={1.75} aria-label="Public" />}
               </>
             }
           >
             {(close) => (
               <>
-                {[{ id: null as string | null, name: "No project", color: "" }, ...projects].map((p) => (
-                  <button
-                    key={p.id ?? "none"}
-                    type="button"
-                    className={option}
-                    onClick={() => {
-                      close();
-                      if (p.id !== report.projectId) update({ project: p.id });
-                    }}
-                  >
-                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: p.color ? cssColor(p.color) : "var(--border-strong)" }} />
-                    <span className="flex-1 truncate">{p.name}</span>
-                    {"isPublic" in p && p.isPublic && <Globe className="w-3 h-3 text-[var(--text-tertiary)]" strokeWidth={1.75} />}
-                    {p.id === report.projectId && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
-                  </button>
-                ))}
+                {/* Several can be on; the first one picked stays the primary. */}
+                {projects.map((p) => {
+                  const on = projectIds.includes(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={on}
+                      className={option}
+                      onClick={() => toggle("projects", p.id)}
+                    >
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(p.color) }} />
+                      <span className="flex-1 truncate">{p.name}</span>
+                      {p.isPublic && <Globe className="w-3 h-3 text-[var(--text-tertiary)]" strokeWidth={1.75} />}
+                      {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                    </button>
+                  );
+                })}
                 <NewProjectRow
                   onCreate={async (name) => {
                     const id = await onCreateProject(name);
                     close();
-                    update({ project: id });
+                    toggle("projects", id);
                   }}
                 />
               </>
             )}
           </Picker>
+
+          {teams.length > 0 && (
+            <Picker
+              label="Teams"
+              title={reportTeams.length > 0 ? `Teams: ${reportTeams.map((t) => t.name).join(", ")}` : "Pick the teams that handle it"}
+              trigger={
+                reportTeams.length > 0 ? (
+                  <>
+                    <Users className="w-3 h-3 shrink-0" strokeWidth={1.75} style={{ color: cssColor(reportTeams[0]!.color) }} />
+                    {/* Phones: the team's colour and a count, so a tagged report adds no row of chips. */}
+                    {!sheet && <span className="max-w-[140px] truncate text-[var(--text-primary)]">{reportTeams[0]!.name}</span>}
+                    {(reportTeams.length > 1 || sheet) && (
+                      <span className="tabular-nums text-[var(--text-tertiary)]">
+                        {sheet ? reportTeams.length : `+${reportTeams.length - 1}`}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Users className="w-3 h-3 shrink-0" strokeWidth={1.75} style={{ color: "var(--text-tertiary)" }} />
+                    {/* Phones: an unset picker is just its icon, so the chips fit two rows. */}
+                    {!sheet && <span>Team</span>}
+                  </>
+                )
+              }
+            >
+              {() =>
+                teams.map((t) => {
+                  const on = teamIds.includes(t.id);
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={on}
+                      className={option}
+                      onClick={() => toggle("teams", t.id)}
+                    >
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(t.color) }} />
+                      <span className="flex-1 truncate">{t.name}</span>
+                      {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                    </button>
+                  );
+                })
+              }
+            </Picker>
+          )}
 
           <Picker
             label="Priority"
@@ -1093,7 +1171,7 @@ export function ReportPanel({
 
           <NeedsInfoToggle on={!!report.needsInfo} onToggle={() => update({ needsInfo: !report.needsInfo })} />
 
-          {!sheet && project?.isPublic && (
+          {!sheet && anyPublic && (
             <PublicToggle
               on={!report.hiddenFromPublic}
               onToggle={() => update({ hiddenFromPublic: !report.hiddenFromPublic })}
@@ -1122,7 +1200,7 @@ export function ReportPanel({
                 addHint="Add a tab (fix notes, proof…)"
                 menuHint={(isPage) => (isPage ? "Rename, pin, share or delete this tab" : "Pin as readme")}
                 renderLabel={(t, title) => (
-                  <TabMarks tab={t} pinnedId={pinnedId} shown={!!project?.isPublic && !report.hiddenFromPublic}>
+                  <TabMarks tab={t} pinnedId={pinnedId} shown={anyPublic && !report.hiddenFromPublic}>
                     {title}
                   </TabMarks>
                 )}
@@ -1130,7 +1208,7 @@ export function ReportPanel({
                   <TabSettings
                     tab={t}
                     pinnedId={pinnedId}
-                    canPublish={!!project?.isPublic}
+                    canPublish={anyPublic}
                     reportHidden={report.hiddenFromPublic}
                     onPin={(pageId) => {
                       haptic("light");

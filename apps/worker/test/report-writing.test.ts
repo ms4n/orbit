@@ -18,6 +18,10 @@ import { bodyLimitFor } from "../src/middleware/request-limits";
 import { MAX_AUDIO_BYTES } from "../src/routes/assistant";
 import { composeReport, parseComposeOutput } from "../src/assistant/compose";
 import { AssistantError, type ChatProvider, type CompleteInput } from "../src/assistant/types";
+import { AiLimiter, memoryUsageStore, resetSharedAiLimiter } from "../src/middleware/ai-limit";
+
+// AI limits count in memory here (fresh per file); ai-limit.test.ts covers the limits and the Postgres store.
+resetSharedAiLimiter(new AiLimiter({ store: memoryUsageStore() }));
 
 const ORIGIN = "https://orbit.test";
 const OWNER = "writer@example.com";

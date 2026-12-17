@@ -19,6 +19,7 @@ import type { ChatProvider, ToolSpec } from "./types";
  */
 
 const MAX_TASKS = 200;
+const MAX_SORT_CATEGORIES = 50;
 
 interface TaskBrief {
   id: string;
@@ -163,7 +164,8 @@ ${RULES}`,
  * without a category. Returns how many were sorted.
  */
 export async function sortTasks(db: AccountDb, chat: ChatProvider, taskIds?: string[]): Promise<number> {
-  const cats = await new CategoryService(db).list();
+  // At most MAX_SORT_CATEGORIES go in the prompt and the tool's enum, so the cost of a sort stays bounded.
+  const cats = (await new CategoryService(db).list()).slice(0, MAX_SORT_CATEGORIES);
   if (cats.length === 0) return 0;
   const list = (await openTasks(db, taskIds)).filter((t) => !t.row.categoryId);
   if (list.length === 0) return 0;

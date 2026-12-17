@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
-import type { ReportSettings } from "@orbit/shared";
-import { Badge, Button, Input, ProjectDot } from "./ui";
-import { Check, Copy, ExternalLink, Globe, MoreHorizontal, RotateCcw } from "./ui/Icon";
+import { useQueryClient } from "@tanstack/react-query";
+import { reportProjectIds, reportTeamIds, type ReportSettings, type ReportTeam, type ReportsPayload, type ReportUser } from "@orbit/shared";
+import { Badge, Button, Input, Popover, PopoverContent, PopoverTrigger, ProjectDot } from "./ui";
+import { Check, Copy, ExternalLink, Globe, MoreHorizontal, RotateCcw, UserPlus } from "./ui/Icon";
 import { ProjectMenu } from "./ProjectMenu";
-import { useReports } from "../hooks/useReports";
+import { option } from "./PageTabs";
+import { OwnerStack, initials } from "../views/ReportBoardView";
+import { REPORTS_KEY, useReports } from "../hooks/useReports";
 import { api } from "../lib/api";
 import { reportsApi } from "../lib/reportsApi";
 import { nextProjectColor } from "../lib/colors";
@@ -28,14 +31,80 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
+/** A team's members: the owner picks them from Orbit's users; everyone else just sees them. */
+function TeamMembers({
+  team,
+  users,
+  editable,
+  onToggle,
+}: {
+  team: ReportTeam;
+  users: ReportUser[];
+  editable: boolean;
+  /** Ticks one person on or off; the caller builds on the latest list. */
+  onToggle: (email: string) => void;
+}) {
+  const summary = (
+    <>
+      <OwnerStack owners={team.members} users={users} size={18} />
+      <span className="orbit-meta tabular-nums">
+        {team.members.length === 0 ? "No one yet" : team.members.length === 1 ? "1 person" : `${team.members.length} people`}
+      </span>
+    </>
+  );
+  if (!editable) return <span className="inline-flex items-center gap-1.5 text-[var(--text-tertiary)]">{summary}</span>;
+  // Members who have since left Orbit stay listed, so they can be taken off.
+  const people: ReportUser[] = [...users, ...team.members.filter((e) => !users.some((u) => u.email === e)).map((email) => ({ email }))];
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="ghost" aria-label={`${team.name} members`} title="Who is in this team">
+          {team.members.length === 0 && <UserPlus className="w-3.5 h-3.5" strokeWidth={1.75} />}
+          {summary}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="p-1.5 max-w-[calc(100vw-2rem)]" align="end" collisionPadding={16}>
+        <div className="w-[250px] max-w-full max-h-[300px] overflow-y-auto overscroll-contain">
+          {people.map((u) => {
+            const on = team.members.includes(u.email);
+            return (
+              <button
+                key={u.email}
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={on}
+                className={option}
+                onClick={() => onToggle(u.email)}
+              >
+                <span className="w-6 h-6 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-primary)] text-[10px] font-semibold">
+                  {initials(u)}
+                </span>
+                <span className="flex-1 min-w-0">
+                  <span className="block truncate">{u.name || u.email.split("@")[0]}</span>
+                  <span className="block truncate orbit-meta text-[var(--text-tertiary)]">{u.email}</span>
+                </span>
+                {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+              </button>
+            );
+          })}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 /**
  * Settings for the Bug Reports and Feature Requests boards: their projects
- * (and which are public), the public board link, an API key for the team's
- * own service, and the webhook (owner only).
+ * (and which are public), teams (the owner manages them), the public board
+ * link, an API key for the team's own service, and the webhook (owner only).
  */
 export function ReportsSettings() {
-  const { projects, reports, createProject, updateProject, deleteProject } = useReports();
+  const { projects, teams, users, reports, createProject, updateProject, deleteProject, createTeam, updateTeam, deleteTeam } =
+    useReports();
+  const qc = useQueryClient();
   const [newName, setNewName] = useState("");
+  const [newTeam, setNewTeam] = useState("");
+  const [teamError, setTeamError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [settings, setSettings] = useState<ReportSettings | null>(null);
@@ -71,6 +140,18 @@ export function ReportsSettings() {
     );
   };
 
+  const failTeam = (e: unknown) => setTeamError(e instanceof Error ? e.message : "Something went wrong.");
+  const addTeam = () => {
+    const name = newTeam.trim();
+    if (!name) return;
+    setTeamError(null);
+    // Same colour choices as projects.
+    createTeam.mutate(
+      { name, color: nextProjectColor(teams.map((t) => t.color)) },
+      { onSuccess: () => setNewTeam(""), onError: failTeam }
+    );
+  };
+
   const saveWebhook = async (rotateSecret = false) => {
     setWebhookStatus(null);
     try {
@@ -94,7 +175,7 @@ export function ReportsSettings() {
         </div>
         <div className="space-y-1.5">
           {projects.map((p) => {
-            const count = reports.filter((r) => r.projectId === p.id).length;
+            const count = reports.filter((r) => reportProjectIds(r).includes(p.id)).length;
             return (
               <div
                 key={p.id}
@@ -151,6 +232,78 @@ export function ReportsSettings() {
         </div>
         {error && <p role="alert" className="orbit-meta text-[var(--p1-urgent)]">{error}</p>}
       </section>
+
+      {/* Teams: everyone sees them; only the owner changes them */}
+      {(isOwner || teams.length > 0) && (
+        <section className="space-y-2">
+          <div>
+            <div className="orbit-section-header text-[var(--text-tertiary)]">Teams</div>
+            <p className="orbit-meta text-[var(--text-tertiary)] mt-0.5">
+              Who handles reports. Anyone can tag a report with a team; only the Orbit owner adds teams and picks who is in them.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            {teams.map((t) => {
+              const count = reports.filter((r) => reportTeamIds(r).includes(t.id)).length;
+              return (
+                <div
+                  key={t.id}
+                  className="flex items-center gap-2 px-3 py-2 rounded-[8px] border border-[var(--border-hairline)] text-[12.5px]"
+                >
+                  <ProjectDot color={t.color} />
+                  <span className="font-medium flex-1 min-w-0 truncate">{t.name}</span>
+                  <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums" title="Reports tagged with this team">
+                    {count}
+                  </span>
+                  <TeamMembers
+                    team={t}
+                    users={users}
+                    editable={isOwner}
+                    onToggle={(email) => {
+                      // From the cache, not this render: quick ticks build on each other.
+                      const now = qc.getQueryData<ReportsPayload>(REPORTS_KEY)?.teams?.find((x) => x.id === t.id)?.members ?? t.members;
+                      const members = now.includes(email) ? now.filter((e) => e !== email) : [...now, email];
+                      updateTeam.mutate({ id: t.id, data: { members } }, { onError: failTeam });
+                    }}
+                  />
+                  {isOwner && (
+                    <ProjectMenu
+                      noun="team"
+                      project={t}
+                      open={menuFor === `team:${t.id}`}
+                      onOpenChange={(o) => setMenuFor(o ? `team:${t.id}` : null)}
+                      onUpdate={(data) => updateTeam.mutate({ id: t.id, data }, { onError: failTeam })}
+                      onDelete={() => deleteTeam.mutate(t.id, { onError: failTeam })}
+                      deleteNote="Its reports stay, without this team."
+                      align="end"
+                    >
+                      <Button size="icon" variant="ghost" aria-label={`Edit ${t.name}`}>
+                        <MoreHorizontal className="w-3.5 h-3.5" />
+                      </Button>
+                    </ProjectMenu>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {isOwner && (
+            <div className="flex gap-2">
+              <Input
+                value={newTeam}
+                onChange={(e) => setNewTeam(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") addTeam();
+                }}
+                placeholder="New team (e.g. Design, Backend)"
+              />
+              <Button variant="primary" size="md" onClick={addTeam} disabled={!newTeam.trim()}>
+                Add
+              </Button>
+            </div>
+          )}
+          {teamError && <p role="alert" className="orbit-meta text-[var(--p1-urgent)]">{teamError}</p>}
+        </section>
+      )}
 
       {/* Public board */}
       <section className="space-y-2">

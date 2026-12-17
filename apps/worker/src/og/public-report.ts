@@ -1,7 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { REPORT_TYPES, type ReportStatus, type ReportType } from "@orbit/shared";
 import type { Db } from "../db/client";
-import { reportPages, reportProjects, reports } from "../db/schema";
+import { reportPages, reportProjectLinks, reportProjects, reports } from "../db/schema";
 import { maskEmails, publicReportBody } from "../services/report-service";
 
 /** What a link preview shows of one report on In the Works. */
@@ -13,6 +13,7 @@ export interface PublicReportCard {
   /** The readme as plain text (the pinned public page, else the body), emails masked. */
   readme: string;
   status: ReportStatus;
+  /** Its first public project. */
   project: { name: string; color: string };
   createdAt: string;
   updatedAt: string;
@@ -20,7 +21,7 @@ export interface PublicReportCard {
 
 /**
  * One report, only if it is on the public board: the same rule as
- * ReportService.publicBoard (a public project, not hidden from it). Missing
+ * ReportService.publicBoard (any of its projects public, not hidden). Missing
  * and private reports both come back null, so a caller can't tell them apart.
  */
 export async function findPublicReport(db: Db, number: number): Promise<PublicReportCard | null> {
@@ -36,14 +37,20 @@ export async function findPublicReport(db: Db, number: number): Promise<PublicRe
       pinnedPageId: reports.pinnedPageId,
       createdAt: reports.createdAt,
       updatedAt: reports.updatedAt,
-      projectName: reportProjects.name,
-      projectColor: reportProjects.color,
     })
     .from(reports)
-    .innerJoin(reportProjects, eq(reports.projectId, reportProjects.id))
-    .where(and(eq(reports.number, number), eq(reportProjects.isPublic, 1), eq(reports.hiddenFromPublic, 0)))
+    .where(and(eq(reports.number, number), eq(reports.hiddenFromPublic, 0)))
     .limit(1);
   if (!row || !(REPORT_TYPES as readonly string[]).includes(row.type)) return null;
+  // Its first public project, in the report's own order (as on the board).
+  const [project] = await db
+    .select({ name: reportProjects.name, color: reportProjects.color })
+    .from(reportProjectLinks)
+    .innerJoin(reportProjects, eq(reportProjectLinks.projectId, reportProjects.id))
+    .where(and(eq(reportProjectLinks.reportId, row.id), eq(reportProjects.isPublic, 1)))
+    .orderBy(asc(reportProjectLinks.position), asc(reportProjectLinks.projectId))
+    .limit(1);
+  if (!project) return null;
 
   let readme = row.body;
   if (row.pinnedPageId) {
@@ -62,7 +69,7 @@ export async function findPublicReport(db: Db, number: number): Promise<PublicRe
     title: maskEmails(row.title),
     readme: maskEmails(markdownToText(publicReportBody(readme))),
     status: row.status as ReportStatus,
-    project: { name: maskEmails(row.projectName), color: row.projectColor },
+    project: { name: maskEmails(project.name), color: project.color },
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

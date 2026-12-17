@@ -14,6 +14,10 @@ import { createDb, createPool } from "../src/db/client";
 import type { Env } from "../src/env";
 import { runMigrations } from "../src/migrate";
 import { signSessionToken } from "../src/middleware/auth";
+import { AiLimiter, memoryUsageStore, resetSharedAiLimiter } from "../src/middleware/ai-limit";
+
+// AI limits count in memory here (fresh per file); ai-limit.test.ts covers the limits and the Postgres store.
+resetSharedAiLimiter(new AiLimiter({ store: memoryUsageStore() }));
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const ORIGIN = "https://orbit.test";

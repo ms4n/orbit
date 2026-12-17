@@ -392,6 +392,7 @@ export function App() {
       variant={isDesktop ? "overlay" : "sheet"}
           report={selectedReport}
           projects={reportsData.projects}
+          teams={reportsData.teams}
           users={reportsData.users}
           onUpdate={(id, data) => reportsData.updateReport.mutate({ id, data })}
           onDelete={(id) => reportsData.deleteReport.mutate(id)}
@@ -611,6 +612,7 @@ export function App() {
           type={route.type}
           reports={reportsData.reports}
           projects={reportsData.projects}
+          teams={reportsData.teams}
           users={reportsData.users}
           me={bootstrapQuery.data?.user?.email?.toLowerCase()}
           loading={reportsData.query.isLoading}
