@@ -8,12 +8,22 @@ import { EXTRA_TASK_TOOLS, EXTRA_TASK_TOOL_NAMES, createExtraTaskToolExecutor } 
 import { sortTasks } from "./categorize";
 import { RECENT_REPORTS, REPORT_TOOLS, REPORT_TOOL_NAMES, compactReport, createReportToolExecutor, fullReport, type ReportToolEnv } from "./report-tools";
 import { ReportService } from "../services/report-service";
-import type { AssistantAction, ChatProvider, ToolExecutor } from "./types";
+import type { AssistantAction, AssistantImageInput, ChatProvider, ToolExecutor } from "./types";
+
+export interface AssistantAttachment {
+  url: string;
+  name: string;
+  contentType: string;
+}
 
 export interface AssistantRequest {
   text: string;
   today: string;
   timezone?: string;
+  /** Optional uploaded images/files pasted into the assistant box. */
+  attachments?: AssistantAttachment[];
+  /** Optional decoded image payloads for multimodal model vision. */
+  images?: AssistantImageInput[];
   /**
    * Bug reports and feature requests (shared by every signed-in user). Left
    * out, the assistant only works on the account's tasks.
@@ -22,6 +32,8 @@ export interface AssistantRequest {
     env: ReportToolEnv;
     /** The signed-in user's email, recorded as "assistant:<email>". */
     userEmail: string;
+    /** Optional display name for comment attribution. */
+    userName?: string;
     /** The report open on screen, if any: "this", "it" and "the bug" mean it. */
     reportId?: string;
   };
@@ -78,9 +90,23 @@ export async function runAssistant(
       projects: reportProjects.map((p) => p.name),
       people: reportSvc.users().map((u) => (u.name ? `${u.name} <${u.email}>` : u.email)),
     };
-    const reportTools = createReportToolExecutor(req.reports.env, `assistant:${req.reports.userEmail}`, actions);
+    const reportTools = createReportToolExecutor(
+      req.reports.env,
+      `assistant:${req.reports.userEmail}`,
+      actions,
+      undefined,
+      { name: req.reports.userName, email: req.reports.userEmail }
+    );
     execute = (call) => (REPORT_TOOL_NAMES.has(call.name) ? reportTools.execute(call) : executeTask(call));
   }
+
+  const attachmentLines =
+    req.attachments && req.attachments.length > 0
+      ? `\n\n[Attached files already uploaded to Orbit; embed using these exact markdown links when relevant:\n${req.attachments
+          .map((a) => (a.contentType.startsWith("image/") ? `- ![${a.name}](${a.url})` : `- [${a.name}](${a.url})`))
+          .join("\n")}]`
+      : "";
+  const userText = `${req.text.trim() || "Attached file(s)."}${attachmentLines}`;
 
   const { reply } = await chat.runToolLoop({
     system: buildSystemPrompt({
@@ -94,7 +120,8 @@ export async function runAssistant(
       sections: sections.map((sec) => ({ project: projects.find((p) => p.id === sec.projectId)?.name, name: sec.name })),
       reports: reportContext,
     }),
-    userText: req.text,
+    userText,
+    images: req.images,
     tools: req.reports ? [...ASSISTANT_TOOLS, ...EXTRA_TASK_TOOLS, ...REPORT_TOOLS] : [...ASSISTANT_TOOLS, ...EXTRA_TASK_TOOLS],
     execute,
     maxSteps: req.reports ? 10 : 8,

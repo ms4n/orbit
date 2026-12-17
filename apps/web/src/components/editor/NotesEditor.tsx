@@ -4,6 +4,7 @@ import { NotesToolbar, insertAttachment, type UploadFn } from "./NotesToolbar";
 import { QuickInsertRail, insertRich, insertSourceBlock, sourceSnippet, type QuickInsertKind } from "./QuickInsert";
 import { isImage, uploadAttachment } from "./attachments";
 import { Plus } from "../ui/Icon";
+import { filesFromTransfer } from "../ImageAttachments";
 import { cn } from "../ui";
 import { useStoredHeight } from "./useStoredHeight";
 import { haptic } from "../../lib/haptics";
@@ -24,6 +25,8 @@ interface NotesEditorProps {
   placeholder?: string;
   /** Known people, so `@email` chips can show names. */
   users?: PersonUser[];
+  /** True while typed text waits for its debounced save, false once it is handed to onChange. */
+  onPendingChange?: (pending: boolean) => void;
 }
 
 /** Saves once typing pauses this long (and always on blur or when the app is put away). */
@@ -65,12 +68,27 @@ function attachmentMarkdown(up: { url: string; name: string; contentType: string
  * so "- " starts a dashed list, Tab/Shift-Tab indent list items, "[ ] " starts
  * a checklist, and the text stays readable by the assistant and the API.
  */
-export function NotesEditor({ value, onChange, upload, autoHeight = false, placeholder, users }: NotesEditorProps) {
+export function NotesEditor({ value, onChange, upload, autoHeight = false, placeholder, users, onPendingChange }: NotesEditorProps) {
   const [error, setError] = useState<string | null>(null);
   const lastSaved = useRef(value);
   const saveTimer = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const onPendingRef = useRef(onPendingChange);
+  onPendingRef.current = onPendingChange;
+  /** Starts (or restarts) the debounced save, and says a save is waiting. */
+  const schedule = (save: () => void) => {
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    else onPendingRef.current?.(true);
+    saveTimer.current = window.setTimeout(save, SAVE_DELAY_MS);
+  };
+  /** Stops the debounce: the save is happening now. */
+  const stopTimer = () => {
+    if (!saveTimer.current) return;
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    onPendingRef.current?.(false);
+  };
   const uploadRef = useRef(upload);
   uploadRef.current = upload;
   const usersRef = useRef(users);
@@ -89,26 +107,18 @@ export function NotesEditor({ value, onChange, upload, autoHeight = false, place
   const pendingSelection = useRef<[number, number] | null>(null);
 
   const saveSource = (md: string) => {
-    if (saveTimer.current) {
-      window.clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
+    stopTimer();
     const next = trimTrailingBlankLines(md.trim());
     if (next !== lastSaved.current) {
       lastSaved.current = next;
       onChangeRef.current(next);
     }
   };
-  const scheduleSourceSave = (md: string) => {
-    if (saveTimer.current) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => saveSource(md), SAVE_DELAY_MS);
-  };
+  const scheduleSourceSave = (md: string) => schedule(() => saveSource(md));
 
   const flush = (editor: Editor) => {
-    if (saveTimer.current) {
-      window.clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
+    stopTimer();
+    if (editor.isDestroyed) return;
     const md = editor.isEmpty ? "" : trimTrailingBlankLines(editor.getMarkdown().trim());
     if (md !== lastSaved.current) {
       lastSaved.current = md;
@@ -131,7 +141,7 @@ export function NotesEditor({ value, onChange, upload, autoHeight = false, place
       // Plain-text paste (no HTML on the clipboard) keeps its blank lines.
       clipboardTextParser: (text, _context, _plain, view) => textToParagraphs(text, view),
       handleDrop: (view, event, _slice, moved) => {
-        const files = Array.from(event.dataTransfer?.files ?? []);
+        const files = filesFromTransfer(event.dataTransfer);
         if (moved || files.length === 0 || !editorRef.current) return false;
         event.preventDefault();
         const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
@@ -139,39 +149,48 @@ export function NotesEditor({ value, onChange, upload, autoHeight = false, place
         return true;
       },
       handlePaste: (_view, event) => {
-        const files = Array.from(event.clipboardData?.files ?? []);
+        const files = filesFromTransfer(event.clipboardData);
         if (files.length === 0 || !editorRef.current) return false;
         event.preventDefault();
         void uploadAll(editorRef.current, files);
         return true;
       },
     },
-    onUpdate: ({ editor: e }) => {
-      if (saveTimer.current) window.clearTimeout(saveTimer.current);
-      saveTimer.current = window.setTimeout(() => flush(e), SAVE_DELAY_MS);
-    },
+    onUpdate: ({ editor: e }) => schedule(() => flush(e)),
     onBlur: ({ editor: e }) => flush(e),
   });
   const editorRef = useRef<Editor | null>(editor);
   editorRef.current = editor;
 
+  /**
+   * Uploads and inserts files one after another, in order. Only the first goes
+   * to the drop point; the rest follow it from the caret, so several files
+   * don't land on the same spot. One that fails doesn't stop the others.
+   */
   const uploadAll = async (e: Editor, files: File[], pos?: number) => {
     setError(null);
     setUploading(true);
+    const failed: string[] = [];
+    let lastError = "";
     try {
-      for (const f of files) {
-        if (sourceRef.current !== null) {
-          const up = await (uploadRef.current ?? uploadAttachment)(f);
-          insertIntoSource(attachmentMarkdown(up));
-        } else {
-          await insertAttachment(e, f, pos, uploadRef.current);
+      for (const [i, f] of files.entries()) {
+        try {
+          if (sourceRef.current !== null) {
+            const up = await (uploadRef.current ?? uploadAttachment)(f);
+            insertIntoSource(attachmentMarkdown(up));
+          } else {
+            await insertAttachment(e, f, i === 0 ? pos : undefined, uploadRef.current);
+          }
+        } catch (err) {
+          failed.push(f.name || "A file");
+          lastError = err instanceof Error && err.message ? err.message : "Upload failed.";
         }
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload failed.");
     } finally {
       setUploading(false);
     }
+    if (failed.length === 1) setError(files.length === 1 ? lastError : `${failed[0]} didn't upload: ${lastError}`);
+    else if (failed.length > 1) setError(`${failed.length} files didn't upload: ${lastError}`);
   };
 
   // ---- Raw Markdown source -------------------------------------------------
@@ -238,13 +257,19 @@ export function NotesEditor({ value, onChange, upload, autoHeight = false, place
     editor.commands.setContent(value, { contentType: "markdown", emitUpdate: false });
   }, [editor, value]);
 
-  // Save anything pending when the panel closes or switches task, or when the
-  // app is put away (home screen, app switcher), where timers stop running.
+  // Save anything pending when the panel closes, the tab or task switches, a
+  // phone sheet is swiped away, or the app is put away (home screen, app
+  // switcher, a closing tab), where timers stop running. The last second of
+  // typing is never left behind.
   useEffect(() => {
     const flushPending = () => {
       if (!saveTimer.current) return;
-      if (sourceRef.current !== null) saveSource(sourceRef.current);
-      else if (editorRef.current) flush(editorRef.current);
+      try {
+        if (sourceRef.current !== null) saveSource(sourceRef.current);
+        else if (editorRef.current) flush(editorRef.current);
+      } catch {
+        stopTimer();
+      }
     };
     const onHide = () => {
       if (document.visibilityState === "hidden") flushPending();
@@ -350,15 +375,15 @@ export function NotesEditor({ value, onChange, upload, autoHeight = false, place
               spellCheck={false}
               aria-label="Markdown source"
               placeholder={"## Section\n- dashed item\n- [ ] checklist item"}
-              // Screenshots pasted or dropped into the source upload too.
+              // Files pasted or dropped into the source (any type, several at once) upload too.
               onPaste={(e) => {
-                const files = Array.from(e.clipboardData.files);
+                const files = filesFromTransfer(e.clipboardData);
                 if (files.length === 0) return;
                 e.preventDefault();
                 void uploadAll(editor, files);
               }}
               onDrop={(e) => {
-                const files = Array.from(e.dataTransfer.files);
+                const files = filesFromTransfer(e.dataTransfer);
                 if (files.length === 0) return;
                 e.preventDefault();
                 void uploadAll(editor, files);

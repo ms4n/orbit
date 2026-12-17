@@ -72,6 +72,8 @@ import {
   CodeIcon,
   FlowchartIcon,
   Image01Icon,
+  ImageAdd01Icon,
+  Comment01Icon,
   HourglassIcon,
 } from "@hugeicons/core-free-icons";
 
@@ -186,4 +188,6 @@ export const Heading = makeIcon(Heading02Icon, "Heading");
 export const Code = makeIcon(CodeIcon, "Code");
 export const Flowchart = makeIcon(FlowchartIcon, "Flowchart");
 export const ImageIcon = makeIcon(Image01Icon, "ImageIcon");
+export const ImagePlus = makeIcon(ImageAdd01Icon, "ImagePlus");
+export const MessageCircle = makeIcon(Comment01Icon, "MessageCircle");
 export const Hourglass = makeIcon(HourglassIcon, "Hourglass");

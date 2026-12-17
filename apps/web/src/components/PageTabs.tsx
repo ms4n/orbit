@@ -217,10 +217,10 @@ function PageDropdown({
         data-haptic
         aria-label={`Page: ${current.title}. Switch page`}
         aria-haspopup="dialog"
-        className={pill}
+        className={cn(pill, "max-w-full")}
         onClick={show}
       >
-        {renderLabel(current, <span className="max-w-[200px] truncate text-[var(--text-primary)]">{current.title}</span>)}
+        {renderLabel(current, <span className="min-w-0 max-w-[200px] truncate text-[var(--text-primary)]">{current.title}</span>)}
         {pages.length > 0 && <span className="tabular-nums text-[var(--text-tertiary)]">{tabs.length}</span>}
         <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
       </button>

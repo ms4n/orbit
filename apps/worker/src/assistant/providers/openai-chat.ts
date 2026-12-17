@@ -26,8 +26,18 @@ export class OpenAIChatProvider implements ChatProvider {
     private baseUrl = "https://api.openai.com/v1"
   ) {}
 
-  async runToolLoop({ system, userText, tools, execute, maxSteps }: ToolLoopInput) {
-    const input: unknown[] = [{ role: "user", content: userText }];
+  async runToolLoop({ system, userText, images, tools, execute, maxSteps }: ToolLoopInput) {
+    const userContent =
+      images && images.length > 0
+        ? [
+            { type: "input_text", text: userText },
+            ...images.map((img) => ({
+              type: "input_image",
+              image_url: `data:${img.mediaType};base64,${img.dataBase64}`,
+            })),
+          ]
+        : userText;
+    const input: unknown[] = [{ role: "user", content: userContent }];
     const toolDefs = tools.map((t) => ({
       type: "function",
       name: t.name,

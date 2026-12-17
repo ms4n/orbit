@@ -382,6 +382,30 @@ export const reportPages = pgTable(
   })
 );
 
+/**
+ * Flat per-tab comments on a report (migrations-pg/0006_report_comments.sql).
+ * pageId is null for the Overview tab, or a report_pages id for an extra tab.
+ * authorEmail is set for signed-in Orbit users and null for open public comments.
+ */
+export const reportComments = pgTable(
+  "report_comments",
+  {
+    id: text("id").primaryKey(),
+    reportId: text("report_id")
+      .notNull()
+      .references(() => reports.id, { onDelete: "cascade" }),
+    pageId: text("page_id").references(() => reportPages.id, { onDelete: "cascade" }),
+    body: text("body").notNull(),
+    authorName: text("author_name"),
+    authorEmail: text("author_email"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => ({
+    reportPageIdx: index("idx_report_comments_report_page").on(table.reportId, table.pageId, table.createdAt, table.id),
+  })
+);
+
 /** Every status a report has been in, with when: the report's timeline (oldest first). */
 export const reportStatusEvents = pgTable(
   "report_status_events",

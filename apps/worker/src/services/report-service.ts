@@ -1,15 +1,18 @@
-import { and, asc, desc, eq, gte, inArray, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { ZodError } from "zod";
 import {
   REPORT_STATUSES,
   REPORT_TYPES,
   midpointOrder,
+  type CreateReportCommentInput,
   type CreateReportInput,
   type CreateReportPageInput,
   type CreateReportProjectInput,
   type CreateReportTeamInput,
   type PublicReport,
+  type PublicReportComment,
   type Report,
+  type ReportComment,
   type ReportStatusEvent,
   type ReportPage,
   type ReportPriority,
@@ -29,6 +32,7 @@ import {
 import type { Env } from "../env";
 import { allowedEmails, devBypassAccounts, isDevBypass } from "../accounts";
 import {
+  reportComments,
   reportOwners,
   reportPages,
   reportProjectLinks,
@@ -58,7 +62,12 @@ type ReportRow = typeof reports.$inferSelect;
 type ProjectRow = typeof reportProjects.$inferSelect;
 type PageRow = typeof reportPages.$inferSelect;
 type EventRow = typeof reportStatusEvents.$inferSelect;
+type CommentRow = typeof reportComments.$inferSelect;
 type TeamRow = typeof reportTeams.$inferSelect;
+
+export interface ReportCommentChange extends ReportChange {
+  comment: ReportComment;
+}
 
 /** A report's projects (in order, the primary first) and teams (in team order). */
 interface ReportLinks {
@@ -145,8 +154,48 @@ function toTimeline(events: EventRow[]): ReportStatusEvent[] {
   return events.map((e) => ({ status: e.status as ReportStatus, at: e.at }));
 }
 
+function toReportComment(row: CommentRow): ReportComment {
+  return {
+    id: row.id,
+    pageId: row.pageId,
+    body: row.body,
+    authorName: row.authorName,
+    authorEmail: row.authorEmail,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toPublicComment(row: CommentRow, filesOrigin?: string): PublicReportComment {
+  return {
+    id: row.id,
+    pageId: row.pageId,
+    body: publicReportBody(row.body, filesOrigin),
+    authorName: row.authorName ? maskEmails(row.authorName) : null,
+    isTeam: Boolean(row.authorEmail),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function commentCountMap(rows: readonly { pageId: string | null }[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const r of rows) {
+    const key = r.pageId ?? "overview";
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
 /** Pages and events come in sorted (callers query them that way). */
-function toReport(row: ReportRow, owners: string[], pages: PageRow[], events: EventRow[], links: ReportLinks = NO_LINKS): Report {
+function toReport(
+  row: ReportRow,
+  owners: string[],
+  pages: PageRow[],
+  events: EventRow[],
+  links: ReportLinks = NO_LINKS,
+  commentCounts?: Record<string, number>
+): Report {
   return {
     id: row.id,
     number: row.number,
@@ -172,6 +221,7 @@ function toReport(row: ReportRow, owners: string[], pages: PageRow[], events: Ev
     statusChangedAt: row.statusChangedAt,
     pages: pages.map(toReportPage),
     timeline: toTimeline(events),
+    ...(commentCounts && Object.keys(commentCounts).length > 0 ? { commentCounts } : {}),
   };
 }
 
@@ -519,7 +569,7 @@ export class ReportService {
       conds.push(eq(reports.status, "done"));
     }
     // One shared board, small enough to read the owner and link tables whole.
-    const [rows, ownerRows, pageRows, eventRows, links] = await this.#db.transaction(
+    const [rows, ownerRows, pageRows, eventRows, links, commentRefRows] = await this.#db.transaction(
       async (tx) =>
         [
           await tx
@@ -531,19 +581,22 @@ export class ReportService {
           await tx.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
           await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.seq)),
           await readLinks(tx),
+          await tx.select({ reportId: reportComments.reportId, pageId: reportComments.pageId }).from(reportComments),
         ] as const,
       READ_SNAPSHOT
     );
     const owners = groupBy(ownerRows, (o) => o.reportId);
     const pages = groupBy(pageRows, (p) => p.reportId);
     const events = groupBy(eventRows, (e) => e.reportId);
+    const commentsByReport = groupBy(commentRefRows, (c) => c.reportId);
     let list = rows.map((r) =>
       toReport(
         r,
         (owners.get(r.id) ?? []).map((o) => o.email),
         pages.get(r.id) ?? [],
         events.get(r.id) ?? [],
-        links.get(r.id)
+        links.get(r.id),
+        commentCountMap(commentsByReport.get(r.id) ?? [])
       )
     );
     if (completedSinceIso) {
@@ -1028,6 +1081,179 @@ export class ReportService {
     return { page, report, events: [{ event: "report.updated", report }] };
   }
 
+  // Comments: flat per-tab threads (Overview has pageId null; extra tabs use their page id)
+
+  async listComments(ref: string, pageRef?: string): Promise<ReportComment[]> {
+    const report = await this.get(ref);
+    const conds: SQL[] = [eq(reportComments.reportId, report.id)];
+    if (pageRef !== undefined && pageRef.trim() !== "") {
+      const target = this.#resolveCommentPageId(report, pageRef);
+      conds.push(target === null ? isNull(reportComments.pageId) : eq(reportComments.pageId, target));
+    }
+    const rows = await this.#db
+      .select()
+      .from(reportComments)
+      .where(and(...conds))
+      .orderBy(asc(reportComments.createdAt), asc(reportComments.id));
+    return rows.map(toReportComment);
+  }
+
+  async addComment(
+    ref: string,
+    input: CreateReportCommentInput,
+    actor: { name: string | null; email: string | null }
+  ): Promise<ReportCommentChange> {
+    const before = await this.get(ref);
+    const pageId = this.#resolveCommentPageId(before, input.pageId ?? null);
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const row: CommentRow = {
+      id,
+      reportId: before.id,
+      pageId,
+      body: input.body.trim(),
+      authorName: actor.name?.trim() || null,
+      authorEmail: actor.email?.trim().toLowerCase() || null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.#db.transaction(async (tx) => {
+      await lockReport(tx, before.id);
+      if (pageId) {
+        const [exists] = await tx
+          .select({ id: reportPages.id })
+          .from(reportPages)
+          .where(and(eq(reportPages.id, pageId), eq(reportPages.reportId, before.id)))
+          .limit(1);
+        if (!exists) throw new HttpError(404, `Report #${before.number} has no page "${input.pageId}".`);
+      }
+      await tx.insert(reportComments).values(row);
+      await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id));
+    });
+    const report = await this.get(before.id);
+    return { comment: toReportComment(row), report, events: [{ event: "report.updated", report }] };
+  }
+
+  async updateComment(ref: string, commentId: string, body: string): Promise<ReportCommentChange> {
+    const before = await this.get(ref);
+    const now = new Date().toISOString();
+    const updated = await this.#db.transaction(async (tx) => {
+      await lockReport(tx, before.id);
+      const [row] = await tx
+        .update(reportComments)
+        .set({ body: body.trim(), updatedAt: now })
+        .where(and(eq(reportComments.id, commentId), eq(reportComments.reportId, before.id)))
+        .returning();
+      if (!row) throw new HttpError(404, "Comment not found.");
+      await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id));
+      return row;
+    });
+    const report = await this.get(before.id);
+    return { comment: toReportComment(updated), report, events: [{ event: "report.updated", report }] };
+  }
+
+  async deleteComment(ref: string, commentId: string): Promise<ReportChange> {
+    const before = await this.get(ref);
+    const now = new Date().toISOString();
+    await this.#db.transaction(async (tx) => {
+      await lockReport(tx, before.id);
+      const deleted = await tx
+        .delete(reportComments)
+        .where(and(eq(reportComments.id, commentId), eq(reportComments.reportId, before.id)))
+        .returning({ id: reportComments.id });
+      if (deleted.length === 0) throw new HttpError(404, "Comment not found.");
+      await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id));
+    });
+    const report = await this.get(before.id);
+    return { report, events: [{ event: "report.updated", report }] };
+  }
+
+  /** Resolves a public report row and its public page ids; throws 404 if not visible on In the Works. */
+  async #publicReportContext(number: number): Promise<{ report: ReportRow; publicPageIds: Set<string> }> {
+    const [found] = await this.#db
+      .select()
+      .from(reports)
+      .where(and(eq(reports.number, number), this.#publiclyVisible()))
+      .limit(1);
+    if (!found) throw new HttpError(404, "Report not found.");
+    const pages = await this.#db
+      .select({ id: reportPages.id })
+      .from(reportPages)
+      .where(and(eq(reportPages.reportId, found.id), eq(reportPages.isPublic, 1)));
+    return { report: found, publicPageIds: new Set(pages.map((p) => p.id)) };
+  }
+
+  /** Whether a public report exists by number (used to gate open file uploads on public comments). */
+  async isPublicReportNumber(number: number): Promise<boolean> {
+    const [found] = await this.#db
+      .select({ id: reports.id })
+      .from(reports)
+      .where(and(eq(reports.number, number), this.#publiclyVisible()))
+      .limit(1);
+    return Boolean(found);
+  }
+
+  /** Public comments for Overview and public pages only. Private page comments are never returned. */
+  async publicComments(number: number, pageId?: string): Promise<PublicReportComment[]> {
+    const { report, publicPageIds } = await this.#publicReportContext(number);
+    const wanted = pageId?.trim();
+    if (wanted && wanted.toLowerCase() !== "overview" && !publicPageIds.has(wanted)) {
+      throw new HttpError(404, "Tab not found.");
+    }
+    const rows = await this.#db
+      .select()
+      .from(reportComments)
+      .where(eq(reportComments.reportId, report.id))
+      .orderBy(asc(reportComments.createdAt), asc(reportComments.id));
+    return rows
+      .filter((r) => {
+        const visible = r.pageId === null || publicPageIds.has(r.pageId);
+        if (!visible) return false;
+        if (!wanted) return true;
+        return wanted.toLowerCase() === "overview" ? r.pageId === null : r.pageId === wanted;
+      })
+      .map((r) => toPublicComment(r, this.env.PUBLIC_FILES_ORIGIN));
+  }
+
+  /** Open friction-free comment on a public report's Overview or public tab. */
+  async addPublicComment(
+    number: number,
+    input: CreateReportCommentInput,
+    actor?: { name: string | null; email: string | null }
+  ): Promise<PublicReportComment> {
+    const { report, publicPageIds } = await this.#publicReportContext(number);
+    const rawPage = input.pageId?.trim() || null;
+    const pageId = !rawPage || rawPage.toLowerCase() === "overview" ? null : rawPage;
+    if (pageId && !publicPageIds.has(pageId)) {
+      throw new HttpError(404, "Tab not found.");
+    }
+    const now = new Date().toISOString();
+    const row: CommentRow = {
+      id: crypto.randomUUID(),
+      reportId: report.id,
+      pageId,
+      body: input.body.trim(),
+      authorName: actor?.name?.trim() || null,
+      authorEmail: actor?.email?.trim().toLowerCase() || null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.#db.transaction(async (tx) => {
+      await lockReport(tx, report.id);
+      if (pageId) {
+        const [exists] = await tx
+          .select({ id: reportPages.id })
+          .from(reportPages)
+          .where(and(eq(reportPages.id, pageId), eq(reportPages.reportId, report.id), eq(reportPages.isPublic, 1)))
+          .limit(1);
+        if (!exists) throw new HttpError(404, "Tab not found.");
+      }
+      await tx.insert(reportComments).values(row);
+      await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, report.id));
+    });
+    return toPublicComment(row, this.env.PUBLIC_FILES_ORIGIN);
+  }
+
   // Settings (owner only; the route checks)
 
   async getSettings(): Promise<ReportSettings> {
@@ -1082,9 +1308,15 @@ export class ReportService {
     const events = groupBy(await this.#events(ids), (e) => e.reportId);
     // Public pages only, masked like the body.
     const pages = groupBy(await this.#publicPages(ids), (p) => p.reportId);
+    const publicCommentsRef = await this.#publicCommentRefs(ids);
+    const commentsByReport = groupBy(publicCommentsRef, (c) => c.reportId);
     return {
       reports: rows.map((r) => {
         const own = (shownProjects.get(r.id) ?? []).map((p) => ({ name: p.name, color: p.color }));
+        const pubPages = pages.get(r.id) ?? [];
+        const pubPageIds = new Set(pubPages.map((p) => p.id));
+        const visibleComments = (commentsByReport.get(r.id) ?? []).filter((c) => c.pageId === null || pubPageIds.has(c.pageId));
+        const counts = commentCountMap(visibleComments);
         return {
           number: r.number,
           type: r.type as ReportType,
@@ -1098,16 +1330,17 @@ export class ReportService {
           target: r.target ? maskEmails(r.target) : null,
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
-          pinnedPageId: r.pinnedPageId && (pages.get(r.id) ?? []).some((p) => p.id === r.pinnedPageId) ? r.pinnedPageId : null,
-          pages: (pages.get(r.id) ?? []).map((p) => ({ id: p.id, title: maskEmails(p.title), body: publicReportBody(p.body, this.env.PUBLIC_FILES_ORIGIN) })),
+          pinnedPageId: r.pinnedPageId && pubPages.some((p) => p.id === r.pinnedPageId) ? r.pinnedPageId : null,
+          pages: pubPages.map((p) => ({ id: p.id, title: maskEmails(p.title), body: publicReportBody(p.body, this.env.PUBLIC_FILES_ORIGIN) })),
           timeline: toTimeline(events.get(r.id) ?? []),
+          ...(Object.keys(counts).length > 0 ? { commentCounts: counts } : {}),
         };
       }),
       projects: projects.map((p) => ({ name: p.name, color: p.color })),
     };
   }
 
-  /** Whether some report on the public board, or a public page of one, links to this uploaded file. */
+  /** Whether some report on the public board, a public page, or a public comment links to this uploaded file. */
   async isPublicFile(fileId: string): Promise<boolean> {
     const needle = `${PRIVATE_FILE_PATH}${fileId}/`;
     const visible = this.#publiclyVisible();
@@ -1123,7 +1356,22 @@ export class ReportService {
       .innerJoin(reports, eq(reportPages.reportId, reports.id))
       .where(and(visible, eq(reportPages.isPublic, 1), sql`strpos(${reportPages.body}, ${needle}) > 0`))
       .limit(1);
-    return Boolean(inPage);
+    if (inPage) return true;
+    const [inOverviewComment] = await this.#db
+      .select({ id: reportComments.id })
+      .from(reportComments)
+      .innerJoin(reports, eq(reportComments.reportId, reports.id))
+      .where(and(visible, isNull(reportComments.pageId), sql`strpos(${reportComments.body}, ${needle}) > 0`))
+      .limit(1);
+    if (inOverviewComment) return true;
+    const [inPageComment] = await this.#db
+      .select({ id: reportComments.id })
+      .from(reportComments)
+      .innerJoin(reports, eq(reportComments.reportId, reports.id))
+      .innerJoin(reportPages, eq(reportComments.pageId, reportPages.id))
+      .where(and(visible, eq(reportPages.isPublic, 1), sql`strpos(${reportComments.body}, ${needle}) > 0`))
+      .limit(1);
+    return Boolean(inPageComment);
   }
 
   // Helpers
@@ -1184,15 +1432,39 @@ export class ReportService {
         await tx.select().from(reportPages).where(eq(reportPages.reportId, row.id)).orderBy(asc(reportPages.sortOrder)),
         await this.#events([row.id], tx),
         await readLinks(tx, row.id),
+        await tx.select({ pageId: reportComments.pageId }).from(reportComments).where(eq(reportComments.reportId, row.id)),
       ] as const;
-    const [owners, pages, events, links] = inTx ? await read(inTx) : await this.#db.transaction(read, READ_SNAPSHOT);
+    const [owners, pages, events, links, commentRefs] = inTx ? await read(inTx) : await this.#db.transaction(read, READ_SNAPSHOT);
     return toReport(
       row,
       owners.map((o) => o.email),
       pages,
       events,
-      links.get(row.id)
+      links.get(row.id),
+      commentCountMap(commentRefs)
     );
+  }
+
+  /** Comment page refs for a set of reports (used for publicBoard comment counts). */
+  async #publicCommentRefs(reportIds: string[]): Promise<{ reportId: string; pageId: string | null }[]> {
+    const rows: { reportId: string; pageId: string | null }[] = [];
+    for (let i = 0; i < reportIds.length; i += 500) {
+      rows.push(
+        ...(await this.#db
+          .select({ reportId: reportComments.reportId, pageId: reportComments.pageId })
+          .from(reportComments)
+          .where(inArray(reportComments.reportId, reportIds.slice(i, i + 500))))
+      );
+    }
+    return rows;
+  }
+
+  /** Resolves null / "overview" -> null, or an existing page id/title -> page.id. */
+  #resolveCommentPageId(report: Report, pageRef: string | null): string | null {
+    if (!pageRef) return null;
+    const wanted = pageRef.trim();
+    if (!wanted || wanted.toLowerCase() === "overview") return null;
+    return this.#findPage(report, wanted).id;
   }
 
   /** The public pages of these reports, in tab order (one query, in chunks for long lists). */

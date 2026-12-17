@@ -2,6 +2,7 @@ import {
   REPORT_PRIORITIES,
   REPORT_STATUSES,
   REPORT_TYPES,
+  createReportCommentSchema,
   createReportPageSchema,
   createReportSchema,
   updateReportPageSchema,
@@ -124,8 +125,27 @@ export const REPORT_TOOLS: ToolSpec[] = [
     },
   },
   {
+    name: "add_report_comment",
+    description:
+      "Add a comment to a report's Overview or a specific markdown tab. Prefer this over add_report_page for status updates, small discussions, follow-ups, or attaching screenshots.",
+    parameters: {
+      type: "object",
+      required: ["ref", "body"],
+      additionalProperties: false,
+      properties: {
+        ref: REF,
+        page: {
+          type: "string",
+          description: "Optional tab id or exact tab title to comment on; omit or use \"overview\" for the main Overview tab",
+        },
+        body: { type: "string", description: "Comment text in clean markdown (may include attached image markdown)" },
+      },
+    },
+  },
+  {
     name: "add_report_page",
-    description: "Add a new tab to a report, for example \"Team update, 16 Dec\" or \"Fix notes\".",
+    description:
+      "Add a new markdown document tab to a report (for detailed specs, fix notes, or proof). For quick updates or discussion, use add_report_comment instead.",
     parameters: {
       type: "object",
       required: ["ref", "title", "body"],
@@ -234,7 +254,9 @@ export function createReportToolExecutor(
   actor: string,
   actions: AssistantAction[],
   /** Sends webhook events; swapped out by tests. */
-  notify: (events: ReportEventDraft[]) => void = (events) => sendReportEvents(env as Env, events, actor)
+  notify: (events: ReportEventDraft[]) => void = (events) => sendReportEvents(env as Env, events, actor),
+  /** Optional Orbit user info for attributing comments cleanly. */
+  actorUser?: { name?: string | null; email?: string | null }
 ) {
   const svc = new ReportService(env);
   let projects: ReportProject[] | null = null;
@@ -302,7 +324,20 @@ export function createReportToolExecutor(
         case "get_report": {
           const ref = str(args.ref);
           if (!ref) return fail("ref is required");
-          return { ok: true, output: fullReport(await svc.get(ref), await listProjects()) };
+          const [report, projs, comments] = await Promise.all([svc.get(ref), listProjects(), svc.listComments(ref)]);
+          return {
+            ok: true,
+            output: {
+              ...fullReport(report, projs),
+              comments: comments.slice(-30).map((c) => ({
+                id: c.id,
+                pageId: c.pageId,
+                authorName: c.authorName,
+                body: c.body.slice(0, 1000),
+                createdAt: c.createdAt,
+              })),
+            },
+          };
         }
         case "create_report": {
           const parsed = createReportSchema.safeParse({
@@ -354,6 +389,32 @@ export function createReportToolExecutor(
           notify(events);
           actions.push({ type: "report_updated", reportId: report.id, number: report.number, title: report.title });
           return { ok: true, output: compactReport(report, await listProjects()) };
+        }
+        case "add_report_comment": {
+          const ref = str(args.ref);
+          if (!ref) return fail("ref is required");
+          const parsed = createReportCommentSchema.safeParse({
+            pageId: str(args.page) ?? null,
+            body: typeof args.body === "string" ? args.body.trim() : "",
+          });
+          if (!parsed.success) return zodFail(parsed.error.issues);
+          const fallbackEmail = actor.startsWith("assistant:") ? actor.slice("assistant:".length) : null;
+          const email = actorUser?.email ?? fallbackEmail;
+          const name = actorUser?.name?.trim() || (email ? email.split("@")[0] ?? null : null);
+          const { comment, report, events } = await svc.addComment(ref, parsed.data, { name, email });
+          notify(events);
+          actions.push({
+            type: "report_comment_added",
+            reportId: report.id,
+            number: report.number,
+            pageId: comment.pageId,
+            commentId: comment.id,
+            title: report.title,
+          });
+          return {
+            ok: true,
+            output: { reportNumber: report.number, comment: { id: comment.id, pageId: comment.pageId } },
+          };
         }
         case "add_report_page": {
           const ref = str(args.ref);

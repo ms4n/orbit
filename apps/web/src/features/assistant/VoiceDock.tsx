@@ -3,7 +3,9 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useMotionValueEvent, useSpring, useTransform } from "motion/react";
 import { haptic } from "../../lib/haptics";
 import { overrideThemeColor } from "../../lib/themeColor";
-import { ArrowUp, Mic, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
+import { ArrowUp, Loader2, Mic, Paperclip, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
+import { ImageStrip, MAX_IMAGES, dragHasFiles, filesFromTransfer, pasteIsOnlyFiles, useImageDraft } from "../../components/ImageAttachments";
+import { reportsApi } from "../../lib/reportsApi";
 import { sendCommand, sendVoice, type AssistantResult } from "./api";
 import { classifyMicError, micSettingsSteps, requestMic, type MicProblem } from "./micPermission";
 import { OrbitOrb } from "./OrbitOrb";
@@ -29,6 +31,12 @@ const TYPE_LINE_PX = 20;
 const TYPE_MAX_LINES = 8;
 /** The textarea's py-1.5, top and bottom: scrollHeight and its border-box height include it. */
 const TYPE_PAD_Y_PX = 12;
+
+/** The typing box's draft (text and uploaded files), kept for this browser tab. */
+const TYPE_DRAFT_KEY = "orbit_dock_draft";
+
+/** How a command ended: worked, failed, or cancelled on purpose. */
+type Outcome = "ok" | "error" | "cancelled";
 
 /** A recording that didn't reach the assistant. It stays saved until sent or discarded. */
 type Unsent = { clip: SavedClip; reason: string; open: boolean };
@@ -74,8 +82,8 @@ interface VoiceDockProps {
   ref?: Ref<VoiceDockHandle>;
   /** Called after the assistant changed something, so the app can refresh. */
   onApplied: (result: AssistantResult) => void;
-  /** Called once each command has finished, worked or failed (not when cancelled), after onApplied. */
-  onSettled?: () => void;
+  /** Called once each command has finished (not when cancelled), after onApplied; ok is false when it failed. */
+  onSettled?: (ok: boolean) => void;
   /** Sent with the next command as its context; the user can take it off with the chip's x. */
   attachedReport?: AttachedReport | null;
   /** The chip's x was pressed. */
@@ -114,7 +122,6 @@ export function VoiceDock({
   const [mode, setMode] = useState<Mode>("hold");
   const [pressed, setPressed] = useState(false);
   const [typing, setTyping] = useState(false);
-  const [text, setText] = useState("");
   const [bubble, setBubble] = useState<Bubble>(null);
   /** Why the mic couldn't open, when the user can do something about it. */
   const [micProblem, setMicProblem] = useState<MicProblem | null>(null);
@@ -172,6 +179,31 @@ export function VoiceDock({
     if (b) bubbleTimer.current = window.setTimeout(() => setBubble(null), ms);
   }, []);
 
+  // The typing box's text and files: saved as they change, cleared only once a command worked.
+  // Any file type (screenshots, PDFs, CSVs, logs), up to the 4 a command takes.
+  const draft = useImageDraft({
+    upload: reportsApi.uploadFile,
+    store: "session",
+    draftKey: TYPE_DRAFT_KEY,
+    accept: "all",
+    max: MAX_IMAGES,
+    onError: (message) => showBubble({ kind: "error", text: message }, 6000),
+  });
+  const { text, setText } = draft;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  /** The file picker is open: the field's blur then doesn't close the box. */
+  const picking = useRef(false);
+  const [dragOver, setDragOver] = useState(false);
+  const addImages = useCallback(
+    (files: File[]) => {
+      if (files.length === 0) return;
+      draft.addFiles(files);
+      setTyping(true);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    },
+    [draft]
+  );
+
   /** Offers the next saved recording that hasn't been sent, if any. */
   const offerNextUnsent = useCallback((reason = "An earlier recording didn't send.") => {
     listClips()
@@ -182,12 +214,12 @@ export function VoiceDock({
   }, []);
 
   const run = useCallback(
-    async (request: (signal: AbortSignal) => Promise<AssistantResult>, clip?: SavedClip) => {
+    async (request: (signal: AbortSignal) => Promise<AssistantResult>, clip?: SavedClip): Promise<Outcome> => {
       setPhase("thinking");
       showBubble(null);
       const ctrl = new AbortController();
       abortRef.current = ctrl;
-      let cancelled = false;
+      let outcome: Outcome = "ok";
       try {
         const result = await request(ctrl.signal);
         if (clip) {
@@ -200,23 +232,27 @@ export function VoiceDock({
         showBubble({ kind: "reply", text: result.reply, transcript: result.transcript });
       } catch (err) {
         if ((err as Error).name === "AbortError") {
-          cancelled = true;
+          outcome = "cancelled";
           // You cancelled it on purpose, so the saved copy isn't needed.
           if (clip) void deleteClip(clip.id).catch(() => {});
         } else if (clip) {
+          outcome = "error";
           setUnsent({ clip, reason: failureReason(err), open: true });
         } else {
+          outcome = "error";
           haptic("warning");
-          showBubble({ kind: "error", text: (err as Error).message || "something went wrong" }, 8000);
+          // A typed command: the box comes back with the text and images as they were.
+          showBubble({ kind: "error", text: `Didn't send. ${failureReason(err)} Your message is still here to retry.` }, 10000);
         }
       } finally {
         abortRef.current = null;
         cancelLive();
         setPhase("idle");
-        // Taking the report off lasts for one command.
-        setDetachedId(null);
-        if (!cancelled) onSettled?.();
+        // Taking the report off lasts for one command; a retry keeps the same choice.
+        if (outcome === "ok") setDetachedId(null);
+        if (outcome !== "cancelled") onSettled?.(outcome === "ok");
       }
+      return outcome;
     },
     [cancelLive, offerNextUnsent, onApplied, onSettled, showBubble]
   );
@@ -394,14 +430,29 @@ export function VoiceDock({
     }
   }, [showBubble]);
 
-  const submitText = useCallback(() => {
+  const canSend = (text.trim().length > 0 || draft.ready.length > 0) && !draft.uploading;
+
+  /**
+   * Sends the typed command with its files. The draft stays until the
+   * command worked: a failure or a cancel brings the box back exactly as it
+   * was, with the same report attached, ready to retry.
+   */
+  const submitText = useCallback(async () => {
     const value = text.trim();
-    if (!value || phase !== "idle") return;
-    setText("");
+    const images = draft.ready;
+    if ((!value && images.length === 0) || draft.uploading || phase !== "idle") return;
     setTyping(false);
     const reportId = attached?.id;
-    void run((signal) => sendCommand(value, signal, undefined, undefined, reportId));
-  }, [attached, phase, run, text]);
+    const outcome = await run((signal) =>
+      sendCommand(value, signal, undefined, undefined, reportId, images.length ? images.map(({ url, name, contentType }) => ({ url, name, contentType: contentType || "application/octet-stream" })) : undefined)
+    );
+    if (outcome === "ok") {
+      draft.clear();
+      return;
+    }
+    setTyping(true);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [attached, draft, phase, run, text]);
 
   // ---- Orb gestures ------------------------------------------------------
 
@@ -565,6 +616,20 @@ export function VoiceDock({
         <span />
       </motion.div>
 
+      {/* Outside the typing box, so a picker that blurs the page can't unmount it mid-pick. */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        hidden
+        tabIndex={-1}
+        onChange={(e) => {
+          picking.current = false;
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          addImages(files);
+        }}
+      />
       {wrap(
       <AnimatePresence>
         {!hidden && (
@@ -583,7 +648,7 @@ export function VoiceDock({
             transition={SPRING}
           >
             <AnimatePresence>
-              {bubble && !typing && (
+              {bubble && (!typing || bubble.kind === "error") && (
                 <motion.button
                   type="button"
                   key={bubble.text}
@@ -783,51 +848,107 @@ export function VoiceDock({
                   key="type"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    submitText();
+                    void submitText();
                   }}
-                  className={`pointer-events-auto surface-z3 ${multiline ? "rounded-[18px] max-md:rounded-[22px]" : "rounded-full"} min-h-11 max-md:min-h-12 py-1.5 w-[min(380px,calc(100vw-32px))] flex items-end gap-2 pl-4 pr-1.5`}
+                  // Files dropped on the box (screenshots, PDFs, logs) attach to the command.
+                  onDragOver={(e) => {
+                    if (!dragHasFiles(e.dataTransfer)) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "copy";
+                    setDragOver(true);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+                  }}
+                  onDrop={(e) => {
+                    setDragOver(false);
+                    const files = filesFromTransfer(e.dataTransfer);
+                    if (files.length === 0) return;
+                    e.preventDefault();
+                    addImages(files);
+                  }}
+                  className={`pointer-events-auto surface-z3 ${multiline || draft.images.length > 0 ? "rounded-[18px] max-md:rounded-[22px]" : "rounded-full"} min-h-11 max-md:min-h-12 py-1.5 w-[min(380px,calc(100vw-32px))] flex flex-col gap-1 pl-1.5 pr-1.5 transition-shadow ${dragOver ? "ring-2 ring-[var(--accent-primary)]" : ""}`}
                   initial={{ opacity: 0, y: 8, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 6, scale: 0.97 }}
                   transition={SPRING}
                 >
-                  <textarea
-                    ref={inputRef}
-                    rows={1}
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    onKeyDown={(e) => {
-                      // Enter sends, Shift+Enter adds a line (not while an IME is composing).
-                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        submitText();
-                        return;
-                      }
-                      if (e.key === "Escape") {
-                        e.preventDefault();
+                  {/* Files ride along in one sideways row at the top; no row at all without them. */}
+                  <ImageStrip images={draft.images} onRemove={draft.remove} className="pl-1.5 pr-1 pt-0.5" />
+                  <div className="flex items-end gap-1">
+                    <button
+                      type="button"
+                      data-haptic
+                      aria-label="Attach files"
+                      title="Attach files (or paste or drop)"
+                      // Keeps the field focused, so the box doesn't close before the picker opens.
+                      onPointerDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        haptic("light");
+                        picking.current = true;
+                        fileInputRef.current?.click();
+                      }}
+                      className="w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation transition-colors"
+                    >
+                      <Paperclip className="w-4 h-4 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.6} />
+                    </button>
+                    <textarea
+                      ref={inputRef}
+                      rows={1}
+                      value={text}
+                      onChange={(e) => setText(e.target.value)}
+                      onFocus={() => {
+                        picking.current = false;
+                      }}
+                      onPaste={(e) => {
+                        const files = filesFromTransfer(e.clipboardData);
+                        if (files.length === 0) return;
+                        // Only files (or just their names): attach them and paste no text.
+                        if (pasteIsOnlyFiles(e.clipboardData, files)) e.preventDefault();
+                        addImages(files);
+                      }}
+                      onKeyDown={(e) => {
+                        // Enter sends, Shift+Enter adds a line (not while an IME is composing).
+                        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          submitText();
+                          return;
+                        }
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          setTyping(false);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      onBlur={() => {
+                        // Anything typed or attached keeps the box open; the file picker doesn't close it either.
+                        if (picking.current || draft.hasContent) return;
                         setTyping(false);
-                        e.currentTarget.blur();
-                      }
-                    }}
-                    onBlur={() => {
-                      if (!text.trim()) setTyping(false);
-                    }}
-                    placeholder={placeholder ?? "tell orbit what to do"}
-                    aria-label="Type a command"
-                    enterKeyHint="send"
-                    // 16px on phones: iOS Safari zooms the page into any focused field under 16px.
-                    // The 20px line stays as is: the grow-with-text math above is measured in it.
-                    // A long Reports hint stays on one line with an ellipsis instead of clipping.
-                    className="flex-1 min-w-0 py-1.5 resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none"
-                  />
-                  <button
-                    type="submit"
-                    aria-label="Send"
-                    disabled={!text.trim()}
-                    className="w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center bg-[var(--accent-primary)] text-[var(--accent-contrast)] disabled:opacity-30 cursor-pointer disabled:cursor-default touch-manipulation active:scale-[0.94] transition-transform"
-                  >
-                    <ArrowUp className="w-4 h-4" strokeWidth={2} />
-                  </button>
+                      }}
+                      placeholder={placeholder ?? "tell orbit what to do"}
+                      aria-label="Type a command"
+                      enterKeyHint="send"
+                      // 16px on phones: iOS Safari zooms the page into any focused field under 16px.
+                      // The hint is smaller (13.5px, 13px on desktop) and stays on one line with an
+                      // ellipsis. The 20px line and py-1.5 stay as is: the grow-with-text math above
+                      // is measured in them; on phones mb-0.5 centres the 32px field on the 36px buttons.
+                      className="flex-1 min-w-0 py-1.5 pl-0.5 max-md:mb-0.5 resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:text-[13.5px] md:placeholder:text-[13px] placeholder:leading-5 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none"
+                    />
+                    <button
+                      type="submit"
+                      data-haptic
+                      aria-label={draft.uploading ? "Uploading files" : "Send"}
+                      title={draft.uploading ? "Waiting for the files to upload" : "Send"}
+                      disabled={!canSend}
+                      className="w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center bg-[var(--accent-primary)] text-[var(--accent-contrast)] disabled:opacity-30 cursor-pointer disabled:cursor-default touch-manipulation active:scale-[0.94] transition-transform"
+                    >
+                      {draft.uploading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" strokeWidth={2} />
+                      ) : (
+                        <ArrowUp className="w-4 h-4" strokeWidth={2} />
+                      )}
+                    </button>
+                  </div>
                 </motion.form>
               )}
             </AnimatePresence>

@@ -41,13 +41,20 @@ export type AssistantAction =
       previous: Array<TaskUndoFields & { taskId: string }>;
     }
   | {
-      /** A bug report or feature request; pageId for a tab change. */
-      type: "report_created" | "report_updated" | "report_page_added" | "report_page_updated";
+      /** A bug report or feature request; pageId for a tab or comment target. */
+      type: "report_created" | "report_updated" | "report_page_added" | "report_page_updated" | "report_comment_added";
       reportId: string;
       number: number;
-      pageId?: string;
+      pageId?: string | null;
+      commentId?: string;
       title: string;
     };
+
+export interface AssistantAttachment {
+  url: string;
+  name: string;
+  contentType: string;
+}
 
 /** True for the actions that changed a report rather than a task. */
 export const isReportAction = (a: AssistantAction): a is Extract<AssistantAction, { reportId: string }> =>
@@ -83,7 +90,9 @@ export async function sendCommand(
   /** Account to run it as (a saved clip's own); defaults to the one on screen. */
   account?: string,
   /** The report open on screen, when it's attached to the command. */
-  reportId?: string
+  reportId?: string,
+  /** Optional uploaded images pasted/picked into the assistant box. */
+  attachments?: AssistantAttachment[]
 ): Promise<AssistantResult> {
   const res = await fetch("/api/v1/assistant/command", {
     method: "POST",
@@ -93,7 +102,12 @@ export async function sendCommand(
       ...(key ? { "X-Idempotency-Key": key } : {}),
       ...accountHeaders(account),
     },
-    body: JSON.stringify({ text, ...context(), ...(reportId ? { reportId } : {}) }),
+    body: JSON.stringify({
+      text,
+      ...context(),
+      ...(reportId ? { reportId } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+    }),
     signal,
   });
   return parse(res);

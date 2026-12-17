@@ -5,10 +5,12 @@ import { checkAiLimit } from "../middleware/ai-limit";
 import { zValidator } from "@hono/zod-validator";
 import { z, type ZodError } from "zod";
 import {
+  createReportCommentSchema,
   createReportPageSchema,
   createReportProjectSchema,
   createReportSchema,
   createReportTeamSchema,
+  updateReportCommentSchema,
   updateReportPageSchema,
   updateReportProjectSchema,
   updateReportSchema,
@@ -34,6 +36,10 @@ import type { FileStore } from "../storage";
 export interface ReportActor {
   /** createdBy and the webhook actor: the user's email, or "api:<token name>". */
   name: string;
+  /** Friendly display name for comments, if known. */
+  displayName: string | null;
+  /** Lowercased Orbit user email for signed-in sessions; null for API tokens. */
+  email: string | null;
   /** Signed in as the owner account in a browser: the only caller that may publish projects or see settings. */
   isOwnerSession: boolean;
   /** Default `source` for reports it creates. */
@@ -44,7 +50,7 @@ type ReportBindings = { Bindings: Env; Variables: AppVariables & { actor: Report
 
 export const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024;
 /** Shown inline (all safe: no SVG, it can carry script). Any other type is accepted but only served as a download. */
-const FILE_TYPES: Record<string, { label: string; matches: (b: Uint8Array) => boolean }> = {
+export const FILE_TYPES: Record<string, { label: string; matches: (b: Uint8Array) => boolean }> = {
   "image/png": { label: "PNG", matches: (b) => startsWith(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) },
   "image/jpeg": { label: "JPEG", matches: (b) => startsWith(b, [0xff, 0xd8, 0xff]) },
   "image/gif": { label: "GIF", matches: (b) => ascii(b, 0, 6) === "GIF87a" || ascii(b, 0, 6) === "GIF89a" },
@@ -92,7 +98,13 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
     }
     const db = new AccountDb(c.env.DB, found.accountId);
     await new ProjectService(db).markTokenUsed(found.tokenId);
-    c.set("actor", { name: `api:${found.name}`, isOwnerSession: false, defaultSource: "api" });
+    c.set("actor", {
+      name: `api:${found.name}`,
+      displayName: found.name,
+      email: null,
+      isOwnerSession: false,
+      defaultSource: "api",
+    });
     // X-Idempotency-Key works for service keys too, so a retried create
     // can't file the same report twice. Keys are kept per token, apart from
     // the account's browser sessions and its other tokens.
@@ -108,8 +120,11 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
   // requireAuth also refuses cookie-signed changes from other origins.
   const ctx = c as unknown as Context<AppBindings>;
   return requireAuth(ctx, async () => {
+    const user = c.get("user");
     c.set("actor", {
-      name: c.get("user").email,
+      name: user.email,
+      displayName: user.name?.trim() || user.email.split("@")[0] || null,
+      email: user.email,
       isOwnerSession: c.get("accountId") === OWNER_ACCOUNT_ID,
       defaultSource: "orbit",
     });
@@ -458,6 +473,40 @@ reportRoutes.patch("/:ref/pages/:pageId", zValidator("json", updateReportPageSch
 
 reportRoutes.delete("/:ref/pages/:pageId", async (c) => {
   const { events } = await new ReportService(c.env).deletePage(c.req.param("ref"), c.req.param("pageId"));
+  sendReportEvents(c.env, events, c.get("actor").name);
+  return c.body(null, 204);
+});
+
+// Comments: flat per-tab threads (Overview has pageId null; extra tabs use their page id)
+
+reportRoutes.get("/:ref/comments", async (c) => {
+  const comments = await new ReportService(c.env).listComments(c.req.param("ref"), c.req.query("pageId") || undefined);
+  return c.json({ comments });
+});
+
+reportRoutes.post("/:ref/comments", zValidator("json", createReportCommentSchema, onInvalid), async (c) => {
+  const actor = c.get("actor");
+  const { comment, events } = await new ReportService(c.env).addComment(c.req.param("ref") ?? "", c.req.valid("json"), {
+    name: actor.displayName,
+    email: actor.email,
+  });
+  sendReportEvents(c.env, events, actor.name);
+  return c.json({ comment }, 201);
+});
+
+reportRoutes.patch("/:ref/comments/:commentId", zValidator("json", updateReportCommentSchema, onInvalid), async (c) => {
+  const actor = c.get("actor");
+  const { comment, events } = await new ReportService(c.env).updateComment(
+    c.req.param("ref") ?? "",
+    c.req.param("commentId") ?? "",
+    c.req.valid("json").body
+  );
+  sendReportEvents(c.env, events, actor.name);
+  return c.json({ comment });
+});
+
+reportRoutes.delete("/:ref/comments/:commentId", async (c) => {
+  const { events } = await new ReportService(c.env).deleteComment(c.req.param("ref"), c.req.param("commentId"));
   sendReportEvents(c.env, events, c.get("actor").name);
   return c.body(null, 204);
 });

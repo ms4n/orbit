@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { REPORT_STATUS_LABELS, REPORT_TYPE_LABELS, type PublicReport } from "@orbit/shared";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, cn } from "../../components/ui";
 import { Check, ChevronDown, Copy, Pin } from "../../components/ui/Icon";
@@ -8,6 +8,13 @@ import { cssColor } from "../../lib/colors";
 import { publicReportUrl } from "../../lib/reportsApi";
 import { NeedsInfoPill, TargetChip } from "../../components/ReportSignals";
 import { haptic } from "../../lib/haptics";
+import {
+  CommentJumpChip,
+  NotesCommentsToggle,
+  OVERVIEW_TAB,
+  PublicReportComments,
+  type ReportPaneMode,
+} from "../../components/ReportComments";
 
 /**
  * The read-only report a visitor sees, shared by the In the Works sheet and
@@ -22,7 +29,7 @@ const pill =
 const option =
   "w-full flex items-center gap-2 px-2.5 py-1.5 max-md:px-3 max-md:min-h-[42px] max-md:gap-2.5 rounded-[8px] text-[13px] max-md:text-[14.5px] text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation";
 
-const OVERVIEW = "overview";
+const OVERVIEW = OVERVIEW_TAB;
 
 interface PublicTab {
   id: string;
@@ -83,9 +90,9 @@ function PublicTabs({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" data-haptic aria-label={`Page: ${active.title}. Switch page`} className={pill}>
+        <button type="button" data-haptic aria-label={`Page: ${active.title}. Switch page`} className={cn(pill, "max-w-full")}>
           {pin(active)}
-          <span className="max-w-[min(200px,calc(100vw-9rem))] truncate text-[var(--text-primary)]">{active.title}</span>
+          <span className="min-w-0 max-w-[min(200px,calc(100vw-9rem))] truncate text-[var(--text-primary)]">{active.title}</span>
           <span className="tabular-nums text-[var(--text-tertiary)]">{tabs.length}</span>
           <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
         </button>
@@ -171,6 +178,23 @@ export function PublicReportContent({
   const { tabs, pinnedId } = publicTabs(report);
   const active = tabs.find((t) => t.id === tab) ?? tabs[0];
   const hasPages = (report.pages ?? []).length > 0;
+  /** Phones: the open tab's text or its comments, one at a time so the text gets the whole height. */
+  const [pane, setPane] = useState<ReportPaneMode>("notes");
+  useEffect(() => setPane("notes"), [report.number]);
+  const commentsRef = useRef<HTMLElement>(null);
+  /** Comments follow the open tab: "overview" or a public page id. */
+  const commentTab = hasPages && active ? active.id : OVERVIEW;
+  const commentCount = report.commentCounts?.[commentTab] ?? 0;
+  const showText = !dropdown || pane === "notes";
+  const comments = (
+    <PublicReportComments
+      key={commentTab}
+      report={report}
+      tabKey={commentTab}
+      compact={dropdown}
+      sectionRef={dropdown ? undefined : commentsRef}
+    />
+  );
   return (
     <>
       <h2 className="text-[17px] max-md:text-[19px] leading-[1.35] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
@@ -198,28 +222,50 @@ export function PublicReportContent({
       <ReportTimeline report={report} />
       {hasPages && active ? (
         <div className="pt-2.5 border-t border-[var(--border-hairline)] space-y-2">
-          <PublicTabs
-            tabs={tabs}
-            active={active}
-            pinnedId={pinnedId}
-            onSelect={(id) => onTab(id === tabs[0]?.id ? null : id)}
-            dropdown={dropdown}
-          />
-          {active.body.trim() ? (
-            <MarkdownView key={active.id} markdown={active.body} />
-          ) : (
-            <p className="pt-1 orbit-meta text-[var(--text-tertiary)]">Nothing written yet.</p>
-          )}
+          {/* One row: the tab picker, and beside it Notes | Comments on phones or a jump to the comments on wide screens. */}
+          <div className={cn("flex justify-between gap-2", dropdown ? "items-center" : "items-start")}>
+            <div className="min-w-0 flex-1">
+              <PublicTabs
+                tabs={tabs}
+                active={active}
+                pinnedId={pinnedId}
+                onSelect={(id) => onTab(id === tabs[0]?.id ? null : id)}
+                dropdown={dropdown}
+              />
+            </div>
+            {dropdown ? (
+              <NotesCommentsToggle value={pane} onChange={setPane} count={commentCount} />
+            ) : (
+              <CommentJumpChip count={commentCount} targetRef={commentsRef} />
+            )}
+          </div>
+          {showText &&
+            (active.body.trim() ? (
+              <MarkdownView key={active.id} markdown={active.body} />
+            ) : (
+              <p className="pt-1 orbit-meta text-[var(--text-tertiary)]">Nothing written yet.</p>
+            ))}
+          {dropdown && pane === "comments" && comments}
         </div>
       ) : (
-        <div className="pt-1 border-t border-[var(--border-hairline)]">
-          {report.body.trim() ? (
-            <MarkdownView markdown={report.body} />
-          ) : (
-            <p className="pt-3 orbit-meta text-[var(--text-tertiary)]">No details.</p>
+        <div className={cn("border-t border-[var(--border-hairline)]", dropdown ? "pt-2.5 space-y-2" : "pt-1")}>
+          {/* Phones: no tabs to pick, so the switch sits alone at the right of the row. */}
+          {dropdown && (
+            <div className="flex items-center justify-end">
+              <NotesCommentsToggle value={pane} onChange={setPane} count={commentCount} />
+            </div>
           )}
+          {showText &&
+            (report.body.trim() ? (
+              <MarkdownView markdown={report.body} />
+            ) : (
+              <p className={cn("orbit-meta text-[var(--text-tertiary)]", dropdown ? "pt-1" : "pt-3")}>No details.</p>
+            ))}
+          {dropdown && pane === "comments" && comments}
         </div>
       )}
+      {/* Wide screens: this tab's comments under the text, past a hairline. */}
+      {!dropdown && comments}
     </>
   );
 }
