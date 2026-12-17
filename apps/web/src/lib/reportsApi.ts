@@ -12,6 +12,7 @@ import type {
   ReportTeam,
   ReportsPayload,
   ReportPage,
+  SimilarReportMatch,
   UpdateReportInput,
   UpdateReportPageInput,
   UpdateReportProjectInput,
@@ -30,6 +31,13 @@ export const reportsApi = {
   update: (id: string, input: UpdateReportInput) =>
     request<{ report: Report }>(`/api/v1/reports/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
   remove: (id: string) => request<void>(`/api/v1/reports/${id}`, { method: "DELETE" }),
+
+  /** Semantic search (OpenAI embeddings on the server): reports close in meaning to `q`. Rate limited per person. */
+  similar: (q: string, limit = 6, signal?: AbortSignal) =>
+    request<{ matches: SimilarReportMatch[] }>(
+      `/api/v1/reports/similar?q=${encodeURIComponent(q.slice(0, 500))}&limit=${limit}`,
+      { signal }
+    ),
 
   addPage: (reportId: string, input: { title: string; body?: string }) =>
     request<{ page: ReportPage }>(`/api/v1/reports/${reportId}/pages`, { method: "POST", body: JSON.stringify(input) }),

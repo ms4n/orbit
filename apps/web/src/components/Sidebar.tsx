@@ -1,11 +1,10 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import {
   Bug,
-  Calendar,
-  Clock,
+  ChevronDown,
   Filter,
+  Folder,
   Globe,
-  HelpCircle,
   Inbox,
   Layers,
   Lightbulb,
@@ -15,15 +14,13 @@ import {
   MoreHorizontal,
   Plus,
   Search,
-  Settings,
   Sun,
-  SunMedium,
   Trash2,
   type IconComponent,
 } from "./ui/Icon";
-import type { Project, ReportType, SavedView } from "@orbit/shared";
+import type { Project, ReportProject, ReportType, SavedView } from "@orbit/shared";
 import type { ThemePreference } from "../hooks/useTheme";
-import { Button, Input, Kbd, ProjectDot } from "./ui";
+import { Button, Input, Kbd, ProjectDot, cn } from "./ui";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
 import { ProjectMenu } from "./ProjectMenu";
 import { ProfileMenu, type ProfileUser } from "./ProfileMenu";
@@ -39,7 +36,49 @@ export type ActiveRoute =
   | { kind: "saved-view"; viewId: string }
   | { kind: "reports"; type: ReportType }
   | { kind: "roadmap" }
+  /** One report project's bugs and features (the project workspace). */
+  | { kind: "report-project"; projectId: string }
+  /** Every report project, searchable. */
+  | { kind: "report-projects" }
   | { kind: "design-system" };
+
+/** Routes that show reports (a board or a project workspace), where a report opens over the page. */
+export function isReportRoute(route: ActiveRoute): boolean {
+  return route.kind === "reports" || route.kind === "report-project";
+}
+
+export interface TaskCounts {
+  inbox: number;
+  today: number;
+  upcoming: number;
+  waiting: number;
+  all: number;
+}
+
+/** A report project row in the sidebar: the project and its open bugs and features. */
+export interface ReportProjectNavItem {
+  project: ReportProject;
+  /** New and in-progress reports, bugs and features together. */
+  open: number;
+}
+
+/** The Projects rows under Feedback: the steady top few, plus the open one when it isn't among them. */
+export interface ReportProjectsNav {
+  items: ReportProjectNavItem[];
+  /** Every report project. */
+  total: number;
+}
+
+/** Amber "<N> today" pill: today's tasks, one click away while Today has no row of its own. */
+export const TODAY_PILL_STYLE: CSSProperties = {
+  color: "var(--palette-orange)",
+  backgroundColor: "color-mix(in srgb, var(--palette-orange) 14%, transparent)",
+};
+export const TODAY_PILL_ACTIVE_STYLE: CSSProperties = {
+  color: "var(--palette-orange)",
+  backgroundColor: "color-mix(in srgb, var(--palette-orange) 24%, transparent)",
+  boxShadow: "inset 0 0 0 1px color-mix(in srgb, var(--palette-orange) 45%, transparent)",
+};
 
 /** The team's bug report and feature request boards (shared by every Orbit user). */
 export const FEEDBACK_ITEMS: Array<{ type: ReportType; label: string; icon: IconComponent; tint: PaletteKey }> = [
@@ -64,9 +103,13 @@ interface SidebarProps {
   savedViews: SavedView[];
   /** Open top-level task count per project id. */
   projectCounts?: Map<string, number>;
-  counts: { inbox: number; today: number; upcoming: number; waiting: number; all: number };
+  counts: TaskCounts;
   /** How many reports are still New on each feedback board. */
   feedbackCounts?: { bug: number; feature: number };
+  reportProjects?: ReportProjectsNav;
+  /** The Tasks section is folded shut (remembered between visits). */
+  tasksCollapsed: boolean;
+  onToggleTasks: () => void;
   themePref: ThemePreference;
   onCycleTheme: () => void;
   onSelectRoute: (route: ActiveRoute) => void;
@@ -89,6 +132,9 @@ export function Sidebar({
   projectCounts,
   counts,
   feedbackCounts,
+  reportProjects,
+  tasksCollapsed,
+  onToggleTasks,
   themePref,
   onCycleTheme,
   onSelectRoute,
@@ -105,20 +151,15 @@ export function Sidebar({
 }: SidebarProps) {
   const [addingProject, setAddingProject] = useState(false);
   const [projectName, setProjectName] = useState("");
+  const pinnedViews = savedViews.filter((v) => v.pinned);
+  const tasksId = "sidebar-tasks";
 
-  const navItems: Array<{
-    key: "inbox" | "today" | "upcoming" | "waiting" | "all";
-    label: string;
-    icon: IconComponent;
-    tint: PaletteKey;
-    count: number;
-  }> = [
-    { key: "inbox", label: "Inbox", icon: Inbox, tint: "blue", count: counts.inbox },
-    { key: "today", label: "Today", icon: SunMedium, tint: "orange", count: counts.today },
-    { key: "upcoming", label: "Upcoming", icon: Calendar, tint: "red", count: counts.upcoming },
-    { key: "waiting", label: "Waiting", icon: Clock, tint: "purple", count: counts.waiting },
-    { key: "all", label: "All", icon: Layers, tint: "indigo", count: counts.all },
-  ];
+  const navRow = (active: boolean) => ({
+    backgroundColor: active ? "var(--bg-active)" : undefined,
+    color: active ? "var(--accent-primary)" : "var(--text-primary)",
+  });
+  const NAV_ROW =
+    "w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] orbit-nav-item hover:bg-[var(--bg-hover)] cursor-pointer";
 
   return (
     <aside className="hidden md:flex w-[240px] surface-z1 rounded-[12px] shrink-0 flex-col justify-between py-3 px-2.5 select-none">
@@ -162,51 +203,143 @@ export function Sidebar({
           <Kbd>⌘K</Kbd>
         </button>
 
-        <nav className="space-y-0.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = route.kind === item.key;
-            return (
+        {/* ---- Tasks: Inbox and All; Today is the amber pill, the rest live in ⌘K ---- */}
+        <div>
+          <div className="flex items-center gap-1 pr-0.5 mb-1 min-h-7">
+            <button
+              type="button"
+              onClick={onToggleTasks}
+              aria-expanded={!tasksCollapsed}
+              aria-controls={tasksId}
+              className="flex-1 min-w-0 flex items-center gap-1.5 pl-2.5 pr-1 h-7 rounded-[8px] text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <span className="orbit-section-header text-[var(--text-tertiary)]">Tasks</span>
+              <ChevronDown
+                aria-hidden
+                className={cn(
+                  "w-3 h-3 text-[var(--text-tertiary)] transition-transform duration-200 ease-[var(--ease-orbit)] motion-reduce:transition-none",
+                  tasksCollapsed && "-rotate-90"
+                )}
+                strokeWidth={2}
+              />
+              {tasksCollapsed && counts.all > 0 && (
+                <span className="ml-auto orbit-meta text-[var(--text-tertiary)] tabular-nums" title={`${counts.all} open tasks`}>
+                  {counts.all}
+                </span>
+              )}
+            </button>
+            {tasksCollapsed && counts.today > 0 && (
+              <TodayPill count={counts.today} active={route.kind === "today"} onClick={() => onSelectRoute({ kind: "today" })} />
+            )}
+            {!tasksCollapsed && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="-mr-[5px]"
+                onClick={() => setAddingProject((v) => !v)}
+                aria-label="New task project"
+                title="New task project"
+              >
+                <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </Button>
+            )}
+          </div>
+
+          {!tasksCollapsed && (
+            <div id={tasksId} className="space-y-0.5">
               <button
-                key={item.key}
                 type="button"
                 // A task row dragged here moves to this list (TaskListView).
-                data-task-drop={item.key === "all" ? undefined : item.key}
-                onClick={() => onSelectRoute({ kind: item.key })}
-                style={{
-                  backgroundColor: active ? "var(--bg-active)" : undefined,
-                  color: active ? "var(--accent-primary)" : "var(--text-primary)",
-                }}
-                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] orbit-nav-item hover:bg-[var(--bg-hover)] cursor-pointer"
+                data-task-drop="inbox"
+                onClick={() => onSelectRoute({ kind: "inbox" })}
+                style={navRow(route.kind === "inbox")}
+                className={NAV_ROW}
               >
                 <span className="flex items-center gap-2.5">
-                  <Icon
-                    className="w-4 h-4"
-                    strokeWidth={1.5}
-                    style={{ color: paletteVar(item.tint) }}
-                  />
-                  {item.label}
+                  <Inbox className="w-4 h-4" strokeWidth={1.5} style={{ color: paletteVar("blue") }} />
+                  Inbox
                 </span>
-                {item.count > 0 && (
-                  <span className="orbit-meta text-[var(--text-tertiary)]">{item.count}</span>
-                )}
+                {counts.inbox > 0 && <span className="orbit-meta text-[var(--text-tertiary)]">{counts.inbox}</span>}
               </button>
-            );
-          })}
-        </nav>
 
-        <div>
-          {/* The + buttons sit 7px further right (-mr-[7px]) so their icons line up with the counts below. */}
-          <div className="flex items-center justify-between px-2.5 mb-1">
-            <span className="orbit-section-header text-[var(--text-tertiary)]">Smart Views</span>
-            <Button variant="ghost" size="icon" className="-mr-[7px]" onClick={onOpenViewBuilder} aria-label="New smart view">
-              <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
-            </Button>
-          </div>
-          <div className="space-y-0.5">
-            {savedViews
-              .filter((v) => v.pinned)
-              .map((v) => {
+              {/* The All row: one stretched button under the row, so the Today pill (a sibling) never nests in it. */}
+              <div
+                style={navRow(route.kind === "all")}
+                className="relative flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] orbit-nav-item hover:bg-[var(--bg-hover)]"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectRoute({ kind: "all" })}
+                  aria-current={route.kind === "all" ? "page" : undefined}
+                  aria-label={`All tasks${counts.all > 0 ? `, ${counts.all}` : ""}`}
+                  className="absolute inset-0 rounded-[8px] cursor-pointer"
+                />
+                <span className="flex items-center gap-2.5 pointer-events-none">
+                  <Layers className="w-4 h-4" strokeWidth={1.5} style={{ color: paletteVar("indigo") }} />
+                  All
+                </span>
+                <span className="flex items-center gap-1.5">
+                  {counts.today > 0 && (
+                    <span className="relative z-[1] flex">
+                      <TodayPill count={counts.today} active={route.kind === "today"} onClick={() => onSelectRoute({ kind: "today" })} />
+                    </span>
+                  )}
+                  {counts.all > 0 && (
+                    <span className="orbit-meta text-[var(--text-tertiary)] pointer-events-none">{counts.all}</span>
+                  )}
+                </span>
+              </div>
+
+              {addingProject && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (projectName.trim()) {
+                      onCreateProject(projectName.trim());
+                      setProjectName("");
+                      setAddingProject(false);
+                    }
+                  }}
+                  className="px-2 pt-1 pb-0.5"
+                >
+                  <Input
+                    autoFocus
+                    type="text"
+                    value={projectName}
+                    onChange={(e) => setProjectName(e.target.value)}
+                    onBlur={() => setAddingProject(false)}
+                    placeholder="Task project name..."
+                  />
+                </form>
+              )}
+
+              {projects.map((p) => (
+                  <ProjectRow
+                    key={p.id}
+                    project={p}
+                    active={route.kind === "project" && route.projectId === p.id}
+                    count={projectCounts?.get(p.id) ?? 0}
+                    onSelect={() => onSelectRoute({ kind: "project", projectId: p.id })}
+                    onUpdate={(data) => onUpdateProject(p.id, data)}
+                    onDelete={() => onDeleteProject(p.id)}
+                  />
+                ))}
+            </div>
+          )}
+        </div>
+
+        {/* Shown only when there is something in it; ⌘K reaches every view and makes new ones. */}
+        {pinnedViews.length > 0 && (
+          <div>
+            {/* The + buttons sit 7px further right (-mr-[7px]) so their icons line up with the counts below. */}
+            <div className="flex items-center justify-between px-2.5 mb-1">
+              <span className="orbit-section-header text-[var(--text-tertiary)]">Smart Views</span>
+              <Button variant="ghost" size="icon" className="-mr-[7px]" onClick={onOpenViewBuilder} aria-label="New smart view">
+                <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </Button>
+            </div>
+            <div className="space-y-0.5">
+              {pinnedViews.map((v) => {
                 const active = route.kind === "saved-view" && route.viewId === v.id;
                 return (
                   <button
@@ -221,10 +354,11 @@ export function Sidebar({
                   </button>
                 );
               })}
+            </div>
           </div>
-        </div>
+        )}
 
-        <div>
+        <div className="pt-3 border-t border-[var(--border-hairline)]">
           <div className="flex items-center px-2.5 mb-1 min-h-7">
             <span className="orbit-section-header text-[var(--text-tertiary)]">Feedback</span>
           </div>
@@ -238,11 +372,8 @@ export function Sidebar({
                   key={item.type}
                   type="button"
                   onClick={() => onSelectRoute({ kind: "reports", type: item.type })}
-                  style={{
-                    backgroundColor: active ? "var(--bg-active)" : undefined,
-                    color: active ? "var(--accent-primary)" : "var(--text-primary)",
-                  }}
-                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] orbit-nav-item hover:bg-[var(--bg-hover)] cursor-pointer"
+                  style={navRow(active)}
+                  className={NAV_ROW}
                 >
                   <span className="flex items-center gap-2.5">
                     <Icon className="w-4 h-4" strokeWidth={1.5} style={{ color: paletteVar(item.tint) }} />
@@ -259,11 +390,8 @@ export function Sidebar({
             <button
               type="button"
               onClick={() => onSelectRoute({ kind: "roadmap" })}
-              style={{
-                backgroundColor: route.kind === "roadmap" ? "var(--bg-active)" : undefined,
-                color: route.kind === "roadmap" ? "var(--accent-primary)" : "var(--text-primary)",
-              }}
-              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] orbit-nav-item hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={navRow(route.kind === "roadmap")}
+              className={NAV_ROW}
             >
               <span className="flex items-center gap-2.5">
                 <ROADMAP_ITEM.icon className="w-4 h-4" strokeWidth={1.5} style={{ color: paletteVar(ROADMAP_ITEM.tint) }} />
@@ -273,57 +401,41 @@ export function Sidebar({
           </div>
         </div>
 
-        <div>
-          <div className="flex items-center justify-between px-2.5 mb-1">
-            <span className="orbit-section-header text-[var(--text-tertiary)]">Projects</span>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="-mr-[7px]"
-              onClick={() => setAddingProject((v) => !v)}
-              aria-label="New project"
-            >
-              <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
-            </Button>
-          </div>
-
-          {addingProject && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (projectName.trim()) {
-                  onCreateProject(projectName.trim());
-                  setProjectName("");
-                  setAddingProject(false);
-                }
-              }}
-              className="px-2 mb-1.5"
-            >
-              <Input
-                autoFocus
-                type="text"
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-                onBlur={() => setAddingProject(false)}
-                placeholder="Project name..."
+        {reportProjects && reportProjects.total > 0 && (
+          <div>
+            <div className="flex items-center px-2.5 mb-1 min-h-7">
+              <span className="orbit-section-header text-[var(--text-tertiary)]">Projects</span>
+            </div>
+            <div className="space-y-0.5">
+              {reportProjects.items.map(({ project, open }) => {
+                const active = route.kind === "report-project" && route.projectId === project.id;
+                return (
+                  <button
+                    key={project.id}
+                    type="button"
+                    onClick={() => onSelectRoute({ kind: "report-project", projectId: project.id })}
+                    aria-current={active ? "page" : undefined}
+                    style={{ backgroundColor: active ? "var(--bg-active)" : undefined }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] orbit-nav-item text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <ProjectDot color={project.color} className="w-2.5 h-2.5" />
+                    <span className="truncate flex-1 text-left">{project.name}</span>
+                    {open > 0 && (
+                      <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums" title={`${open} open`}>
+                        {open}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              <AllProjectsRow
+                total={reportProjects.total}
+                active={route.kind === "report-projects"}
+                onClick={() => onSelectRoute({ kind: "report-projects" })}
               />
-            </form>
-          )}
-
-          <div className="space-y-0.5">
-            {projects.map((p) => (
-              <ProjectRow
-                key={p.id}
-                project={p}
-                active={route.kind === "project" && route.projectId === p.id}
-                count={projectCounts?.get(p.id) ?? 0}
-                onSelect={() => onSelectRoute({ kind: "project", projectId: p.id })}
-                onUpdate={(data) => onUpdateProject(p.id, data)}
-                onDelete={() => onDeleteProject(p.id)}
-              />
-            ))}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       <div className="space-y-0.5 pt-2 border-t border-[var(--border-hairline)]">
@@ -364,6 +476,57 @@ export function Sidebar({
         </div>
       </div>
     </aside>
+  );
+}
+
+/** The amber "<N> today" pill; a task row dropped on it is scheduled for today (TaskListView). */
+function TodayPill({ count, active, onClick }: { count: number; active: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      data-task-drop="today"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      title="Open Today"
+      aria-label={`${count} today: open Today`}
+      style={active ? TODAY_PILL_ACTIVE_STYLE : TODAY_PILL_STYLE}
+      className="shrink-0 inline-flex items-center h-[18px] px-1.5 rounded-full text-[11px] leading-none font-medium tabular-nums whitespace-nowrap cursor-pointer hover:brightness-110 transition-[filter,background-color] duration-150"
+    >
+      {count} today
+    </button>
+  );
+}
+
+/** "All projects": a full row with the total when there are more than the top five, else a quiet link. */
+function AllProjectsRow({ total, active, onClick }: { total: number; active: boolean; onClick: () => void }) {
+  if (total > 5) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-current={active ? "page" : undefined}
+        style={{
+          backgroundColor: active ? "var(--bg-active)" : undefined,
+          color: active ? "var(--accent-primary)" : "var(--text-secondary)",
+        }}
+        className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] orbit-nav-item hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+      >
+        <Folder className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.5} />
+        <span className="flex-1 text-left">All projects</span>
+        <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{total}</span>
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      style={{ backgroundColor: active ? "var(--bg-active)" : undefined }}
+      className="w-full flex items-center gap-2 px-2.5 py-1 rounded-[8px] text-[12px] font-medium text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+    >
+      All projects
+    </button>
   );
 }
 

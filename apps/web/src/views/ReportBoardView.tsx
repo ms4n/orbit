@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   AutoScrollActivator,
@@ -65,6 +65,14 @@ interface ReportBoardViewProps {
   /** A drag changes the stage and order only, never the projects. */
   onMove: (id: string, patch: { status?: ReportStatus; sortOrder: string }) => void;
   onOpenMobileMenu: () => void;
+  /**
+   * Scopes the board to one report project (a project workspace): only its
+   * reports show, and the project chips and "Group by project" give way to
+   * the workspace's own header. Owner, team and needs-info filters stay.
+   */
+  lockedProjectId?: string;
+  /** Replaces the title row (the workspace's project header and tabs). */
+  header?: ReactNode;
 }
 
 const EASE_OUT = "cubic-bezier(0.2, 0, 0, 1)";
@@ -103,6 +111,8 @@ const COLUMN_PREFIX = "column:";
 const NO_PROJECT = "none";
 const NO_TEAM = "none";
 const ALL_LANE = "all";
+/** A project workspace's (empty) project picks: one stable set, so memos keep. */
+const NO_PICKS = new Set<string>();
 /**
  * A card's drag id is "<lane>~<report id>": grouped by project, a report with
  * several projects shows once in each of their rows.
@@ -437,9 +447,9 @@ interface BoardFilter {
   needsInfo: boolean;
 }
 
-/** Which projects, teams and owners a board is filtered to, remembered per board. */
-function useBoardFilter(type: ReportType) {
-  const key = perAccountKey(`orbit_report_filter:${type}`);
+/** Which projects, teams and owners a board is filtered to, remembered per board (and per project workspace). */
+function useBoardFilter(type: ReportType, scope?: string) {
+  const key = perAccountKey(scope ? `orbit_report_filter:${type}:project:${scope}` : `orbit_report_filter:${type}`);
   const read = (): BoardFilter => {
     try {
       const raw = JSON.parse(localStorage.getItem(key) ?? "{}") as {
@@ -499,8 +509,12 @@ export function ReportBoardView({
   onCreate,
   onMove,
   onOpenMobileMenu,
+  lockedProjectId,
+  header,
 }: ReportBoardViewProps) {
-  const filter = useBoardFilter(type);
+  const stored = useBoardFilter(type, lockedProjectId);
+  // A workspace is one project already: no project picks, no project rows.
+  const filter = lockedProjectId ? { ...stored, projects: NO_PICKS, grouped: false } : stored;
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const teamById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
   /** Its projects that still exist, primary first; [NO_PROJECT] for none. */
@@ -513,7 +527,11 @@ export function ReportBoardView({
     const ids = reportTeamIds(r).filter((id) => teamById.has(id));
     return ids.length > 0 ? ids : [NO_TEAM];
   };
-  const ofType = useMemo(() => reports.filter((r) => r.type === type), [reports, type]);
+  const ofType = useMemo(
+    () =>
+      reports.filter((r) => r.type === type && (!lockedProjectId || reportProjectIds(r).includes(lockedProjectId))),
+    [reports, type, lockedProjectId]
+  );
   const needsInfoCount = useMemo(() => ofType.filter((r) => r.needsInfo).length, [ofType]);
   const myTeamIds = useMemo(
     () => new Set(me ? teams.filter((t) => t.members.includes(me)).map((t) => t.id) : []),
@@ -786,6 +804,7 @@ export function ReportBoardView({
   return (
     <TaskSheet>
       <StickyBlurHeader innerClassName="max-w-[1180px]">
+        {header ?? (
         <div className="flex items-center justify-between gap-2 md:gap-3">
           <div className="min-w-0 flex items-center gap-1 md:gap-2.5">
             <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
@@ -821,6 +840,7 @@ export function ReportBoardView({
             </Button>
           </div>
         </div>
+        )}
         {(projects.length > 0 || ofType.length > 0) && (
           <div
             role="group"
@@ -886,6 +906,7 @@ export function ReportBoardView({
                 Needs info <span className="tabular-nums opacity-60">{needsInfoCount}</span>
               </button>
             )}
+            {!lockedProjectId && (
             <button
               type="button"
               aria-pressed={filter.grouped}
@@ -900,8 +921,9 @@ export function ReportBoardView({
               <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />
               Group by project
             </button>
-            <span aria-hidden className="shrink-0 w-px h-4 bg-[var(--border-hairline)] mx-0.5" />
-            {projects.map((p) => {
+            )}
+            {!lockedProjectId && <span aria-hidden className="shrink-0 w-px h-4 bg-[var(--border-hairline)] mx-0.5" />}
+            {!lockedProjectId && projects.map((p) => {
               const on = filter.projects.has(p.id);
               const count = projectCounts.get(p.id) ?? 0;
               if (!on && count === 0) return null;
@@ -923,7 +945,7 @@ export function ReportBoardView({
                 </button>
               );
             })}
-            {(projectCounts.get(NO_PROJECT) ?? 0) > 0 && (
+            {!lockedProjectId && (projectCounts.get(NO_PROJECT) ?? 0) > 0 && (
               <button
                 type="button"
                 aria-pressed={filter.projects.has(NO_PROJECT)}
@@ -1047,7 +1069,7 @@ export function ReportBoardView({
                                 sortId={key}
                                 report={report}
                                 projects={cardProjects(report)}
-                                showProject={!filter.grouped}
+                                showProject={!filter.grouped && !lockedProjectId}
                                 users={users}
                                 selected={selectedId === report.id}
                                 boardDragging={dragging}
@@ -1086,7 +1108,7 @@ export function ReportBoardView({
                   <ReportCard
                     report={active}
                     projects={cardProjects(active)}
-                    showProject={!filter.grouped}
+                    showProject={!filter.grouped && !lockedProjectId}
                     users={users}
                     lifted
                   />
