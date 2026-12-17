@@ -8,10 +8,12 @@ import {
   createReportPageSchema,
   createReportProjectSchema,
   createReportSchema,
+  createReportTeamSchema,
   updateReportPageSchema,
   updateReportProjectSchema,
   updateReportSchema,
   updateReportSettingsSchema,
+  updateReportTeamSchema,
   type ReportsPayload,
 } from "@orbit/shared";
 import type { AppBindings, AppVariables, Env } from "../env";
@@ -154,6 +156,12 @@ function requireOwnerSession(c: Context<ReportBindings>) {
   }
 }
 
+/** requireOwnerSession before anything else (body validation included), so others always get the 403. */
+const ownerOnly = createMiddleware<ReportBindings>(async (c, next) => {
+  requireOwnerSession(c);
+  await next();
+});
+
 /** Serves a stored screenshot with the same safe headers as note attachments. */
 export async function serveReportFile(bucket: FileStore, id: string, rawName: string, cacheControl: string): Promise<Response> {
   const notFound = () => Response.json({ error: "Not found" }, { status: 404 });
@@ -263,6 +271,24 @@ reportRoutes.delete("/projects/:id", async (c) => {
   return c.body(null, 204);
 });
 
+// Teams: anyone signed in sees them and tags reports with them; only the
+// owner account, signed in to Orbit, creates, edits or deletes them.
+
+reportRoutes.get("/teams", async (c) => c.json({ teams: await new ReportService(c.env).listTeams() }));
+
+reportRoutes.post("/teams", ownerOnly, zValidator("json", createReportTeamSchema, onInvalid), async (c) => {
+  return c.json({ team: await new ReportService(c.env).createTeam(c.req.valid("json")) }, 201);
+});
+
+reportRoutes.patch("/teams/:id", ownerOnly, zValidator("json", updateReportTeamSchema, onInvalid), async (c) => {
+  return c.json({ team: await new ReportService(c.env).updateTeam(c.req.param("id") ?? "", c.req.valid("json")) });
+});
+
+reportRoutes.delete("/teams/:id", ownerOnly, async (c) => {
+  await new ReportService(c.env).deleteTeam(c.req.param("id"));
+  return c.body(null, 204);
+});
+
 // Screenshots
 
 /** Multipart `file`, or JSON { filename, contentType, dataBase64 } (easier for an AI). */
@@ -364,6 +390,7 @@ reportRoutes.get("/", async (c) => {
       type: q.type,
       status: q.status,
       project: q.project,
+      team: q.team,
       owner: q.owner,
       q: q.q,
       reporter: q.reporter,
@@ -372,6 +399,7 @@ reportRoutes.get("/", async (c) => {
       completedSince: q.completedSince,
     }),
     projects: await svc.listProjects(),
+    teams: await svc.listTeams(),
     users: svc.users(),
   };
   return c.json(payload);

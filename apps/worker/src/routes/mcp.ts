@@ -268,7 +268,11 @@ const MCP_TOOLS: McpTool[] = [
         priority: { type: ["string", "null"], enum: [...REPORT_PRIORITIES, null] },
         title: { type: "string" },
         body: { type: "string", description: "Markdown." },
-        project: { type: ["string", "null"], description: "Project name or id; null removes it." },
+        project: {
+          type: ["string", "null"],
+          description:
+            "Project name or id: replaces the report's primary project and keeps its others. null removes the primary project (the next one, if any, becomes primary).",
+        },
       },
     },
   },

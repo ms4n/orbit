@@ -15,6 +15,8 @@ interface ProjectMenuProps {
   align?: "start" | "center" | "end";
   /** What deleting does, shown before confirming. */
   deleteNote?: string;
+  /** What it is, for labels ("project" or "team"). */
+  noun?: "project" | "team";
 }
 
 /** Rename, recolor or delete a project. */
@@ -27,7 +29,9 @@ export function ProjectMenu({
   children,
   align = "start",
   deleteNote = "Its tasks move to the Inbox.",
+  noun = "project",
 }: ProjectMenuProps) {
+  const Noun = noun === "team" ? "Team" : "Project";
   const [name, setName] = useState(project.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const currentKey = paletteFor(project.color)?.key;
@@ -58,7 +62,7 @@ export function ProjectMenu({
         <input
           value={name}
           maxLength={80}
-          aria-label="Project name"
+          aria-label={`${Noun} name`}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -72,7 +76,7 @@ export function ProjectMenu({
 
         <div>
           <div className="px-0.5 pb-1.5 orbit-section-header text-[var(--text-tertiary)]">Color</div>
-          <div className="grid grid-cols-5 gap-1.5" role="radiogroup" aria-label="Project color">
+          <div className="grid grid-cols-5 gap-1.5" role="radiogroup" aria-label={`${Noun} color`}>
             {PALETTE.map((c) => {
               const selected = currentKey === c.key;
               return (
@@ -132,7 +136,7 @@ export function ProjectMenu({
               onClick={() => setConfirmDelete(true)}
               className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[7px] text-[13px] text-[var(--p1-urgent)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} /> Delete project
+              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} /> Delete {noun}
             </button>
           )}
         </div>

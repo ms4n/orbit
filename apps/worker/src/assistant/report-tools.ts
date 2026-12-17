@@ -101,7 +101,10 @@ export const REPORT_TOOLS: ToolSpec[] = [
         bodyMode: { type: "string", enum: ["append", "replace"], description: "Default append" },
         status: { type: "string", enum: [...REPORT_STATUSES] },
         priority: { type: ["string", "null"], enum: [...REPORT_PRIORITIES, null] },
-        project: { type: ["string", "null"], description: "Report project name, or null for none" },
+        project: {
+          type: ["string", "null"],
+          description: "Report project name: replaces the primary project and keeps the others. null removes the primary project.",
+        },
         needsInfo: { type: "boolean", description: "True if waiting on more details from the reporter, false to clear" },
         target: {
           type: ["string", "null"],

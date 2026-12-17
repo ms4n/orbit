@@ -13,7 +13,7 @@ import { createDb, createPool } from "../src/db/client";
 import type { Env } from "../src/env";
 import { runMigrations } from "../src/migrate";
 import { injectMeta, reportNumberFor } from "../src/og/meta";
-import { markdownToText, truncate } from "../src/og/public-report";
+import { findPublicReport, markdownToText, truncate } from "../src/og/public-report";
 
 describe("link preview helpers", () => {
   test("markdown becomes one line of text", () => {
@@ -93,7 +93,13 @@ describe("link preview routes", { skip: !process.env.TEST_DATABASE_URL && "TEST_
     await db.execute(sql`INSERT INTO reports (id, number, type, title, body, status, project_id, sort_order, created_by, created_at, updated_at, status_changed_at, hidden_from_public) VALUES
       ('a', 924, 'bug', ${'Drops <b>"dates"</b> & times for jane@example.com'}, ${"**Paste** a line, mail bob@example.com"}, 'in_progress', 'pub', 'a', 'owner', ${now}, ${now}, ${now}, 0),
       ('b', 925, 'bug', 'Private title', 'private body', 'new', 'priv', 'b', 'owner', ${now}, ${now}, ${now}, 0),
-      ('c', 926, 'bug', 'Hidden title', 'hidden body', 'new', 'pub', 'c', 'owner', ${now}, ${now}, ${now}, 1)`);
+      ('c', 926, 'bug', 'Hidden title', 'hidden body', 'new', 'pub', 'c', 'owner', ${now}, ${now}, ${now}, 1),
+      ('d', 927, 'bug', 'Second public', 'second body', 'new', 'priv', 'd', 'owner', ${now}, ${now}, ${now}, 0),
+      ('e', 928, 'bug', 'Stale column', 'stale body', 'new', 'pub', 'e', 'owner', ${now}, ${now}, ${now}, 0)`);
+    // Projects come from the links (0008): 927's public project is its second one;
+    // 928 still says 'pub' in reports.project_id but has no link, so it isn't public.
+    await db.execute(sql`INSERT INTO report_project_links (report_id, project_id, position) VALUES
+      ('a', 'pub', 0), ('b', 'priv', 0), ('c', 'pub', 0), ('d', 'priv', 0), ('d', 'pub', 1)`);
   });
 
   after(async () => {
@@ -116,11 +122,21 @@ describe("link preview routes", { skip: !process.env.TEST_DATABASE_URL && "TEST_
     }
   });
 
+  test("a report is public through any of its projects, shown with its first public one", async () => {
+    const card = await findPublicReport(db, 927);
+    assert.ok(card);
+    assert.deepEqual(card.project, { name: "Orbit Web", color: "#007AFF" });
+    const html = await (await get("/r/927")).text();
+    assert.ok(html.includes(`<meta property="og:title" content="#927 Second public" />`), html);
+    assert.ok(!html.includes("Secret"));
+    assert.equal(await findPublicReport(db, 928), null);
+  });
+
   test("private, hidden and missing reports get the generic tags", async () => {
-    for (const n of [925, 926, 999]) {
+    for (const n of [925, 926, 928, 999]) {
       const html = await (await get(`/r/${n}`)).text();
       assert.ok(html.includes(`<title>In the Works</title>`));
-      assert.ok(!/Private|Hidden|private body|hidden body/.test(html));
+      assert.ok(!/Private|Hidden|Stale|private body|hidden body|stale body/.test(html));
       assert.ok(html.includes(`content="https://orbit.test/og/board.png"`));
     }
     const home = await (await get("/settings")).text();

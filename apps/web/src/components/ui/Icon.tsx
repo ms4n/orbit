@@ -57,6 +57,7 @@ import {
   Tick02Icon,
   Upload04Icon,
   UserAdd01Icon,
+  UserGroupIcon,
   WifiOff01Icon,
   AiMagicIcon,
   Bug01Icon,
@@ -170,6 +171,7 @@ export const Tag = makeIcon(Tag01Icon, "Tag");
 export const Trash2 = makeIcon(Delete02Icon, "Trash2");
 export const Upload = makeIcon(Upload04Icon, "Upload");
 export const UserPlus = makeIcon(UserAdd01Icon, "UserPlus");
+export const Users = makeIcon(UserGroupIcon, "Users");
 export const WifiOff = makeIcon(WifiOff01Icon, "WifiOff");
 export const X = makeIcon(Cancel01Icon, "X");
 export const Bug = makeIcon(Bug01Icon, "Bug");

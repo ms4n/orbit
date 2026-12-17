@@ -25,15 +25,18 @@ import {
   REPORT_STATUS_LABELS,
   REPORT_TYPE_LABELS,
   midpointOrder,
+  reportProjectIds,
+  reportTeamIds,
   type Report,
   type ReportProject,
   type ReportStatus,
+  type ReportTeam,
   type ReportType,
   type ReportUser,
 } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
 import { Badge, Button, SectionHeader, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
-import { Globe, HelpCircle, Layers, ListChecks, Lock, Paperclip, Plus } from "../components/ui/Icon";
+import { Globe, HelpCircle, Layers, ListChecks, Lock, Paperclip, Plus, Users } from "../components/ui/Icon";
 import { NEEDS_INFO_STYLE, ReportSignals } from "../components/ReportSignals";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
@@ -45,16 +48,17 @@ interface ReportBoardViewProps {
   type: ReportType;
   reports: Report[];
   projects: ReportProject[];
+  teams: ReportTeam[];
   users: ReportUser[];
-  /** The signed-in user's email (for "Assigned to me"). */
+  /** The signed-in user's email (for "Assigned to me" and "My teams"). */
   me: string | undefined;
   loading: boolean;
   error: string | null;
   selectedId: string | null;
   onOpen: (id: string) => void;
   onCreate: () => void;
-  /** `project`: a project id, or null for none (when dragged to another project's row). */
-  onMove: (id: string, patch: { status?: ReportStatus; sortOrder: string; project?: string | null }) => void;
+  /** A drag changes the stage and order only, never the projects. */
+  onMove: (id: string, patch: { status?: ReportStatus; sortOrder: string }) => void;
   onOpenMobileMenu: () => void;
 }
 
@@ -70,7 +74,15 @@ const pointerThenCorners: CollisionDetection = (args) => {
 };
 const COLUMN_PREFIX = "column:";
 const NO_PROJECT = "none";
+const NO_TEAM = "none";
 const ALL_LANE = "all";
+/**
+ * A card's drag id is "<lane>~<report id>": grouped by project, a report with
+ * several projects shows once in each of their rows.
+ */
+const itemKey = (lane: string, id: string) => `${lane}~${id}`;
+const reportIdOf = (key: string) => key.slice(key.indexOf("~") + 1);
+const laneOfColumn = (column: string) => column.split("|")[0];
 
 interface Lane {
   key: string;
@@ -136,18 +148,24 @@ export function OwnerStack({ owners, users, size = 20 }: { owners: string[]; use
 
 function ReportCard({
   report,
-  project,
+  projects,
+  showProject,
   users,
   selected,
   lifted,
 }: {
   report: Report;
-  project: ReportProject | undefined;
+  /** Its known projects, primary first. */
+  projects: ReportProject[];
+  /** Off in project rows: the row already says it. */
+  showProject: boolean;
   users: ReportUser[];
   selected?: boolean;
   lifted?: boolean;
 }) {
   const list = checklist(report.body);
+  const project = showProject ? projects[0] : undefined;
+  const isPublic = projects.some((p) => p.isPublic);
   const shots = (report.body.match(/!\[[^\]]*\]\(/g) ?? []).length;
   return (
     <div
@@ -175,9 +193,14 @@ function ReportCard({
           <span className="min-w-0 inline-flex items-center gap-1">
             <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: cssColor(project.color) }} />
             <span className="truncate">{project.name}</span>
+            {projects.length > 1 && (
+              <span className="shrink-0 tabular-nums" title={`Also in ${projects.slice(1).map((p) => p.name).join(", ")}`}>
+                +{projects.length - 1}
+              </span>
+            )}
           </span>
         )}
-        {project?.isPublic && report.hiddenFromPublic && (
+        {isPublic && report.hiddenFromPublic && (
           <span className="shrink-0 inline-flex items-center" title="Private: not on In the Works" aria-label="Private">
             <Lock className="w-3 h-3" strokeWidth={1.75} />
           </span>
@@ -204,15 +227,22 @@ function ReportCard({
   );
 }
 
-function SortableCard(props: {
+function SortableCard({
+  sortId,
+  onOpen,
+  ...props
+}: {
+  /** "<lane>~<report id>". */
+  sortId: string;
   report: Report;
-  project: ReportProject | undefined;
+  projects: ReportProject[];
+  showProject: boolean;
   users: ReportUser[];
   selected: boolean;
   onOpen: (id: string) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: props.report.id,
+    id: sortId,
     transition: { duration: 200, easing: EASE_OUT },
   });
   return (
@@ -220,10 +250,10 @@ function SortableCard(props: {
       ref={setNodeRef}
       {...attributes}
       {...listeners}
-      onClick={() => props.onOpen(props.report.id)}
+      onClick={() => onOpen(props.report.id)}
       onKeyDown={(e) => {
         listeners?.onKeyDown?.(e);
-        if (e.key === "Enter" && !e.defaultPrevented) props.onOpen(props.report.id);
+        if (e.key === "Enter" && !e.defaultPrevented) onOpen(props.report.id);
       }}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn(
@@ -282,33 +312,48 @@ function Column({
   );
 }
 
-/** Which projects and owners a board is filtered to, remembered per board. */
+interface BoardFilter {
+  projects: Set<string>;
+  teams: Set<string>;
+  mine: boolean;
+  myTeams: boolean;
+  grouped: boolean;
+  needsInfo: boolean;
+}
+
+/** Which projects, teams and owners a board is filtered to, remembered per board. */
 function useBoardFilter(type: ReportType) {
   const key = perAccountKey(`orbit_report_filter:${type}`);
-  const read = () => {
+  const read = (): BoardFilter => {
     try {
       const raw = JSON.parse(localStorage.getItem(key) ?? "{}") as {
         projects?: string[];
+        teams?: string[];
         mine?: boolean;
+        myTeams?: boolean;
         grouped?: boolean;
         needsInfo?: boolean;
       };
-      return { projects: new Set(raw.projects ?? []), mine: !!raw.mine, grouped: !!raw.grouped, needsInfo: !!raw.needsInfo };
+      return {
+        projects: new Set(raw.projects ?? []),
+        teams: new Set(raw.teams ?? []),
+        mine: !!raw.mine,
+        myTeams: !!raw.myTeams,
+        grouped: !!raw.grouped,
+        needsInfo: !!raw.needsInfo,
+      };
     } catch {
-      return { projects: new Set<string>(), mine: false, grouped: false, needsInfo: false };
+      return { projects: new Set(), teams: new Set(), mine: false, myTeams: false, grouped: false, needsInfo: false };
     }
   };
   const [state, setState] = useState(read);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => setState(read()), [key]);
-  const save = (patch: Partial<{ projects: Set<string>; mine: boolean; grouped: boolean; needsInfo: boolean }>) => {
+  const save = (patch: Partial<BoardFilter>) => {
     const next = { ...state, ...patch };
     setState(next);
     try {
-      localStorage.setItem(
-        key,
-        JSON.stringify({ projects: [...next.projects], mine: next.mine, grouped: next.grouped, needsInfo: next.needsInfo })
-      );
+      localStorage.setItem(key, JSON.stringify({ ...next, projects: [...next.projects], teams: [...next.teams] }));
     } catch {
       /* storage unavailable */
     }
@@ -328,6 +373,7 @@ export function ReportBoardView({
   type,
   reports,
   projects,
+  teams,
   users,
   me,
   loading,
@@ -340,32 +386,59 @@ export function ReportBoardView({
 }: ReportBoardViewProps) {
   const filter = useBoardFilter(type);
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+  const teamById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
+  /** Its projects that still exist, primary first; [NO_PROJECT] for none. */
+  const projectKeys = (r: Report) => {
+    const ids = reportProjectIds(r).filter((id) => projectById.has(id));
+    return ids.length > 0 ? ids : [NO_PROJECT];
+  };
+  /** Its teams that still exist; [NO_TEAM] for none. */
+  const teamKeys = (r: Report) => {
+    const ids = reportTeamIds(r).filter((id) => teamById.has(id));
+    return ids.length > 0 ? ids : [NO_TEAM];
+  };
   const ofType = useMemo(() => reports.filter((r) => r.type === type), [reports, type]);
   const needsInfoCount = useMemo(() => ofType.filter((r) => r.needsInfo).length, [ofType]);
+  const myTeamIds = useMemo(
+    () => new Set(me ? teams.filter((t) => t.members.includes(me)).map((t) => t.id) : []),
+    [teams, me]
+  );
   // A remembered filter with nothing left to match quietly lets go, so the board never looks empty for no reason.
   const needsInfoOn = filter.needsInfo && needsInfoCount > 0;
+  const myTeamsOn = filter.myTeams && myTeamIds.size > 0;
+  const teamFilter = useMemo(
+    () => new Set([...filter.teams].filter((k) => k === NO_TEAM || teamById.has(k))),
+    [filter.teams, teamById]
+  );
   const shown = useMemo(
     () =>
       ofType.filter((r) => {
         if (filter.mine && !(me && r.owners.includes(me))) return false;
         if (needsInfoOn && !r.needsInfo) return false;
+        if (myTeamsOn && !reportTeamIds(r).some((id) => myTeamIds.has(id))) return false;
+        if (teamFilter.size > 0 && !teamKeys(r).some((k) => teamFilter.has(k))) return false;
         if (filter.projects.size === 0) return true;
-        const key = r.projectId && projectById.has(r.projectId) ? r.projectId : NO_PROJECT;
-        return filter.projects.has(key);
+        return projectKeys(r).some((k) => filter.projects.has(k));
       }),
-    [ofType, filter.mine, filter.projects, me, projectById, needsInfoOn]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ofType, filter.mine, filter.projects, me, projectById, teamById, needsInfoOn, myTeamsOn, myTeamIds, teamFilter]
   );
+  // A report counts once under each of its projects (and teams).
   const projectCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const r of ofType) {
-      const key = r.projectId && projectById.has(r.projectId) ? r.projectId : NO_PROJECT;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
+    for (const r of ofType) for (const key of projectKeys(r)) counts.set(key, (counts.get(key) ?? 0) + 1);
     return counts;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ofType, projectById]);
+  const teamCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of ofType) for (const key of teamKeys(r)) counts.set(key, (counts.get(key) ?? 0) + 1);
+    return counts;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ofType, teamById]);
 
-  const laneOf = (r: Report) =>
-    !filter.grouped ? ALL_LANE : r.projectId && projectById.has(r.projectId) ? r.projectId : NO_PROJECT;
+  /** The rows a report shows in: every project it has when grouped. */
+  const lanesOf = (r: Report) => (!filter.grouped ? [ALL_LANE] : projectKeys(r));
 
   // Rows of the board: one per project when grouped (in project order), else one.
   const lanes = useMemo((): Lane[] => {
@@ -374,19 +447,19 @@ export function ReportBoardView({
     const rows: Lane[] = projects
       .filter((p) => picked(p.id))
       .map((p) => ({ key: p.id, name: p.name, color: p.color, isPublic: p.isPublic }));
-    if (picked(NO_PROJECT) && (shown.some((r) => laneOf(r) === NO_PROJECT) || rows.length === 0)) {
+    if (picked(NO_PROJECT) && (shown.some((r) => lanesOf(r).includes(NO_PROJECT)) || rows.length === 0)) {
       rows.push({ key: NO_PROJECT, name: "No project", color: "" });
     }
     return rows;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter.grouped, filter.projects, projects, shown]);
 
-  // Column contents ("<lane>|<status>" -> ids), in manual order.
+  // Column contents ("<lane>|<status>" -> "<lane>~<report id>" keys), in manual order.
   const layout = useMemo(() => {
     const sorted = [...shown].sort((a, b) => (a.sortOrder < b.sortOrder ? -1 : a.sortOrder > b.sortOrder ? 1 : 0));
     const out: Record<string, string[]> = {};
     for (const lane of lanes) for (const s of REPORT_STATUSES) out[`${lane.key}|${s}`] = [];
-    for (const r of sorted) out[`${laneOf(r)}|${r.status}`]?.push(r.id);
+    for (const r of sorted) for (const lane of lanesOf(r)) out[`${lane}|${r.status}`]?.push(itemKey(lane, r.id));
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, lanes]);
@@ -435,7 +508,8 @@ export function ReportBoardView({
     const id = String(active.id);
     const from = columnOf(id, l);
     const to = columnOf(String(over.id), l);
-    if (!from || !to || from === to) return;
+    // A card moves between stages of its own row only: dragging never changes its projects.
+    if (!from || !to || from === to || laneOfColumn(from) !== laneOfColumn(to)) return;
     const target = (l[to] ?? []).filter((x) => x !== id);
     let index = target.length;
     const overId = String(over.id);
@@ -480,14 +554,14 @@ export function ReportBoardView({
     setPreview({ ...l, [column]: ids });
     clearTimerRef.current = window.setTimeout(() => setPreview(null), 2500);
     const i = ids.indexOf(id);
-    const sortOrder = midpointOrder(byId.get(ids[i - 1] ?? "")?.sortOrder ?? null, byId.get(ids[i + 1] ?? "")?.sortOrder ?? null);
+    const neighbour = (key: string | undefined) => (key ? byId.get(reportIdOf(key))?.sortOrder ?? null : null);
+    const sortOrder = midpointOrder(neighbour(ids[i - 1]), neighbour(ids[i + 1]));
     haptic(fromColumn !== column ? "medium" : "light");
-    const [toLane, toStatus] = column.split("|") as [string, ReportStatus];
-    const [fromLane, fromStatus] = (fromColumn ?? "|").split("|");
-    onMove(id, {
+    const toStatus = column.split("|")[1] as ReportStatus;
+    const fromStatus = (fromColumn ?? "|").split("|")[1];
+    onMove(reportIdOf(id), {
       sortOrder,
       ...(toStatus !== fromStatus ? { status: toStatus } : {}),
-      ...(filter.grouped && toLane !== fromLane ? { project: toLane === NO_PROJECT ? null : toLane } : {}),
     });
   };
 
@@ -496,16 +570,19 @@ export function ReportBoardView({
     setPreview(null);
   };
 
-  const active = activeId ? byId.get(activeId) : undefined;
+  const active = activeId ? byId.get(reportIdOf(activeId)) : undefined;
   const label = REPORT_TYPE_LABELS[type];
-  const filtering = filter.mine || needsInfoOn || filter.projects.size > 0;
-  const toggleProject = (key: string) => {
-    const next = new Set(filter.projects);
+  const filtering = filter.mine || needsInfoOn || myTeamsOn || filter.projects.size > 0 || teamFilter.size > 0;
+  const toggleIn = (set: Set<string>, key: string) => {
+    const next = new Set(set);
     if (next.has(key)) next.delete(key);
     else next.add(key);
     haptic("light");
-    filter.save({ projects: next });
+    return next;
   };
+  const toggleProject = (key: string) => filter.save({ projects: toggleIn(filter.projects, key) });
+  const toggleTeam = (key: string) => filter.save({ teams: toggleIn(teamFilter, key) });
+  const cardProjects = (r: Report) => reportProjectIds(r).flatMap((id) => projectById.get(id) ?? []);
 
   const snapHaptic = useSnapHaptic<HTMLDivElement>();
 
@@ -560,7 +637,7 @@ export function ReportBoardView({
               data-haptic
               onClick={() => {
                 haptic("light");
-                filter.save({ projects: new Set(), mine: false, needsInfo: false });
+                filter.save({ projects: new Set(), teams: new Set(), mine: false, myTeams: false, needsInfo: false });
               }}
               title="Show every report"
               className={cn(chip, !filtering ? "bg-[var(--text-primary)] text-[var(--bg-canvas)]" : chipOff)}
@@ -579,6 +656,22 @@ export function ReportBoardView({
             >
               Assigned to me
             </button>
+            {myTeamIds.size > 0 && (
+              <button
+                type="button"
+                aria-pressed={myTeamsOn}
+                data-haptic
+                onClick={() => {
+                  haptic("light");
+                  filter.save({ myTeams: !myTeamsOn });
+                }}
+                title="Only reports tagged with a team you're in"
+                className={cn(chip, myTeamsOn ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]" : chipOff)}
+              >
+                <Users className="w-3.5 h-3.5" strokeWidth={1.75} />
+                My teams
+              </button>
+            )}
             {needsInfoCount > 0 && (
               <button
                 type="button"
@@ -604,7 +697,7 @@ export function ReportBoardView({
                 haptic("light");
                 filter.save({ grouped: !filter.grouped });
               }}
-              title="One row per project. Drag a card to another row to move it to that project."
+              title="One row per project. A report in several projects shows in each of their rows."
               className={cn(chip, filter.grouped ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]" : chipOff)}
             >
               <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -647,6 +740,46 @@ export function ReportBoardView({
                 )}
               >
                 No project <span className="tabular-nums opacity-60">{projectCounts.get(NO_PROJECT)}</span>
+              </button>
+            )}
+            {teams.length > 0 && <span aria-hidden className="shrink-0 w-px h-4 bg-[var(--border-hairline)] mx-0.5" />}
+            {teams.map((t) => {
+              const on = teamFilter.has(t.id);
+              const count = teamCounts.get(t.id) ?? 0;
+              if (!on && count === 0) return null;
+              const color = cssColor(t.color);
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={on}
+                  data-haptic
+                  onClick={() => toggleTeam(t.id)}
+                  title={`Team: ${t.name}`}
+                  className={cn(chip, !on && chipOff)}
+                  style={on ? { color, backgroundColor: `color-mix(in srgb, ${color} 16%, transparent)` } : undefined}
+                >
+                  <Users className="w-3.5 h-3.5" strokeWidth={1.75} style={{ color }} />
+                  {t.name}
+                  <span className="tabular-nums opacity-60">{count}</span>
+                </button>
+              );
+            })}
+            {teams.length > 0 && (teamCounts.get(NO_TEAM) ?? 0) > 0 && (
+              <button
+                type="button"
+                aria-pressed={teamFilter.has(NO_TEAM)}
+                data-haptic
+                onClick={() => toggleTeam(NO_TEAM)}
+                title="Reports no team has picked up yet"
+                className={cn(
+                  chip,
+                  teamFilter.has(NO_TEAM)
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
+                    : chipOff
+                )}
+              >
+                No team <span className="tabular-nums opacity-60">{teamCounts.get(NO_TEAM)}</span>
               </button>
             )}
           </div>
@@ -697,16 +830,18 @@ export function ReportBoardView({
                       const ids = columns[container] ?? [];
                       return (
                         <Column key={container} container={container} status={status} ids={ids} compact={filter.grouped}>
-                          {ids.map((id) => {
-                            const report = byId.get(id);
+                          {ids.map((key) => {
+                            const report = byId.get(reportIdOf(key));
                             if (!report) return null;
                             return (
                               <SortableCard
-                                key={id}
+                                key={key}
+                                sortId={key}
                                 report={report}
-                                project={!filter.grouped && report.projectId ? projectById.get(report.projectId) : undefined}
+                                projects={cardProjects(report)}
+                                showProject={!filter.grouped}
                                 users={users}
-                                selected={selectedId === id}
+                                selected={selectedId === report.id}
                                 onOpen={onOpen}
                               />
                             );
@@ -741,7 +876,8 @@ export function ReportBoardView({
                 <div>
                   <ReportCard
                     report={active}
-                    project={active.projectId ? projectById.get(active.projectId) : undefined}
+                    projects={cardProjects(active)}
+                    showProject={!filter.grouped}
                     users={users}
                     lifted
                   />

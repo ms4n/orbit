@@ -28,7 +28,11 @@
     },
     {
       "name": "Projects",
-      "description": "What reports belong to. Public projects feed In the Works."
+      "description": "What reports are about (several per report, the first primary). Public projects feed In the Works."
+    },
+    {
+      "name": "Teams",
+      "description": "Groups who handle reports. Anyone can list them; only the owner changes them. Never public."
     },
     {
       "name": "Users",
@@ -81,7 +85,15 @@
             "schema": {
               "type": "string"
             },
-            "description": "Project id or exact name. Unknown: 400."
+            "description": "Project id or exact name; matches any of a report's projects. Unknown: 400."
+          },
+          {
+            "name": "team",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Team id or exact name, or `none` for reports with no team. Unknown: 400."
           },
           {
             "name": "owner",
@@ -785,7 +797,220 @@
           "Projects"
         ],
         "summary": "Delete a project",
-        "description": "Its reports stay, with no project (so they leave In the Works).",
+        "description": "Its reports stay and keep their other projects, the next one becoming primary (none if it was the only one).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/teams": {
+      "get": {
+        "operationId": "listReportTeams",
+        "tags": [
+          "Teams"
+        ],
+        "summary": "List teams",
+        "responses": {
+          "200": {
+            "description": "All teams, in order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "teams"
+                  ],
+                  "properties": {
+                    "teams": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ReportTeam"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createReportTeam",
+        "tags": [
+          "Teams"
+        ],
+        "summary": "Create a team",
+        "description": "Owner only, signed in to Orbit: 403 for service keys and other people.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTeamRequest"
+              },
+              "example": {
+                "name": "Design",
+                "members": [
+                  "dev@example.com"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "team"
+                  ],
+                  "properties": {
+                    "team": {
+                      "$ref": "#/components/schemas/ReportTeam"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/teams/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "description": "Team id (not name)."
+        }
+      ],
+      "patch": {
+        "operationId": "updateReportTeam",
+        "tags": [
+          "Teams"
+        ],
+        "summary": "Update a team",
+        "description": "Owner only, signed in to Orbit: 403 for service keys and other people.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTeamRequest"
+              },
+              "example": {
+                "name": "Product design"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated team.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "team"
+                  ],
+                  "properties": {
+                    "team": {
+                      "$ref": "#/components/schemas/ReportTeam"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteReportTeam",
+        "tags": [
+          "Teams"
+        ],
+        "summary": "Delete a team",
+        "description": "Owner only, signed in to Orbit: 403 for service keys and other people. Its reports stay, without it.",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -1563,6 +1788,8 @@
           "status",
           "priority",
           "projectId",
+          "projectIds",
+          "teamIds",
           "owners",
           "reporter",
           "source",
@@ -1617,7 +1844,24 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "The primary project: projectIds[0], or null. Kept for older clients."
+          },
+          "projectIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Every project it is about, in order; the first is the primary one."
+          },
+          "teamIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The teams that handle it, in team order."
           },
           "owners": {
             "type": "array",
@@ -1756,6 +2000,43 @@
           }
         }
       },
+      "ReportTeam": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "color",
+          "sortOrder",
+          "members"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "Unique in any case."
+          },
+          "color": {
+            "type": "string",
+            "description": "CSS color, e.g. `#8E8E93`."
+          },
+          "sortOrder": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "email"
+            },
+            "description": "Lowercased emails, sorted."
+          }
+        },
+        "description": "A group of people who handle reports. Never public."
+      },
       "ReportUser": {
         "type": "object",
         "required": [
@@ -1776,6 +2057,7 @@
         "required": [
           "reports",
           "projects",
+          "teams",
           "users"
         ],
         "properties": {
@@ -1789,6 +2071,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ReportProject"
+            }
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportTeam"
             }
           },
           "users": {
@@ -1864,7 +2152,27 @@
             ],
             "minLength": 1,
             "maxLength": 120,
-            "description": "Project id, or its exact name (any case). Unknown: 400 listing the valid names."
+            "description": "Project id, or its exact name (any case). With `projects`, it becomes the primary one. Unknown: 400 listing the valid names."
+          },
+          "projects": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "description": "Project ids or names, the first being the primary one. Unknown: 400."
+          },
+          "teams": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "description": "Team ids or names. Unknown: 400."
           },
           "owners": {
             "type": "array",
@@ -1953,7 +2261,27 @@
             ],
             "minLength": 1,
             "maxLength": 120,
-            "description": "Project id or exact name; null removes it. A service key moving a report into a public project makes it arrive hidden."
+            "description": "Project id or exact name. Without `projects`: replaces the primary project and keeps the others (one already on the report moves to first); null removes only the primary project, and the next one (if any) becomes primary; to remove every project send projects: []. A service key moving a report into a public project makes it arrive hidden."
+          },
+          "projects": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "description": "The exact list of projects, the first being the primary one. [] clears it."
+          },
+          "teams": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "description": "The exact list of teams. [] clears it."
           },
           "owners": {
             "type": "array",
@@ -2061,6 +2389,60 @@
           }
         }
       },
+      "CreateTeamRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "color": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "members": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "format": "email"
+            },
+            "description": "Emails from GET /users. Unknown: 400."
+          }
+        }
+      },
+      "UpdateTeamRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "color": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "members": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "format": "email"
+            },
+            "description": "The exact list. Emails from GET /users. Unknown: 400."
+          },
+          "sortOrder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        }
+      },
       "FileUploadJson": {
         "type": "object",
         "required": [
@@ -2156,7 +2538,7 @@
       },
       "PublicReport": {
         "type": "object",
-        "description": "What In the Works shows: no id, owners, reporter, source or createdBy; emails masked.",
+        "description": "What In the Works shows: no id, owners, reporter, source, createdBy, teams or private projects; emails masked.",
         "required": [
           "number",
           "type",
@@ -2165,6 +2547,7 @@
           "status",
           "priority",
           "project",
+          "projects",
           "createdAt",
           "updatedAt",
           "pinnedPageId",
@@ -2218,7 +2601,27 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "Its first public project."
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "color"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "color": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "All of its public projects, in order."
           },
           "createdAt": {
             "type": "string",
@@ -2308,12 +2711,24 @@
           },
           "previous": {
             "type": "object",
-            "description": "For status_changed and owners_changed: the value before.",
+            "description": "For status_changed and owners_changed: the value before. On report.updated, projectIds and teamIds before, when either changed.",
             "properties": {
               "status": {
                 "$ref": "#/components/schemas/ReportStatus"
               },
               "owners": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "projectIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "teamIds": {
                 "type": "array",
                 "items": {
                   "type": "string"

@@ -27,7 +27,8 @@ Orbit keeps one shared board of **reports**, seen by everyone who can sign in to
 | --- | --- |
 | Stage (`status`) | `new`, `in_progress` or `done`. Each change is recorded on the report's `timeline`. |
 | Number | A running number shown as `#42`. Never reused, even after a delete. |
-| Project | What the report belongs to (for example "Storefront"). Optional. A project marked public feeds **In the Works**, the public board. |
+| Projects | What the report is about (for example "Storefront"). Optional; a report can have several, the first being its primary one. A project marked public feeds **In the Works**, the public board. |
+| Teams | Groups of people who handle reports (for example "Design"). Optional, any number per report, independent of projects. Never public. |
 | Owners | Orbit users (by email) responsible for it. Pick them from `GET /users`. |
 | Priority | `low`, `medium`, `high`, `urgent`, or `null`. |
 | Body (Overview) | The main markdown text, shown as the **Overview** tab. |
@@ -59,7 +60,7 @@ To rotate a key, generate a new one, deploy it, then revoke the old one in **Set
 
 - Send JSON with `Content-Type: application/json`. Without that header the body is ignored and you get `400 type: Required; title: Required`.
 - Unknown fields are ignored silently, so check spelling: `pinnedPage` on create, `pinnedPageId` on update.
-- In `PATCH` requests only the fields you send change. `null` clears a nullable field (`priority`, `project`, `reporter`, `pinnedPageId`).
+- In `PATCH` requests only the fields you send change. `null` clears a nullable field (`priority`, `reporter`, `pinnedPageId`); `project: null` removes the primary project (see [Update a report](#update-a-report)). Lists (`projects`, `teams`, `owners`) are replaced whole.
 
 ### IDs and numbers
 
@@ -67,7 +68,7 @@ Anywhere a path says `{ref}` you can pass either the report's `id` (a UUID) or i
 
 Tabs (`{pageId}`) take the tab's `id` or its exact title in any case, URL-encoded: `/api/v1/reports/42/pages/Fix%20notes`.
 
-Projects in request bodies (`project`) and filters take the project's `id` or its exact name in any case. Project paths (`/projects/{id}`) take the id only.
+Projects and teams in request bodies (`project`, `projects`, `teams`) and filters take the `id` or the exact name in any case. Project and team paths (`/projects/{id}`, `/teams/{id}`) take the id only.
 
 ### Timestamps
 
@@ -99,18 +100,18 @@ Every error is JSON with one readable line:
 { "error": "title: String must contain at least 1 character(s); owners.0: Invalid email" }
 ```
 
-Validation errors list each problem as `field: problem`, joined with `; `. Messages name the valid choices where they can (unknown project, owner or tab title), so an AI caller can fix its request and retry.
+Validation errors list each problem as `field: problem`, joined with `; `. Messages name the valid choices where they can (unknown project, team, owner or tab title), so an AI caller can fix its request and retry.
 
 | Status | Meaning |
 | --- | --- |
 | `200` | OK. |
 | `201` | Created. |
 | `204` | Deleted (no body). |
-| `400` | Invalid body or filter (including a body that isn't valid JSON); unknown project, owner or tab title; bad base64. |
+| `400` | Invalid body or filter (including a body that isn't valid JSON); unknown project, team, owner or tab title; bad base64. |
 | `401` | Missing, invalid or revoked key. |
 | `403` | The key lacks the scope, or the action is reserved for a signed-in person or the owner (see [Visibility](#visibility-what-is-public)). |
-| `404` | No such report, tab, project or file. |
-| `409` | A project with that name already exists, or the `X-Idempotency-Key` was already used for a different request. |
+| `404` | No such report, tab, project, team or file. |
+| `409` | A project or team with that name already exists, or the `X-Idempotency-Key` was already used for a different request. |
 | `413` | Request body or file too large. |
 | `415` | File type not allowed, or its bytes don't match the declared type. |
 | `501` | File uploads are not configured on this server. |
@@ -129,7 +130,9 @@ Validation errors list each problem as `field: problem`, joined with `; `. Messa
 | `owners` | 20 emails |
 | `reporter` | 120 characters |
 | `source` | 40 characters |
-| `project` (reference) | 120 characters; project names are up to 80 |
+| `project` (reference) | 120 characters; project and team names are up to 80 |
+| `projects`, `teams` | 20 references each |
+| Team `members` | 100 emails |
 | Uploaded file | 10 MB; PNG, JPEG, GIF, WebP or PDF |
 
 The character limits are per field; the whole request must still fit in the body limit. A create with many long tabs can reach 256 KB before any field limit, so put very long logs in a file or trim them.
@@ -161,6 +164,10 @@ export ORBIT_KEY=orb_your_key_here
 | `POST` | `/api/v1/reports/projects` | write | [Create a project](#create-a-project) |
 | `PATCH` | `/api/v1/reports/projects/{id}` | write | [Update a project](#update-or-delete-a-project) |
 | `DELETE` | `/api/v1/reports/projects/{id}` | write | [Delete a project](#update-or-delete-a-project) |
+| `GET` | `/api/v1/reports/teams` | read | [List teams](#teams) |
+| `POST` | `/api/v1/reports/teams` | owner only | [Create a team](#teams) |
+| `PATCH` | `/api/v1/reports/teams/{id}` | owner only | [Update a team](#teams) |
+| `DELETE` | `/api/v1/reports/teams/{id}` | owner only | [Delete a team](#teams) |
 | `GET` | `/api/v1/reports/users` | read | [List users](#list-users) |
 | `POST` | `/api/v1/reports/files` | write | [Upload a screenshot](#upload-a-screenshot) |
 | `GET` | `/api/v1/reports/files/{id}/{name}` | read | Download an uploaded file |
@@ -183,6 +190,8 @@ export ORBIT_KEY=orb_your_key_here
   "status": "in_progress",
   "priority": "high",
   "projectId": "3f1c2a9e-5b7d-4e8a-9c0f-1a2b3c4d5e6f",
+  "projectIds": ["3f1c2a9e-5b7d-4e8a-9c0f-1a2b3c4d5e6f"],
+  "teamIds": [],
   "owners": ["dev@example.com"],
   "reporter": "Storefront crash handler",
   "source": "api",
@@ -214,9 +223,12 @@ export ORBIT_KEY=orb_your_key_here
 
 | Field | Notes |
 | --- | --- |
+| `projectIds` | Every project, in order; the first is the primary one. |
+| `projectId` | The primary project: `projectIds[0]`, or `null`. Kept for older clients. |
+| `teamIds` | The teams that handle it, in team order. |
 | `owners` | Lowercased emails, sorted. |
 | `source` | Defaults to `api` for service keys and `mcp` over MCP, unless you send one. |
-| `hiddenFromPublic` | Keeps the report off In the Works even when its project is public. |
+| `hiddenFromPublic` | Keeps the report off In the Works even when a project of it is public. |
 | `pinnedPageId` | The tab opened first. `null` means the Overview. |
 | `sortOrder` | Order within its board column; lower sorts first. |
 | `statusChangedAt` | When it last changed stage (or was created). |
@@ -233,13 +245,14 @@ Optional filters, combined with AND:
 | --- | --- |
 | `type` | `bug` or `feature` |
 | `status` | `new`, `in_progress` or `done` |
-| `project` | Project id or exact name (unknown: `400` listing the names) |
+| `project` | Project id or exact name (unknown: `400` listing the names). Matches any of a report's projects. |
+| `team` | Team id or exact name, or `none` for reports with no team |
 | `owner` | An owner's email |
 
-Returns every matching report (there is no paging; the board is small), sorted by board order and then newest number first, together with all projects and users:
+Returns every matching report (there is no paging; the board is small), sorted by board order and then newest number first, together with all projects, teams and users:
 
 ```json
-{ "reports": [ { "...": "report objects" } ], "projects": [ ... ], "users": [ ... ] }
+{ "reports": [ { "...": "report objects" } ], "projects": [ ... ], "teams": [ ... ], "users": [ ... ] }
 ```
 
 ```bash
@@ -260,7 +273,9 @@ There is no full-text search parameter. To search, list with filters and match t
 | `body` | string | no | Markdown for the Overview. Default `""`. |
 | `status` | stage | no | Default `new`. |
 | `priority` | priority or `null` | no | |
-| `project` | string or `null` | no | Project id or exact name. |
+| `project` | string or `null` | no | Project id or exact name. With `projects`, it becomes the primary one. |
+| `projects` | string[] | no | Project ids or names, the first being the primary one. |
+| `teams` | string[] | no | Team ids or names. |
 | `owners` | string[] | no | Emails from `GET /users`. Unknown emails: `400`. |
 | `reporter` | string or `null` | no | Who reported it. |
 | `source` | string or `null` | no | Which tool filed it, e.g. `sentry`, `claude`. |
@@ -268,7 +283,7 @@ There is no full-text search parameter. To search, list with filters and match t
 | `pages` | `{ title, body }[]` | no | Up to 10 extra tabs, created in the same transaction. Titles 1 to 60 characters, unique (case-insensitive). Always private. |
 | `pinnedPage` | string | no | Title of one of `pages` to open first, or `"overview"` (the default). |
 
-A new report goes to the top of its column. In a public project a report created with a service key is public at once unless you send `"hiddenFromPublic": true` (see [Visibility](#visibility-what-is-public)).
+Unknown projects or teams answer `400` listing the names. A new report goes to the top of its column. In a public project a report created with a service key is public at once unless you send `"hiddenFromPublic": true` (see [Visibility](#visibility-what-is-public)).
 
 ```bash
 curl -s -X POST "$ORBIT_URL/api/v1/reports" \
@@ -303,7 +318,9 @@ curl -s "$ORBIT_URL/api/v1/reports/42" -H "Authorization: Bearer $ORBIT_KEY"
 | `type`, `title`, `body` | `body` replaces the whole Overview. |
 | `status` | A real change appends to `timeline`, sets `statusChangedAt` and moves the report to the top of its new column (unless you also send `sortOrder`). |
 | `priority` | Or `null`. |
-| `project` | Project id or exact name; `null` removes it. A service key moving a report into a public project makes it arrive hidden. |
+| `projects` | The exact list, the first being the primary one. `[]` clears it. |
+| `project` | Without `projects`: replaces the primary project and keeps the others (one already on the report moves to first); `null` removes only the primary project, and the next one (if any) becomes primary; to remove every project send `"projects": []`. A service key moving a report into a public project makes it arrive hidden. |
+| `teams` | The exact list. `[]` clears it. |
 | `owners` | Replaces the whole list. `[]` clears it. |
 | `reporter` | Or `null`. |
 | `hiddenFromPublic` | Service keys may set `true`. Setting `false` on a hidden report answers `403`. |
@@ -386,7 +403,7 @@ curl -s -X POST "$ORBIT_URL/api/v1/reports/projects" \
 
 ### Update or delete a project
 
-`PATCH /api/v1/reports/projects/{id}` takes `name`, `color`, `sortOrder` (and `isPublic`, owner only) and returns `{ "project": { ... } }`. `DELETE /api/v1/reports/projects/{id}` returns `204`; its reports stay, with no project. Both take the project id, not the name.
+`PATCH /api/v1/reports/projects/{id}` takes `name`, `color`, `sortOrder` (and `isPublic`, owner only) and returns `{ "project": { ... } }`. `DELETE /api/v1/reports/projects/{id}` returns `204`; its reports stay and keep their other projects, the next one becoming primary (none if it was the only one). Both take the project id, not the name.
 
 ```bash
 curl -s -X PATCH "$ORBIT_URL/api/v1/reports/projects/$PROJECT_ID" \
@@ -394,6 +411,18 @@ curl -s -X PATCH "$ORBIT_URL/api/v1/reports/projects/$PROJECT_ID" \
   -H "Content-Type: application/json" \
   -d '{"name":"Storefront web"}'
 ```
+
+### Teams
+
+`GET /api/v1/reports/teams` returns `{ "teams": [ { "id", "name", "color", "sortOrder", "members" } ] }`; `members` are lowercased emails, sorted. Anyone with read access can list teams and tag reports with them.
+
+Only the owner, signed in to Orbit, changes teams; service keys and other people get `403`.
+
+- `POST /api/v1/reports/teams` with `{ "name", "color"?, "members"? }` returns `201 { "team": { ... } }`.
+- `PATCH /api/v1/reports/teams/{id}` takes `name`, `color`, `members` (the exact list) and `sortOrder`, and returns `{ "team": { ... } }`.
+- `DELETE /api/v1/reports/teams/{id}` returns `204`; its reports stay, without it.
+
+Names are unique in any case (`409`). Members you add must be emails from `GET /users` (unknown: `400`); someone already on a team who has since left Orbit can stay on it or be removed.
 
 ### List users
 
@@ -464,7 +493,7 @@ No key needed. These show only what [Visibility](#visibility-what-is-public) all
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/public/reports` | `{ "reports": [...], "projects": [{ "name", "color" }] }`, cached 60 s. Each report has `number`, `type`, `title`, `body`, `status`, `priority`, `project`, `createdAt`, `updatedAt`, `timeline`, `pinnedPageId` and its public `pages`. |
+| `GET /api/public/reports` | `{ "reports": [...], "projects": [{ "name", "color" }] }`, cached 60 s. Each report has `number`, `type`, `title`, `body`, `status`, `priority`, `project` (its first public project), `projects` (all its public ones), `createdAt`, `updatedAt`, `timeline`, `pinnedPageId` and its public `pages`. |
 | `GET /api/public/report-files/{id}/{name}` | A screenshot, only while a public report or public tab links to it. |
 | `https://orbit.liwip.com/board` | In the Works, the public board (web page). |
 | `https://orbit.liwip.com/r/<number>` | The share link for one public report (web page). |
@@ -475,12 +504,12 @@ curl -s "$ORBIT_URL/api/public/reports"
 
 ## Visibility: what is public
 
-Nothing is public unless its project is marked public, and only the Orbit owner, signed in, can mark a project public.
+Nothing is public unless one of its projects is marked public (a report with several is public if any of them is), and only the Orbit owner, signed in, can mark a project public.
 
 | Situation | Signed-in person (Orbit app) | Service key or MCP |
 | --- | --- | --- |
 | Create a report in a public project | Private by default (hidden from In the Works) | Public at once, unless sent with `"hiddenFromPublic": true` |
-| Create a report in a private project or no project | Never public | Never public |
+| Create a report in private projects only, or no project | Never public | Never public |
 | Make a hidden report public (`hiddenFromPublic: false`) | Allowed | `403` |
 | Hide a report (`hiddenFromPublic: true`) | Allowed | Allowed |
 | Move a report into a public project | Keeps its hidden flag | Arrives hidden |
@@ -493,7 +522,7 @@ What a public report shows:
 
 | Shown | Never shown |
 | --- | --- |
-| Number, type, title, body, stage, priority, project name and color, created and updated times, timeline, public tabs, the pinned tab if it is public | Report id, owners, reporter, source, `createdBy`, private tabs, any email address |
+| Number, type, title, body, stage, priority, names and colors of its public projects, created and updated times, timeline, public tabs, the pinned tab if it is public | Report id, private projects, teams, owners, reporter, source, `createdBy`, private tabs, any email address |
 
 Email addresses in the title, body and public tabs are masked: `@jane@example.com` (a mention) shows as `@jane`, any other address as `[email hidden]`. Screenshot links are rewritten to the public file route.
 
@@ -508,7 +537,7 @@ The Orbit owner can set one webhook URL (https only) and its secret in **Setting
 | `report.created` | A report was created. |
 | `report.status_changed` | Its stage changed. `previous.status` holds the old stage. |
 | `report.owners_changed` | Its owners changed. `previous.owners` holds the old list. |
-| `report.updated` | Type, title, body, priority, project, reporter, hidden flag or pinned tab changed, or a tab was added, changed or deleted. A pure reorder (`sortOrder` only) sends nothing. |
+| `report.updated` | Type, title, body, priority, projects, teams, reporter, hidden flag or pinned tab changed, or a tab was added, changed or deleted. A pure reorder (`sortOrder` only) sends nothing. When projects or teams changed, `previous.projectIds` and `previous.teamIds` hold the old lists. |
 | `report.deleted` | A report was deleted. `report` is its last state. |
 
 One `PATCH` can send several events, in this order: `status_changed`, `owners_changed`, `updated`.
@@ -598,6 +627,8 @@ AI clients that speak MCP (Claude, ChatGPT, Cursor) can use the same service key
 | `add_report_page` | write | Add a tab: `report`, `title`, `body` |
 | `update_report_page` | write | Change a tab: `report`, `page` (id or title), `title`, `body` |
 | `list_report_projects` | read | Projects to file under |
+
+The MCP tools take one `project` and never set teams. Use the REST API for several projects or for teams.
 | `list_report_users` | read | People to assign |
 
 MCP cannot delete reports or tabs, upload files, pin a tab or hide a report; use REST for those. Reports filed over MCP get `source: "mcp"` unless the tool call sends one.

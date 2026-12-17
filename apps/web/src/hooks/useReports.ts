@@ -1,9 +1,43 @@
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Report, ReportPage, ReportsPayload, UpdateReportInput, UpdateReportPageInput } from "@orbit/shared";
+import {
+  reportProjectIds,
+  reportTeamIds,
+  type Report,
+  type ReportPage,
+  type ReportTeam,
+  type ReportsPayload,
+  type UpdateReportInput,
+  type UpdateReportPageInput,
+} from "@orbit/shared";
 import { reportsApi } from "../lib/reportsApi";
 
 export const REPORTS_KEY = ["orbit", "reports"] as const;
+const EMPTY_TEAMS: ReportTeam[] = [];
+
+/**
+ * Writes to one report (or team) go out one after another: pickers send
+ * whole lists, so two quick clicks must not reach the server out of order.
+ */
+const queues = new Map<string, { tail: Promise<unknown>; pending: number }>();
+
+function serial<T>(key: string, send: () => Promise<T>): Promise<T> {
+  const q = queues.get(key) ?? { tail: Promise.resolve(), pending: 0 };
+  queues.set(key, q);
+  q.pending += 1;
+  const run = q.tail.catch(() => {}).then(send);
+  q.tail = run.finally(() => {
+    q.pending -= 1;
+    if (q.pending === 0) queues.delete(key);
+  });
+  return run;
+}
+
+/**
+ * Another write to this report or team is still queued: its answer is the one
+ * to keep. (A finished write has left the count before its onSuccess runs.)
+ */
+const busy = (key: string) => (queues.get(key)?.pending ?? 0) > 0;
 
 /** Teammates and their AIs change reports too: look again this often while Orbit is open. */
 const REFRESH_MS = 30_000;
@@ -43,16 +77,34 @@ export function useReports(enabled = true) {
   });
 
   const updateReport = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: UpdateReportInput }) => reportsApi.update(id, data),
+    mutationFn: ({ id, data }: { id: string; data: UpdateReportInput }) =>
+      serial(`report:${id}`, () => {
+        // Lists go out as they are now (the latest clicks included), not as they were when queued.
+        const current = qc.getQueryData<ReportsPayload>(REPORTS_KEY)?.reports.find((r) => r.id === id);
+        const latest = { ...data };
+        if (current && latest.projects !== undefined && latest.project === undefined) latest.projects = reportProjectIds(current);
+        if (current && latest.teams !== undefined) latest.teams = reportTeamIds(current);
+        return reportsApi.update(id, latest);
+      }),
     onMutate: async ({ id, data }) => {
       await qc.cancelQueries({ queryKey: REPORTS_KEY });
       const prev = patchCache((d) => ({
         ...d,
         reports: d.reports.map((r) => {
           if (r.id !== id) return r;
-          const { project, ...rest } = data;
+          const { project, projects, teams, ...rest } = data;
           const next: Report = { ...r, ...rest } as Report;
-          if (project !== undefined) next.projectId = project;
+          const had = reportProjectIds(r);
+          // Same rules as the server: `projects` is the list, `project` alone swaps the primary.
+          let ids: string[] | undefined;
+          if (projects !== undefined) ids = project ? [project, ...projects.filter((p) => p !== project)] : projects;
+          else if (project === null) ids = had.slice(1);
+          else if (project !== undefined) ids = had.includes(project) ? [project, ...had.filter((p) => p !== project)] : [project, ...had.slice(1)];
+          if (ids) {
+            next.projectIds = [...new Set(ids)];
+            next.projectId = next.projectIds[0] ?? null;
+          }
+          if (teams !== undefined) next.teamIds = teams;
           if (data.status && data.status !== r.status) next.statusChangedAt = new Date().toISOString();
           return next;
         }),
@@ -62,6 +114,8 @@ export function useReports(enabled = true) {
     onError: rollback,
     // Body edits come back as one report; anything else may move others too.
     onSuccess: ({ report }, vars) => {
+      // A later write to it is on its way: don't put this older answer over it.
+      if (busy(`report:${vars.id}`)) return;
       replaceReport(report);
       if (Object.keys(vars.data).some((k) => k !== "body" && k !== "title")) void refresh();
     },
@@ -138,7 +192,39 @@ export function useReports(enabled = true) {
       prev: patchCache((d) => ({
         ...d,
         projects: d.projects.filter((p) => p.id !== id),
-        reports: d.reports.map((r) => (r.projectId === id ? { ...r, projectId: null } : r)),
+        reports: d.reports.map((r) => {
+          const projectIds = reportProjectIds(r).filter((p) => p !== id);
+          return { ...r, projectIds, projectId: projectIds[0] ?? null };
+        }),
+      })),
+    }),
+    onError: rollback,
+    onSettled: refresh,
+  });
+
+  // Teams: the owner account only (the server says no to anyone else).
+  const createTeam = useMutation({ mutationFn: reportsApi.createTeam, onSettled: refresh });
+  const updateTeam = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: Parameters<typeof reportsApi.updateTeam>[1] }) =>
+      serial(`team:${id}`, () => {
+        const current = qc.getQueryData<ReportsPayload>(REPORTS_KEY)?.teams?.find((t) => t.id === id);
+        return reportsApi.updateTeam(id, current && data.members !== undefined ? { ...data, members: current.members } : data);
+      }),
+    onMutate: async ({ id, data }) => ({
+      prev: patchCache((d) => ({ ...d, teams: (d.teams ?? []).map((t) => (t.id === id ? { ...t, ...data } : t)) })),
+    }),
+    onError: rollback,
+    onSettled: (_data, _err, vars) => {
+      if (!busy(`team:${vars.id}`)) void refresh();
+    },
+  });
+  const deleteTeam = useMutation({
+    mutationFn: (id: string) => reportsApi.deleteTeam(id),
+    onMutate: async (id) => ({
+      prev: patchCache((d) => ({
+        ...d,
+        teams: (d.teams ?? []).filter((t) => t.id !== id),
+        reports: d.reports.map((r) => ({ ...r, teamIds: reportTeamIds(r).filter((t) => t !== id) })),
       })),
     }),
     onError: rollback,
@@ -156,6 +242,7 @@ export function useReports(enabled = true) {
     query,
     reports: data?.reports ?? [],
     projects: data?.projects ?? [],
+    teams: data?.teams ?? EMPTY_TEAMS,
     users: data?.users ?? [],
     newCounts,
     createReport,
@@ -167,5 +254,8 @@ export function useReports(enabled = true) {
     createProject,
     updateProject,
     deleteProject,
+    createTeam,
+    updateTeam,
+    deleteTeam,
   };
 }
