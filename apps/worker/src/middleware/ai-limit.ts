@@ -11,10 +11,11 @@ import type { AppBindings } from "../env";
  * burst limit (in memory, per minute) and a daily cap (counted in Postgres,
  * so a restart doesn't reset it; days are UTC). The Orbit owner gets a much
  * higher tier. Members also share one daily cap per feature, so a handful of
- * accounts can't add up to a runaway bill. API tokens (integrations such as
- * the product MCP on /similar) get their own tier, keyed per token.
+ * accounts can't add up to a runaway bill. API tokens count against the
+ * account that made them: the owner's get the token tier, a member's the
+ * member tier.
  */
-export type AiFeature = "assistant" | "live" | "compose" | "transcribe" | "categories" | "similar";
+export type AiFeature = "assistant" | "live" | "compose" | "transcribe" | "categories" | "autosort" | "similar";
 export type AiTier = "member" | "owner" | "token";
 
 export interface AiLimit {
@@ -66,6 +67,13 @@ export const AI_LIMITS: Record<AiFeature, FeatureLimits> = {
     member: { perMinute: 2, perDay: 10 },
     owner: { perMinute: 10, perDay: 100 },
     membersPerDay: 60,
+  },
+  autosort: {
+    // The background category pick on each new task. Over the limit, the task is still saved, just not sorted.
+    label: "auto-sorting new tasks",
+    member: { perMinute: 20, perDay: 300 },
+    owner: { perMinute: 60, perDay: 3000 },
+    membersPerDay: 2000,
   },
   similar: {
     label: "similar report search",
@@ -168,8 +176,13 @@ export interface AiCaller {
 
 /** Who is calling: an API token, the owner, or another signed-in member. */
 export function aiCaller(c: Context<AppBindings>): AiCaller {
-  const tokenId = c.get("apiTokenId");
-  if (tokenId) return { key: `token:${tokenId}`, tier: "token" };
+  if (c.get("apiTokenId")) {
+    // All of an account's tokens share one bucket, so minting more tokens gets no more.
+    // The owner's tokens (integrations such as the product MCP) get the token tier;
+    // a member's tokens get member limits and count toward the members' shared cap.
+    const owner = c.get("apiTokenAccountId") ?? "unknown";
+    return { key: `tokens:${owner}`, tier: owner === OWNER_ACCOUNT_ID ? "token" : "member" };
+  }
   const accountId = c.get("accountId");
   return { key: accountId, tier: accountId === OWNER_ACCOUNT_ID ? "owner" : "member" };
 }
@@ -280,6 +293,17 @@ export async function checkAiLimit(c: Context<AppBindings>, feature: AiFeature):
     return null;
   } catch (err) {
     if (err instanceof AiLimitError) return aiLimitResponse(c, err);
+    throw err;
+  }
+}
+
+/** Counts one use of `feature`; false (and no error) when a limit is used up. For background AI work that can simply be skipped. */
+export async function tryAiLimit(c: Context<AppBindings>, feature: AiFeature): Promise<boolean> {
+  try {
+    await sharedAiLimiter(c.env.DB).check(feature, aiCaller(c));
+    return true;
+  } catch (err) {
+    if (err instanceof AiLimitError) return false;
     throw err;
   }
 }

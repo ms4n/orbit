@@ -97,6 +97,7 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
     const ctx = c as unknown as Context<AppBindings>;
     ctx.set("db", db);
     ctx.set("apiTokenId", found.tokenId);
+    ctx.set("apiTokenAccountId", found.accountId);
     return idempotencyMiddleware(ctx, next);
   }
 

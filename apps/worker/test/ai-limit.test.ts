@@ -16,10 +16,15 @@ import {
   MEMBERS_KEY,
   memoryUsageStore,
   pgUsageStore,
+  aiCaller,
   resetSharedAiLimiter,
+  tryAiLimit,
   utcDay,
   type AiCaller,
 } from "../src/middleware/ai-limit";
+import { capList } from "../src/assistant/prompt";
+import type { Context } from "hono";
+import type { AppBindings } from "../src/env";
 import { createApp } from "../src/app";
 import { createDb, createPool } from "../src/db/client";
 import { runMigrations } from "../src/migrate";
@@ -140,6 +145,46 @@ describe("AiLimiter", () => {
     assert.throws(() => limiter.acquireLive(owner), AiLimitError);
     a();
     b();
+  });
+});
+
+/** Just enough of a Hono context for aiCaller and tryAiLimit. */
+function fakeContext(vars: Record<string, string | undefined>): Context<AppBindings> {
+  return { get: (k: string) => vars[k], env: { DB: null } } as unknown as Context<AppBindings>;
+}
+
+describe("who an AI request counts against", () => {
+  test("a session counts against its account; the owner gets the owner tier", () => {
+    assert.deepEqual(aiCaller(fakeContext({ accountId: "a@example.com" })), { key: "a@example.com", tier: "member" });
+    assert.deepEqual(aiCaller(fakeContext({ accountId: "owner" })), { key: "owner", tier: "owner" });
+  });
+
+  test("API tokens count against the account that made them, all its tokens in one bucket", () => {
+    const t1 = aiCaller(fakeContext({ apiTokenId: "t1", apiTokenAccountId: "a@example.com" }));
+    const t2 = aiCaller(fakeContext({ apiTokenId: "t2", apiTokenAccountId: "a@example.com" }));
+    assert.deepEqual(t1, { key: "tokens:a@example.com", tier: "member" });
+    assert.deepEqual(t2, t1, "minting another token gets no fresh bucket");
+    assert.deepEqual(aiCaller(fakeContext({ apiTokenId: "t3", apiTokenAccountId: "owner" })), { key: "tokens:owner", tier: "token" });
+    assert.equal(aiCaller(fakeContext({ apiTokenId: "t4" })).tier, "member", "a token with no known account never gets more");
+  });
+
+  test("tryAiLimit says false instead of throwing once background auto-sort is used up", async () => {
+    resetSharedAiLimiter(new AiLimiter({ store: memoryUsageStore() }));
+    const c = fakeContext({ accountId: "a@example.com" });
+    const { perMinute } = AI_LIMITS.autosort.member;
+    for (let i = 0; i < perMinute; i++) assert.equal(await tryAiLimit(c, "autosort"), true);
+    assert.equal(await tryAiLimit(c, "autosort"), false);
+    resetSharedAiLimiter(undefined);
+  });
+});
+
+describe("prompt lists are bounded", () => {
+  test("capList shows at most 60 names, each cut to 60 characters, then how many more", () => {
+    const names = Array.from({ length: 5000 }, (_, i) => `category ${i} ${"x".repeat(200)}`);
+    const out = capList(names);
+    assert.ok(out.endsWith(", and 4940 more"));
+    assert.ok(out.length < 60 * 64 + 40, `bounded, got ${out.length} chars`);
+    assert.equal(capList(["a", "b"]), "a, b");
   });
 });
 

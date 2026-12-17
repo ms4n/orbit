@@ -60,6 +60,8 @@ export interface AppVariables {
   db: AccountDb;
   /** Set when an API token (not a browser session) made the request: idempotency keys are kept per token. */
   apiTokenId?: string;
+  /** The account that owns that API token (AI limits count against it). */
+  apiTokenAccountId?: string;
 }
 
 export type AppBindings = {
