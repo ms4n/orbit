@@ -9,6 +9,8 @@ pub const PASSKEYS_TAB: usize = 6;
 /// The fields these tabs type into.
 pub(crate) struct Fields {
     project: Entity<InputState>,
+    team: Entity<InputState>,
+    team_name: Entity<InputState>,
     key: Entity<InputState>,
     webhook: Entity<InputState>,
     rename: Entity<InputState>,
@@ -67,10 +69,12 @@ impl Orbit {
             input
         };
         let project = make("New project (e.g. Storefront, Admin app)", |a, w, cx| a.add_report_project(w, cx));
+        let team = make("New team (e.g. Design, Mobile)", |a, w, cx| a.add_report_team(w, cx));
+        let team_name = make("Team name", |a, _, cx| a.rename_report_team(cx));
         let key = make("Key name (e.g. Team bot)", |a, w, cx| a.make_report_key(w, cx));
         let webhook = make("https://your-service.example.com/orbit", |a, _, cx| a.save_webhook(false, cx));
         let rename = make("Passkey name", |a, w, cx| a.rename_passkey(w, cx));
-        self.dialog.feedback = Some(Fields { project, key, webhook, rename });
+        self.dialog.feedback = Some(Fields { project, team, team_name, key, webhook, rename });
     }
 
     /// One call for these tabs; `then` sees the answer if the dialog is still open.
@@ -186,6 +190,100 @@ impl Orbit {
         )
     }
 
+    fn add_report_team(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &self.dialog.feedback else { return };
+        let input = f.team.clone();
+        let name = input.read(cx).value().trim().to_string();
+        if name.is_empty() || self.dialog.content["owner"] != true {
+            return;
+        }
+        let used: Vec<String> = self.report_teams().iter().map(|t| s(t, "color").to_uppercase()).collect();
+        let color = COLORS[..9]
+            .iter()
+            .find(|c| !used.contains(&c.to_string()))
+            .unwrap_or(&COLORS[used.len() % 9]);
+        input.update(cx, |i, cx| i.set_value("", w, cx));
+        self.dialog.error = None;
+        self.feedback_call(
+            "POST",
+            "/api/v1/reports/teams".into(),
+            json!({"name":name,"color":color,"members":[]}),
+            cx,
+            |a, r, cx| match r {
+                Ok(_) => a.load_reports(true, cx),
+                Err(e) => a.dialog.error = Some(format!("{e:#}")),
+            },
+        )
+    }
+
+    /// Changes a team here at once, then on the server.
+    fn update_report_team(&mut self, id: &str, patch: Value, cx: &mut Context<Self>) {
+        if let Some(team) = self.reports.teams.as_mut().and_then(|ts| ts.iter_mut().find(|t| t["id"] == id))
+            && let Some(map) = patch.as_object()
+        {
+            for (key, value) in map {
+                team[key] = value.clone()
+            }
+        }
+        cx.notify();
+        // One write at a time per team and field, so the last click wins.
+        let field = patch.as_object().and_then(|m| m.keys().next().cloned()).unwrap_or_default();
+        self.serial_patch(
+            format!("team:{id}:{field}"),
+            format!("/api/v1/reports/teams/{id}"),
+            patch,
+            |a, r, cx| {
+                if let Err(e) = r {
+                    a.dialog.error = Some(format!("{e:#}"))
+                }
+                a.load_reports(true, cx)
+            },
+            cx,
+        )
+    }
+
+    /// Opens a team's editor, or closes it and keeps a changed name.
+    fn toggle_report_team(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.content["team"] == id.as_str() {
+            self.rename_report_team(cx);
+            self.dialog.content["team"] = Value::Null;
+        } else {
+            self.rename_report_team(cx);
+            let name = self.report_teams().iter().find(|t| t["id"] == id.as_str()).map(|t| s(t, "name"));
+            if let (Some(f), Some(name)) = (&self.dialog.feedback, name) {
+                f.team_name.update(cx, |i, cx| i.set_value(name, w, cx))
+            }
+            self.dialog.content["team"] = json!(id);
+        }
+        self.dialog.content["teamConfirm"] = Value::Null;
+        cx.notify()
+    }
+
+    fn rename_report_team(&mut self, cx: &mut Context<Self>) {
+        let (Some(f), Some(id)) = (&self.dialog.feedback, self.dialog.content["team"].as_str().map(str::to_owned)) else {
+            return;
+        };
+        let name = f.team_name.read(cx).value().trim().to_string();
+        let current = self.report_teams().iter().find(|t| t["id"] == id.as_str()).map(|t| s(t, "name"));
+        if !name.is_empty() && current.is_some_and(|c| c != name) {
+            self.update_report_team(&id, json!({"name":name}), cx)
+        }
+    }
+
+    fn delete_report_team(&mut self, id: String, cx: &mut Context<Self>) {
+        self.dialog.content["team"] = Value::Null;
+        self.dialog.content["teamConfirm"] = Value::Null;
+        if let Some(ts) = self.reports.teams.as_mut() {
+            ts.retain(|t| t["id"] != id.as_str())
+        }
+        self.feedback_call("DELETE", format!("/api/v1/reports/teams/{id}"), Value::Null, cx, |a, r, cx| {
+            if let Err(e) = r {
+                a.dialog.error = Some(format!("{e:#}"))
+            }
+            a.load_reports(true, cx)
+        })
+    }
+
     fn set_project_public(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
         if let Some(p) = self.reports.data["projects"]
             .as_array_mut()
@@ -289,6 +387,186 @@ impl Orbit {
             }))
     }
 
+    /// Settings > Reports > Teams: who handles a request. Only the owner edits.
+    fn teams_settings(&self, owner: bool, f: &Fields, p: Palette, cx: &Context<Self>) -> Div {
+        let mut out = col().gap(px(8.)).child(section(
+            "Teams",
+            Some(if owner {
+                "Who handles a request. Anyone can tag reports with a team, and members find them under My teams."
+            } else {
+                "Who handles a request. Anyone can tag reports with a team. Only the Orbit owner can change teams."
+            }),
+            p,
+        ));
+        let reports = self.reports();
+        let users = items(&self.reports.data, "users");
+        let open = s(&self.dialog.content, "team");
+        let confirm = s(&self.dialog.content, "teamConfirm");
+        for team in self.report_teams() {
+            let id = s(team, "id");
+            let count = reports.iter().filter(|r| crate::reports::team_ids(r).contains(&id)).count();
+            let members = items(team, "members");
+            let editing = owner && open == id;
+            let tid = id.clone();
+            let mut card = col()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.border)
+                .text_size(px(12.5))
+                .child(
+                    row()
+                        .id(SharedString::from(format!("team-{id}")))
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .when(owner, |d| d.cursor_pointer())
+                        .child(div().size(px(8.)).rounded_full().bg(p.tint(&s(team, "color"))))
+                        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(s(team, "name")))
+                        .child(if members.is_empty() {
+                            meta("No members", p).text_color(p.tertiary)
+                        } else {
+                            crate::reports::owner_stack(members, users, 18., p)
+                        })
+                        .child(meta(count.to_string(), p).text_color(p.tertiary))
+                        .when(owner, |d| {
+                            d.child(icon(if editing { "ChevronDown" } else { "ChevronRight" }, 12., p.tertiary))
+                        })
+                        .on_click(cx.listener(move |a, _, w, cx| {
+                            if owner {
+                                a.toggle_report_team(tid.clone(), w, cx)
+                            }
+                        })),
+                );
+            if editing {
+                // Name, colour, members and delete, under the row.
+                let swatches = row().gap(px(7.)).flex_wrap().children(COLORS.iter().enumerate().map(|(i, c)| {
+                    let on = s(team, "color").eq_ignore_ascii_case(c);
+                    let tid = id.clone();
+                    row()
+                        .id(SharedString::from(format!("team-color-{i}")))
+                        .justify_center()
+                        .size(px(24.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(p.tint(c))
+                        .when(on, |d| d.child(icon("Check", 15., white())))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            if !on {
+                                a.update_report_team(&tid, json!({"color":COLORS[i]}), cx)
+                            }
+                        }))
+                }));
+                let mut people = col();
+                // Members who are no longer Orbit users still show, so they can be removed.
+                let gone: Vec<Value> = members
+                    .iter()
+                    .filter(|m| {
+                        m.as_str()
+                            .is_some_and(|m| !users.iter().any(|u| s(u, "email").eq_ignore_ascii_case(m)))
+                    })
+                    .map(|m| json!({"email": m}))
+                    .collect();
+                for user in users.iter().chain(&gone) {
+                    let email = s(user, "email");
+                    let name = s(user, "name");
+                    let on = members.iter().any(|m| m.as_str().is_some_and(|m| m.eq_ignore_ascii_case(&email)));
+                    let next: Vec<Value> = if on {
+                        members.iter().filter(|m| m.as_str().is_none_or(|m| !m.eq_ignore_ascii_case(&email))).cloned().collect()
+                    } else {
+                        members.iter().cloned().chain([json!(email)]).collect()
+                    };
+                    let tid = id.clone();
+                    people = people.child(
+                        row()
+                            .id(SharedString::from(format!("team-member-{email}")))
+                            .gap(px(8.))
+                            .px(px(6.))
+                            .py(px(4.))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(p.hover))
+                            .child(crate::reports::owner_stack(&[json!(email)], users, 22., p))
+                            .child(div().truncate().child(if name.is_empty() {
+                                email.split('@').next().unwrap_or_default().to_string()
+                            } else {
+                                name
+                            }))
+                            .child(meta(email.clone(), p).flex_1().min_w_0().text_color(p.tertiary).truncate())
+                            .when(on, |d| d.child(icon("Check", 14., p.text)))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.update_report_team(&tid, json!({"members":next.clone()}), cx)
+                            })),
+                    )
+                }
+                let tid = id.clone();
+                let delete: AnyElement = if confirm == id {
+                    row()
+                        .gap(px(4.))
+                        .child(meta("Delete for everyone? Reports keep their projects.", p).text_color(p.tertiary))
+                        .child(div().flex_1())
+                        .child(
+                            button(SharedString::from(format!("team-keep-{id}")), p)
+                                .child("Keep")
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    a.dialog.content["teamConfirm"] = Value::Null;
+                                    cx.notify()
+                                })),
+                        )
+                        .child(
+                            button(SharedString::from(format!("team-delete-{id}")), p)
+                                .bg(p.red)
+                                .text_color(white())
+                                .child("Delete")
+                                .on_click(cx.listener(move |a, _, _, cx| a.delete_report_team(tid.clone(), cx))),
+                        )
+                        .into_any_element()
+                } else {
+                    row()
+                        .child(div().flex_1())
+                        .child(
+                            button(SharedString::from(format!("team-trash-{id}")), p)
+                                .child(icon("Trash2", 14., p.red))
+                                .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Delete team").build(w, cx))
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    a.dialog.content["teamConfirm"] = json!(tid);
+                                    cx.notify()
+                                })),
+                        )
+                        .into_any_element()
+                };
+                card = card.child(
+                    col()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .pt(px(4.))
+                        .pb(px(10.))
+                        .border_t_1()
+                        .border_color(p.border)
+                        .child(div().pt(px(6.)).child(field(&f.team_name, p)))
+                        .child(swatches)
+                        .child(meta("Members", p).text_color(p.tertiary))
+                        .child(people)
+                        .child(delete),
+                )
+            }
+            out = out.child(card)
+        }
+        if owner {
+            let can_add = !f.team.read(cx).value().trim().is_empty();
+            out = out.child(
+                row().gap(px(8.)).child(field(&f.team, p)).child(
+                    primary("add-report-team", p)
+                        .when(!can_add, |d| d.opacity(0.4))
+                        .child("Add")
+                        .on_click(cx.listener(|a, _, w, cx| a.add_report_team(w, cx))),
+                ),
+            )
+        } else if self.report_teams().is_empty() {
+            out = out.child(meta("No teams yet.", p).text_color(p.tertiary))
+        }
+        out
+    }
+
     pub(crate) fn reports_settings(&self, p: Palette, cx: &Context<Self>) -> Div {
         let Some(f) = &self.dialog.feedback else { return div() };
         let origin = self.api.origin().to_string();
@@ -304,7 +582,7 @@ impl Orbit {
         let reports = self.reports();
         for project in self.report_projects() {
             let id = s(project, "id");
-            let count = reports.iter().filter(|r| r["projectId"] == id.as_str()).count();
+            let count = reports.iter().filter(|r| crate::reports::project_ids(r).contains(&id)).count();
             let on = project["isPublic"] == true;
             projects = projects.child(
                 row()
@@ -358,6 +636,11 @@ impl Orbit {
             projects = projects.child(meta(error.clone(), p).text_color(p.red))
         }
         out = out.child(projects);
+
+        // Teams, on servers that have them.
+        if self.reports.teams.is_some() {
+            out = out.child(self.teams_settings(owner, f, p, cx))
+        }
 
         // In the Works.
         let board = format!("{origin}/board");

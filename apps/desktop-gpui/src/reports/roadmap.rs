@@ -49,7 +49,12 @@ impl Orbit {
         let shown: Vec<&Value> = reports
             .iter()
             .filter(|r| r["type"] == kind.as_str())
-            .filter(|r| chosen.as_ref().is_none_or(|name| r["project"]["name"] == name.as_str()))
+            .filter(|r| {
+                chosen.as_ref().is_none_or(|name| match r["projects"].as_array() {
+                    Some(list) => list.iter().any(|pr| pr["name"] == name.as_str()),
+                    None => r["project"]["name"] == name.as_str(),
+                })
+            })
             .collect();
         let origin = self.api.origin().to_string();
         let banner = row()
