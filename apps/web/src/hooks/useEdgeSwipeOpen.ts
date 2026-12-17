@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
+import { isCardDragging } from "../lib/cardDrag";
 import { haptic } from "../lib/haptics";
 
 /** How far from the left edge a swipe may start, in px. */
@@ -20,6 +21,8 @@ const SLOP = 10;
  *   `enabled` is true (phone layout, menu closed, no sheet or dialog open) and
  *   no dialog is in the page.
  * - Leaves horizontal scrollers alone while they can still scroll left.
+ * - Stands down while a board card is dragged: a hold that lifts a card near
+ *   the edge, then moves right, is a drag, not a swipe.
  * - Opens once the drag runs clearly right (44px, 1.5 times more sideways
  *   than vertical), or on a quick right flick of 28px.
  * - Every listener is passive, so it never delays native scrolling.
@@ -49,7 +52,7 @@ export function useEdgeSwipeOpen<T extends HTMLElement>(enabled: boolean, onOpen
 
     const onTouchStart = (e: TouchEvent) => {
       armed = false;
-      if (!enabledRef.current || e.touches.length !== 1) return;
+      if (!enabledRef.current || e.touches.length !== 1 || isCardDragging()) return;
       const touch = e.touches[0]!;
       if (touch.clientX > EDGE_ZONE) return;
       if (document.querySelector('[role="dialog"]')) return;
@@ -62,7 +65,7 @@ export function useEdgeSwipeOpen<T extends HTMLElement>(enabled: boolean, onOpen
 
     const onTouchMove = (e: TouchEvent) => {
       if (!armed) return;
-      if (e.touches.length !== 1) {
+      if (e.touches.length !== 1 || isCardDragging()) {
         armed = false;
         return;
       }
@@ -81,7 +84,7 @@ export function useEdgeSwipeOpen<T extends HTMLElement>(enabled: boolean, onOpen
       if (!armed) return;
       armed = false;
       const touch = e.changedTouches[0];
-      if (!touch) return;
+      if (!touch || isCardDragging()) return;
       const dx = touch.clientX - startX;
       const dy = touch.clientY - startY;
       const velocity = dx / Math.max(1, e.timeStamp - startTime);

@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { isCardDragging } from "../lib/cardDrag";
 import { haptic } from "../lib/haptics";
 
 /** How long a scroll must be quiet to count as settled where `scrollend` is missing. */
@@ -14,6 +15,10 @@ const SETTLE_MS = 100;
  * - Only the user's own swipes tick. Mounting, layout changes (rotation, a
  *   column growing) and scrolls made by code update the column silently.
  * - Does nothing while the scroller has no snapping (desktop grid).
+ * - Stays silent while a board card is dragged or landing: the lane's
+ *   auto-scroll and its glide onto the dropped column are not swipes.
+ * - Pass the same ref to several scrollers if needed: each gets its own
+ *   listeners and state, and its own cleanup (React 19 ref cleanup).
  *
  * `haptic()` vibrates on Android and other Vibration API browsers. iPhone
  * Safari has no API that can tick from a scroll, so there it stays silent.
@@ -31,6 +36,7 @@ export function useSnapHaptic<T extends HTMLElement>() {
       clearTimeout(timer);
       timer = undefined;
       if (touching) return;
+      if (isCardDragging()) byUser = false;
       const next = snappedIndex(el);
       if (next !== current && byUser && next !== -1) haptic("light");
       current = next;
@@ -38,6 +44,8 @@ export function useSnapHaptic<T extends HTMLElement>() {
     };
 
     const onScroll = () => {
+      // A drag's auto-scroll (or the drop's settle), not a swipe.
+      if (isCardDragging()) byUser = false;
       clearTimeout(timer);
       timer = setTimeout(settle, SETTLE_MS);
     };

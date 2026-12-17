@@ -1,22 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  AutoScrollActivator,
   DndContext,
   DragOverlay,
   KeyboardSensor,
+  MeasuringStrategy,
   MouseSensor,
   TouchSensor,
-  closestCorners,
+  closestCenter,
   defaultDropAnimationSideEffects,
-  pointerWithin,
+  rectIntersection,
   useDroppable,
   useSensor,
   useSensors,
   type CollisionDetection,
+  type DragCancelEvent,
   type DragEndEvent,
   type DragOverEvent,
   type DragStartEvent,
   type DropAnimation,
+  type DroppableContainer,
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -37,6 +41,7 @@ import { Globe, HelpCircle, Layers, ListChecks, Lock, Paperclip, Plus } from "..
 import { NEEDS_INFO_STYLE, ReportSignals } from "../components/ReportSignals";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
+import { setCardDragging } from "../lib/cardDrag";
 import { useSnapHaptic } from "../hooks/useSnapHaptic";
 import { perAccountKey } from "../lib/account";
 import { openExternal } from "../lib/desktop";
@@ -59,18 +64,113 @@ interface ReportBoardViewProps {
 }
 
 const EASE_OUT = "cubic-bezier(0.2, 0, 0, 1)";
+const DROP_MS = 200;
 const DROP_ANIMATION: DropAnimation = {
-  duration: 200,
+  duration: DROP_MS,
   easing: EASE_OUT,
-  sideEffects: defaultDropAnimationSideEffects({ styles: { active: { opacity: "0" } } }),
+  // `orbit-dropping` lets the lifted card ease back to size as it lands (see ReportCard).
+  sideEffects: defaultDropAnimationSideEffects({
+    styles: { active: { opacity: "0" } },
+    className: { dragOverlay: "orbit-dropping" },
+  }),
 };
-const pointerThenCorners: CollisionDetection = (args) => {
-  const hits = pointerWithin(args);
-  return hits.length > 0 ? hits : closestCorners(args);
+/**
+ * Edge scrolling while a card is dragged. The finger or pointer drives it (a
+ * phone card is nearly as wide as the screen, so its rect would always sit in
+ * the edge zone), and the top speed is gentle (5px per 5ms at the very edge),
+ * so the lane glides one column at a time instead of rocketing past the middle.
+ */
+const AUTO_SCROLL = {
+  activator: AutoScrollActivator.Pointer,
+  threshold: { x: 0.2, y: 0.15 },
+  acceleration: 5,
+  interval: 5,
+  layoutShiftCompensation: false,
 };
+/** Columns change height and the phone lanes scroll during a drag: keep their rects fresh. */
+const MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
+/** How far inside another column the pointer must reach before the card moves there. */
+const COLUMN_SWITCH_INSET = 20;
+/** A click this soon after a drop is the drop's own (phones send it up to ~250ms late). */
+const DROP_CLICK_GUARD_MS = 350;
+/** Longest wait for a phone lane's glide onto the dropped column before snapping resumes. */
+const LANE_SETTLE_MAX_MS = 600;
 const COLUMN_PREFIX = "column:";
 const NO_PROJECT = "none";
 const ALL_LANE = "all";
+
+/** The lane part of a `<lane>|<status>` column key. */
+const columnLane = (column: string) => column.slice(0, column.lastIndexOf("|"));
+
+/**
+ * The column (`<lane>|<status>`) a dragged card is over.
+ *
+ * - With a pointer (mouse, touch), a column reaches down to the bottom of the
+ *   tallest column in its lane, so a short phone column still catches a card
+ *   dragged beside a long one.
+ * - The card stays in `last` while the pointer is anywhere inside it, or in a
+ *   gap. It moves to another column only once the pointer is 20px inside it,
+ *   so a card resting on a boundary never flips back and forth.
+ * - Without a pointer (keyboard), the card's own rect decides.
+ * - Only columns are considered, never a stray card in a distant column.
+ */
+function pickColumn(
+  args: Parameters<CollisionDetection>[0],
+  columns: DroppableContainer[],
+  last: string | undefined
+): string | undefined {
+  const keyOf = (id: string | number) => String(id).slice(COLUMN_PREFIX.length);
+  const pointer = args.pointerCoordinates;
+  if (!pointer) {
+    const [hit] = rectIntersection({ ...args, droppableContainers: columns });
+    const nearest = hit ?? closestCenter({ ...args, droppableContainers: columns })[0];
+    return nearest ? keyOf(nearest.id) : last;
+  }
+  const boxes: { key: string; lane: string; left: number; right: number; top: number }[] = [];
+  const laneBottom = new Map<string, number>();
+  for (const c of columns) {
+    const rect = args.droppableRects.get(c.id);
+    if (!rect) continue;
+    const key = keyOf(c.id);
+    const lane = columnLane(key);
+    boxes.push({ key, lane, left: rect.left, right: rect.right, top: rect.top });
+    laneBottom.set(lane, Math.max(laneBottom.get(lane) ?? rect.bottom, rect.bottom));
+  }
+  const within = (b: (typeof boxes)[number], inset: number) =>
+    pointer.x >= b.left + inset &&
+    pointer.x <= b.right - inset &&
+    pointer.y >= b.top &&
+    pointer.y <= (laneBottom.get(b.lane) ?? b.top);
+  const current = boxes.find((b) => b.key === last);
+  if (current && within(current, 0)) return current.key;
+  const next = boxes.find((b) => within(b, COLUMN_SWITCH_INSET));
+  if (next) return next.key;
+  if (current) return current.key;
+  const [nearest] = closestCenter({ ...args, droppableContainers: columns });
+  return nearest ? keyOf(nearest.id) : undefined;
+}
+
+/**
+ * Glides a phone lane so `column`'s column sits at the lane's snap position.
+ * Returns the lane when it started moving, or null when there is nothing to
+ * wait for (desktop grid, already in place, reduced motion, column gone).
+ */
+function alignLane(board: HTMLElement | null, column: string | undefined): HTMLElement | null {
+  if (!board || !column) return null;
+  const el = Array.from(board.querySelectorAll<HTMLElement>("[data-column]")).find((c) => c.dataset.column === column);
+  const lane = el?.parentElement;
+  if (!el || !lane) return null;
+  const style = getComputedStyle(lane);
+  // Only the phone layout is a sliding flex row; the desktop grid stays put.
+  if (style.display !== "flex" || lane.scrollWidth <= lane.clientWidth) return null;
+  const padding = parseFloat(style.scrollPaddingLeft) || 0;
+  const offset = el.getBoundingClientRect().left - lane.getBoundingClientRect().left - lane.clientLeft - padding;
+  const left = Math.min(lane.scrollWidth - lane.clientWidth, Math.max(0, lane.scrollLeft + offset));
+  if (Math.abs(left - lane.scrollLeft) < 1) return null;
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  lane.scrollTo({ left, behavior: reduce ? "auto" : "smooth" });
+  return reduce ? null : lane;
+}
 
 interface Lane {
   key: string;
@@ -140,21 +240,27 @@ function ReportCard({
   users,
   selected,
   lifted,
+  still,
 }: {
   report: Report;
   project: ReportProject | undefined;
   users: ReportUser[];
   selected?: boolean;
+  /** The copy under the finger or pointer while dragging. */
   lifted?: boolean;
+  /** No press feedback: a drag is under way. */
+  still?: boolean;
 }) {
   const list = checklist(report.body);
   const shots = (report.body.match(/!\[[^\]]*\]\(/g) ?? []).length;
   return (
     <div
       className={cn(
-        "rounded-[var(--radius-row)] p-3 max-md:p-3.5 bg-[var(--bg-surface)] border space-y-2 select-none transition-[transform,border-color] duration-150 ease-[var(--ease-orbit)]",
-        // A crisp press on a phone, like a native list cell.
-        !lifted && "max-md:active:scale-[0.985] motion-reduce:active:scale-100",
+        "rounded-[var(--radius-row)] p-3 max-md:p-3.5 bg-[var(--bg-surface)] border space-y-2 select-none transition-[scale,border-color] duration-150 ease-[var(--ease-orbit)]",
+        // A crisp press on a phone, like a native list cell; none once a drag is under way.
+        !lifted && !still && "max-md:active:scale-[0.985] motion-reduce:active:scale-100",
+        // Lifted: a touch larger in the hand, back to size as the drop lands.
+        lifted && "motion-safe:scale-[1.02] [.orbit-dropping_&]:scale-100",
         selected ? "border-[color-mix(in_srgb,var(--text-primary)_22%,transparent)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--text-primary)_5%,transparent)]" : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
         lifted ? "cursor-grabbing" : "cursor-pointer"
       )}
@@ -209,6 +315,8 @@ function SortableCard(props: {
   project: ReportProject | undefined;
   users: ReportUser[];
   selected: boolean;
+  /** Some card on the board is being dragged. */
+  boardDragging: boolean;
   onOpen: (id: string) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -234,7 +342,13 @@ function SortableCard(props: {
       )}
     >
       <div className={isDragging ? "invisible" : undefined}>
-        <ReportCard {...props} />
+        <ReportCard
+          report={props.report}
+          project={props.project}
+          users={props.users}
+          selected={props.selected}
+          still={isDragging || props.boardDragging}
+        />
       </div>
     </div>
   );
@@ -259,6 +373,7 @@ function Column({
   return (
     <section
       ref={setNodeRef}
+      data-column={container}
       aria-label={REPORT_STATUS_LABELS[status]}
       className={cn(
         // Concentric corners: the column's radius is the card's plus the 6px gap between them.
@@ -396,7 +511,7 @@ export function ReportBoardView({
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     // Phones: press and hold a card, so swiping still scrolls.
-    useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 8 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -405,7 +520,9 @@ export function ReportBoardView({
   previewRef.current = preview;
   const justMovedRef = useRef(false);
   const justDroppedRef = useRef(false);
+  const dropGuardTimerRef = useRef<number | undefined>(undefined);
   const clearTimerRef = useRef<number | undefined>(undefined);
+  const boardRef = useRef<HTMLDivElement>(null);
   const layoutKey = Object.entries(layout)
     .map(([k, ids]) => `${k}:${ids.join(",")}`)
     .join(";");
@@ -413,8 +530,76 @@ export function ReportBoardView({
     if (!activeId) setPreview(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layoutKey]);
-  useEffect(() => () => window.clearTimeout(clearTimerRef.current), []);
   const columns = preview ?? layout;
+
+  // ---- Phone lanes: no snapping while a card is dragged or landing ---------
+  // Mandatory scroll snap would pull the lane back on every auto-scroll step,
+  // so it is off for the drag. It stays off through the drop animation; then
+  // the lane glides onto the column the card landed in and snapping resumes.
+  const [settling, setSettling] = useState(false);
+  const settleCleanupRef = useRef<(() => void) | undefined>(undefined);
+  const dragging = activeId !== null;
+  const snapOff = dragging || settling;
+  useLayoutEffect(() => {
+    if (!snapOff) return;
+    setCardDragging(true);
+    return () => setCardDragging(false);
+  }, [snapOff]);
+  useEffect(
+    () => () => {
+      window.clearTimeout(clearTimerRef.current);
+      window.clearTimeout(dropGuardTimerRef.current);
+      settleCleanupRef.current?.();
+    },
+    []
+  );
+
+  const stopSettling = () => {
+    settleCleanupRef.current?.();
+    settleCleanupRef.current = undefined;
+  };
+
+  const settleLane = (column: string | undefined) => {
+    stopSettling();
+    setSettling(true);
+    let timer = 0;
+    let lane: HTMLElement | null = null;
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      lane?.removeEventListener("scrollend", done);
+    };
+    function done() {
+      cleanup();
+      settleCleanupRef.current = undefined;
+      setSettling(false);
+    }
+    // Let the drop animation land before the lane moves under it.
+    timer = window.setTimeout(() => {
+      lane = alignLane(boardRef.current, column);
+      if (!lane) return done();
+      lane.addEventListener("scrollend", done, { once: true });
+      timer = window.setTimeout(done, LANE_SETTLE_MAX_MS);
+    }, DROP_MS);
+    settleCleanupRef.current = cleanup;
+  };
+
+  // ---- Collision: the column first, then the closest card inside it --------
+  // Cards never match a card in another column, and column changes carry
+  // hysteresis (see pickColumn), so nothing ping-pongs across a boundary.
+  const lastColumnRef = useRef<string | undefined>(undefined);
+  const collisionDetection = useCallback<CollisionDetection>((args) => {
+    const columnContainers = args.droppableContainers.filter((c) => String(c.id).startsWith(COLUMN_PREFIX));
+    const column = pickColumn(args, columnContainers, lastColumnRef.current);
+    if (!column) return [];
+    lastColumnRef.current = column;
+    const ids = previewRef.current?.[column] ?? [];
+    if (ids.length > 0) {
+      const cards = args.droppableContainers.filter((c) => ids.includes(String(c.id)));
+      const [card] = closestCenter({ ...args, droppableContainers: cards });
+      if (card) return [card];
+    }
+    return [{ id: `${COLUMN_PREFIX}${column}` }];
+  }, []);
 
   const columnOf = (id: string, l: Record<string, string[]>): string | undefined => {
     if (id.startsWith(COLUMN_PREFIX)) return id.slice(COLUMN_PREFIX.length);
@@ -423,6 +608,11 @@ export function ReportBoardView({
 
   const handleDragStart = ({ active }: DragStartEvent) => {
     window.clearTimeout(clearTimerRef.current);
+    window.clearTimeout(dropGuardTimerRef.current);
+    justDroppedRef.current = false;
+    stopSettling();
+    setSettling(false);
+    lastColumnRef.current = columnOf(String(active.id), layout);
     setActiveId(String(active.id));
     setPreview(layout);
     document.body.style.cursor = "grabbing";
@@ -451,22 +641,28 @@ export function ReportBoardView({
     setPreview({ ...l, [from]: (l[from] ?? []).filter((x) => x !== id), [to]: target });
   };
 
-  const endDrag = () => {
+  /** `column`: where the card ends up, for the phone lane to settle on. */
+  const endDrag = (column: string | undefined) => {
     setActiveId(null);
+    lastColumnRef.current = undefined;
     document.body.style.removeProperty("cursor");
+    // Swallow the click a phone sends after the drop, so the card doesn't open.
     justDroppedRef.current = true;
-    window.setTimeout(() => (justDroppedRef.current = false), 0);
+    window.clearTimeout(dropGuardTimerRef.current);
+    dropGuardTimerRef.current = window.setTimeout(() => (justDroppedRef.current = false), DROP_CLICK_GUARD_MS);
+    settleLane(column);
   };
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
-    endDrag();
     const l = previewRef.current;
     const id = String(active.id);
     const column = l ? columnOf(id, l) : undefined;
     if (!over || !l || !column) {
+      endDrag(columnOf(id, layout));
       setPreview(null);
       return;
     }
+    endDrag(column);
     let ids = l[column] ?? [];
     const overId = String(over.id);
     if (columnOf(overId, l) === column && !overId.startsWith(COLUMN_PREFIX) && overId !== id) {
@@ -491,8 +687,8 @@ export function ReportBoardView({
     });
   };
 
-  const handleDragCancel = () => {
-    endDrag();
+  const handleDragCancel = ({ active }: DragCancelEvent) => {
+    endDrag(columnOf(String(active.id), layout));
     setPreview(null);
   };
 
@@ -660,20 +856,28 @@ export function ReportBoardView({
       ) : (
         <DndContext
           sensors={sensors}
-          collisionDetection={pointerThenCorners}
+          collisionDetection={collisionDetection}
+          measuring={MEASURING}
+          autoScroll={AUTO_SCROLL}
           onDragStart={handleDragStart}
           onDragOver={handleDragOver}
           onDragEnd={handleDragEnd}
           onDragCancel={handleDragCancel}
         >
           <div
+            ref={boardRef}
             onClickCapture={(e) => {
               if (justDroppedRef.current) {
                 e.stopPropagation();
                 e.preventDefault();
               }
             }}
-            className={cn("max-w-[1180px] mx-auto px-3 sm:px-6 pb-16", filter.grouped && "space-y-6")}
+            className={cn(
+              "max-w-[1180px] mx-auto px-3 sm:px-6 pb-16",
+              filter.grouped && "space-y-6",
+              // While a card is held, the page never pans under the finger.
+              dragging && "touch-none"
+            )}
           >
             {lanes.map((lane) => {
               const laneCount = REPORT_STATUSES.reduce((n, st) => n + (columns[`${lane.key}|${st}`]?.length ?? 0), 0);
@@ -687,10 +891,13 @@ export function ReportBoardView({
                       className="mb-2.5"
                     />
                   )}
-                  {/* Phones: the columns slide edge to edge and snap to the page margin. */}
+                  {/* Phones: the columns slide edge to edge and snap to the page margin (not while a card is dragged). */}
                   <div
                     ref={snapHaptic}
-                    className="grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:-mx-3 max-md:px-3 max-md:scroll-px-3 sm:max-md:-mx-6 sm:max-md:px-6 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden"
+                    className={cn(
+                      "grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:-mx-3 max-md:px-3 max-md:scroll-px-3 sm:max-md:-mx-6 sm:max-md:px-6 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden",
+                      snapOff ? "max-md:snap-none" : "max-md:snap-x max-md:snap-mandatory"
+                    )}
                   >
                     {REPORT_STATUSES.map((status) => {
                       const container = `${lane.key}|${status}`;
@@ -707,6 +914,7 @@ export function ReportBoardView({
                                 project={!filter.grouped && report.projectId ? projectById.get(report.projectId) : undefined}
                                 users={users}
                                 selected={selectedId === id}
+                                boardDragging={dragging}
                                 onOpen={onOpen}
                               />
                             );
@@ -736,9 +944,9 @@ export function ReportBoardView({
             )}
           </div>
           {createPortal(
-            <DragOverlay dropAnimation={DROP_ANIMATION} zIndex={60}>
+            <DragOverlay dropAnimation={DROP_ANIMATION} zIndex={60} className="pointer-events-none">
               {active ? (
-                <div>
+                <div className="pointer-events-none">
                   <ReportCard
                     report={active}
                     project={active.projectId ? projectById.get(active.projectId) : undefined}
