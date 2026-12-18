@@ -15,12 +15,10 @@ import {
   Lightbulb,
   ListChecks,
   Loader2,
-  Moon,
   Plus,
   Search,
   Settings,
   Sparkles,
-  Sun,
   SunMedium,
   Trash2,
   type IconComponent,
@@ -97,7 +95,6 @@ interface CommandPaletteProps {
   /** Report projects, best first (the sidebar's ranking). */
   reportProjects: ReportProject[];
   reportActivity: ReadonlyMap<string, ProjectActivity>;
-  theme: "light" | "dark";
   onClose: () => void;
   onSelectRoute: (route: ActiveRoute) => void;
   onSelectTask: (id: string) => void;
@@ -105,7 +102,6 @@ interface CommandPaletteProps {
   onOpenReport: (report: Report) => void;
   onQuickCapture: () => void;
   onNewReport: (type: ReportType) => void;
-  onToggleTheme: () => void;
   onOpenSettings: () => void;
   onOpenViewBuilder: () => void;
 }
@@ -156,14 +152,12 @@ export function CommandPalette({
   onSwitchTeam,
   reportProjects,
   reportActivity,
-  theme,
   onClose,
   onSelectRoute,
   onSelectTask,
   onOpenReport,
   onQuickCapture,
   onNewReport,
-  onToggleTheme,
   onOpenSettings,
   onOpenViewBuilder,
 }: CommandPaletteProps) {
@@ -318,18 +312,6 @@ export function CommandPalette({
       onSelect: () => run(onOpenViewBuilder),
     },
     {
-      key: "theme",
-      label: `Switch to ${theme === "light" ? "Dark" : "Light"} Theme`,
-      keywords: "theme appearance dark light mode",
-      icon:
-        theme === "light" ? (
-          <Moon className={ICON_CLASS} strokeWidth={1.75} />
-        ) : (
-          <Sun className={ICON_CLASS} strokeWidth={1.75} />
-        ),
-      onSelect: () => run(onToggleTheme),
-    },
-    {
       key: "settings",
       label: "Settings, MCP Tokens & Export",
       keywords: "preferences settings mcp tokens export account",
@@ -389,7 +371,7 @@ export function CommandPalette({
     const index = actions.map((a) => ({ item: a, doc: prepareDoc({ fields: [{ text: a.label }, { text: a.keywords, weight: 0.6 }] }) }));
     return searching ? rank(index, LIMITS.actions) : index.map(({ item }) => ({ item, score: 0 }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searching, parsed, theme]);
+  }, [searching, parsed]);
 
   // ---- Tier 2: semantic search over reports --------------------------------
   const strongReports = reportHits.filter((h) => h.score >= STRONG_MATCH).length;

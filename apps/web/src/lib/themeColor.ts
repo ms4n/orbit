@@ -98,24 +98,24 @@ function isPhone(): boolean {
 }
 
 function targetColor(): { color: string; scheme: "dark" | "light" } {
-  const dark = document.documentElement.getAttribute("data-theme") === "dark";
+  const dark = true;
   let color: string;
   if (override) {
     color = override;
   } else if (surfaces.length > 0 && isPhone()) {
     const top = surfaces[surfaces.length - 1]!;
-    color = dark ? top.dark : top.light;
+    color = top.dark;
   } else {
     const base = themeColor(dark);
     // Bottom sheets only dim the status bar's band on phones, where the page runs under it.
     if (scrims > 0 && isPhone()) {
-      color = dim(base, dark ? SCRIM_ALPHA.dark : SCRIM_ALPHA.light, scrims);
+      color = dim(base, SCRIM_ALPHA.dark, scrims);
     } else {
       color = base;
     }
   }
   const normalized = color.trim().toUpperCase();
-  const scheme = isDarkColor(normalized, dark) ? "dark" : "light";
+  const scheme = isDarkColor(normalized, true) ? "dark" : "light";
   return { color: normalized, scheme };
 }
 
