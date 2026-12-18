@@ -541,10 +541,14 @@ export function App() {
     }
     if (reportActions.length === 0) return;
     const refreshed = queryClient.invalidateQueries({ queryKey: REPORTS_KEY });
-    // A comment the assistant posted shows in that report's thread (and its tab's count) right away.
-    for (const reportId of new Set(reportActions.filter((a) => a.type === "report_comment_added").map((a) => a.reportId))) {
+    // Comment changes show in that report's thread (and its tab's count) right away.
+    const commentActionTypes = new Set(["report_comment_added", "report_comment_updated", "report_comment_deleted"]);
+    for (const reportId of new Set(reportActions.filter((a) => commentActionTypes.has(a.type) && a.reportId).map((a) => a.reportId))) {
       void queryClient.invalidateQueries({ queryKey: [...REPORT_COMMENTS_KEY, reportId] });
     }
+    // If the report currently open was deleted by voice, close its panel.
+    const deletedIds = new Set(reportActions.filter((a) => a.type === "report_deleted").map((a) => a.reportId));
+    if (selectedReportId && deletedIds.has(selectedReportId)) setSelectedReportId(null);
     // Desktop, on a board with nothing open: a report filed by voice opens once it's
     // loaded, ready for screenshots or a target. The dock moves into its sheet, so the reply stays in view.
     const created = [...reportActions].reverse().find((a) => a.type === "report_created");
@@ -918,6 +922,7 @@ export function App() {
           if (ok) setAskReportId(null);
         }}
         attachedReport={attachedReport ? { id: attachedReport.id, number: attachedReport.number, title: attachedReport.title } : null}
+        reportProjectId={route.kind === "report-project" ? route.projectId : null}
         placeholder={
           !onReportRoute
             ? undefined
