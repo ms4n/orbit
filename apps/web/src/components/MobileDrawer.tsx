@@ -41,7 +41,7 @@ import { PANEL_FADE, PANEL_SPRING, SHEET_SPRING } from "../lib/motion";
 import { Avatar, type ProfileUser } from "./ProfileMenu";
 import { CLOSE_MOBILE_MENU_EVENT } from "./AccountMenuButton";
 import { useAccounts } from "../hooks/useAccounts";
-import { useScrimThemeColor } from "../lib/themeColor";
+import { useSurfaceThemeColor } from "../lib/themeColor";
 
 interface MobileDrawerProps {
   open: boolean;
@@ -112,8 +112,8 @@ export const MobileDrawer = memo(function MobileDrawer({
   onLogout,
   user,
 }: MobileDrawerProps) {
-  // The status bar dims with the page under the scrim.
-  useScrimThemeColor(open);
+  // The status bar matches the drawer's top surface so there is no dark/light seam across it.
+  useSurfaceThemeColor(open, { dark: "#282828", light: "#FFFFFF" });
   const tasksId = useId();
   const teamLayout = resolveSidebarTeams(teams, isSuperAdmin);
   const unassignedCount = reportProjects?.unassignedCount ?? 0;

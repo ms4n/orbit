@@ -47,8 +47,8 @@
   --bg-sidebar: rgba(245, 245, 247, 0.80);
   --bg-surface: #FFFFFF;
   --bg-elevated: rgba(255, 255, 255, 0.82);
-  /* The phone menu drawer's glass: a step denser, so the page header never reads through its own. */
-  --bg-elevated-drawer: rgba(255, 255, 255, 0.93);
+  /* The phone menu drawer's glass: nearly solid so it meets the status bar cleanly without page bleed. */
+  --bg-elevated-drawer: rgba(255, 255, 255, 0.96);
   /* Its depth falls to the right only: the other edges sit on the screen's. */
   --shadow-drawer: 8px 0 28px rgba(0, 0, 0, 0.08);
   --bg-hover: rgba(0, 0, 0, 0.03);
@@ -108,7 +108,7 @@
   --bg-sidebar: rgba(22, 22, 22, 0.72);
   --bg-surface: #1E1E1E;
   --bg-elevated: rgba(42, 42, 42, 0.82);
-  --bg-elevated-drawer: rgba(42, 42, 42, 0.93);
+  --bg-elevated-drawer: rgba(40, 40, 40, 0.96);
   --shadow-drawer: 8px 0 28px rgba(0, 0, 0, 0.40);
   --bg-hover: rgba(255, 255, 255, 0.045);
   --bg-active: rgba(255, 255, 255, 0.075);
