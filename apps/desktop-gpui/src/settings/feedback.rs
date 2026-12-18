@@ -284,6 +284,27 @@ impl Orbit {
         })
     }
 
+    fn set_project_team(&mut self, id: String, team_id: Option<String>, cx: &mut Context<Self>) {
+        if let Some(p) = self.reports.data["projects"]
+            .as_array_mut()
+            .and_then(|ps| ps.iter_mut().find(|p| p["id"] == id.as_str()))
+        {
+            p["teamId"] = team_id.as_ref().map_or(Value::Null, |t| json!(t));
+        }
+        self.feedback_call(
+            "PATCH",
+            format!("/api/v1/reports/projects/{id}"),
+            json!({"teamId": team_id}),
+            cx,
+            |a, r, cx| {
+                if let Err(e) = r {
+                    a.dialog.error = Some(format!("{e:#}"))
+                }
+                a.load_reports(true, cx)
+            },
+        )
+    }
+
     fn set_project_public(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
         if let Some(p) = self.reports.data["projects"]
             .as_array_mut()
@@ -534,6 +555,69 @@ impl Orbit {
                         )
                         .into_any_element()
                 };
+                let mode = s(team, "boardMode");
+                let current_mode = if mode.is_empty() { "general" } else { mode.as_str() };
+                let team_public = team["isPublic"] == true;
+                let slug_display = s(team, "slug");
+                let mut mode_row = row().gap(px(6.)).items_center();
+                for (m_val, m_lbl) in [("engineering", "Engineering"), ("general", "General"), ("all", "All")] {
+                    let on = current_mode == m_val;
+                    let tid = id.clone();
+                    mode_row = mode_row.child(
+                        row()
+                            .id(SharedString::from(format!("team-mode-{id}-{m_val}")))
+                            .px(px(9.))
+                            .h(px(24.))
+                            .rounded_full()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .map(|d| {
+                                if on {
+                                    d.bg(p.text).text_color(p.surface)
+                                } else {
+                                    d.bg(p.hover).text_color(p.secondary)
+                                }
+                            })
+                            .child(m_lbl)
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                if !on {
+                                    a.update_report_team(&tid, json!({"boardMode": m_val}), cx)
+                                }
+                            })),
+                    );
+                }
+                let tid_pub = id.clone();
+                let public_row = row()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        col()
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(icon("Globe", 13., p.secondary))
+                                    .child("Public team"),
+                            )
+                            .child(
+                                meta(
+                                    format!(
+                                        "Allow cross-team read & comment and show on /board?team={slug_display}"
+                                    ),
+                                    p,
+                                )
+                                .text_color(p.tertiary),
+                            ),
+                    )
+                    .child(
+                        switch(SharedString::from(format!("team-public-{id}")), team_public, p)
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.update_report_team(&tid_pub, json!({"isPublic": !team_public}), cx)
+                            })),
+                    );
                 card = card.child(
                     col()
                         .gap(px(10.))
@@ -544,6 +628,9 @@ impl Orbit {
                         .border_color(p.border)
                         .child(div().pt(px(6.)).child(field(&f.team_name, p)))
                         .child(swatches)
+                        .child(meta("Board mode", p).text_color(p.tertiary))
+                        .child(mode_row)
+                        .child(public_row)
                         .child(meta("Members", p).text_color(p.tertiary))
                         .child(people)
                         .child(delete),
@@ -570,20 +657,41 @@ impl Orbit {
     pub(crate) fn reports_settings(&self, p: Palette, cx: &Context<Self>) -> Div {
         let Some(f) = &self.dialog.feedback else { return div() };
         let origin = self.api.origin().to_string();
-        let owner = self.dialog.content["owner"] == true;
+        let owner = self.viewer_is_super_admin() || self.dialog.content["owner"] == true;
         let mut out = col().gap(px(18.));
 
         // Projects.
         let mut projects = col().gap(px(8.)).child(section(
             "Projects",
-            Some("What reports can belong to. Separate from your own task projects. Public ones show on In the Works, your public board."),
+            Some("What items can belong to. Optionally link a project to a team; public ones show on /board."),
             p,
         ));
         let reports = self.reports();
+        let all_teams = self.report_teams().to_vec();
         for project in self.report_projects() {
             let id = s(project, "id");
             let count = reports.iter().filter(|r| crate::reports::project_ids(r).contains(&id)).count();
             let on = project["isPublic"] == true;
+            let current_team_id = project["teamId"].as_str().map(str::to_owned);
+            let current_team_name = current_team_id
+                .as_deref()
+                .and_then(|tid| all_teams.iter().find(|t| t["id"] == tid))
+                .map(|t| s(t, "name"))
+                .unwrap_or_else(|| "Shared".into());
+            // Cycle through Shared -> Team 1 -> Team 2 -> ... on click
+            let next_team_id: Option<String> = if all_teams.is_empty() {
+                None
+            } else {
+                match current_team_id
+                    .as_deref()
+                    .and_then(|tid| all_teams.iter().position(|t| t["id"] == tid))
+                {
+                    None => Some(s(&all_teams[0], "id")),
+                    Some(idx) if idx + 1 < all_teams.len() => Some(s(&all_teams[idx + 1], "id")),
+                    Some(_) => None,
+                }
+            };
+            let pid_team = id.clone();
             projects = projects.child(
                 row()
                     .gap(px(8.))
@@ -595,6 +703,27 @@ impl Orbit {
                     .text_size(px(12.5))
                     .child(div().size(px(8.)).rounded_full().bg(p.tint(&s(project, "color"))))
                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(s(project, "name")))
+                    .when(!all_teams.is_empty(), |d| {
+                        d.child(
+                            row()
+                                .id(SharedString::from(format!("proj-team-{id}")))
+                                .px(px(8.))
+                                .h(px(22.))
+                                .rounded_full()
+                                .bg(p.hover)
+                                .text_size(px(11.5))
+                                .text_color(p.secondary)
+                                .cursor_pointer()
+                                .child(current_team_name)
+                                .tooltip(|w, cx| {
+                                    gpui_component::tooltip::Tooltip::new("Click to switch owning team")
+                                        .build(w, cx)
+                                })
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    a.set_project_team(pid_team.clone(), next_team_id.clone(), cx)
+                                })),
+                        )
+                    })
                     .child(meta(count.to_string(), p).text_color(p.tertiary))
                     .child(
                         row()

@@ -185,7 +185,7 @@ impl QuickAdd {
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { audio::command(api, text) });
+            .spawn(async move { audio::command(api, text, None, None) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {

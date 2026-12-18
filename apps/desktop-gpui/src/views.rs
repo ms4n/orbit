@@ -228,6 +228,13 @@ impl Orbit {
         if self.route == "roadmap" {
             return self.roadmap(cx);
         }
+        if self.route == "my-work" {
+            return self.my_work_board(cx);
+        }
+        if let Some(slug) = self.route.strip_prefix("team:") {
+            let slug = slug.to_string();
+            return self.team_board(&slug, cx);
+        }
         if let Some(kind) = self.route.strip_prefix("reports:") {
             let kind = kind.to_string();
             return self.report_board(&kind, cx);

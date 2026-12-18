@@ -110,6 +110,7 @@ impl Orbit {
             }
             Panel::Schedule(_) => "YYYY-MM-DD or next Mon",
             Panel::NewReport(kind) if kind == "feature" => "What should Orbit do?",
+            Panel::NewReport(kind) if kind == "task" => "What needs to get done?",
             Panel::NewReport(_) => "What went wrong?",
             _ => "",
         };

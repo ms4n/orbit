@@ -159,20 +159,41 @@ fn record(api: &Api, email: &str, flag: &AtomicU8, events: &Sender<Event>) -> Re
     clip.send(api, email)
 }
 
-fn send_text(api: &Api, text: &str, key: &str) -> Result<Value> {
+fn send_text(
+    api: &Api,
+    text: &str,
+    key: &str,
+    report_id: Option<&str>,
+    active_team: Option<&str>,
+) -> Result<Value> {
     let input = text.trim();
     ensure!(!input.is_empty(), "Type a command.");
-    api.assistant(
-        json!({
-            "text":input, "today":chrono::Local::now().date_naive().to_string(),
-            "timezone":iana_time_zone::get_timezone().unwrap_or_else(|_|"UTC".into()),
-        }),
-        key,
-    )
+    let mut body = json!({
+        "text":input, "today":chrono::Local::now().date_naive().to_string(),
+        "timezone":iana_time_zone::get_timezone().unwrap_or_else(|_|"UTC".into()),
+    });
+    if let Some(rid) = report_id.filter(|v| !v.is_empty()) {
+        body["reportId"] = json!(rid);
+    }
+    if let Some(team) = active_team.filter(|v| !v.is_empty()) {
+        body["activeTeam"] = json!(team);
+    }
+    api.assistant(body, key)
 }
 
-pub fn command(api: Api, text: String) -> Result<Value> {
-    send_text(&api, &text, &Uuid::new_v4().to_string())
+pub fn command(
+    api: Api,
+    text: String,
+    report_id: Option<String>,
+    active_team: Option<String>,
+) -> Result<Value> {
+    send_text(
+        &api,
+        &text,
+        &Uuid::new_v4().to_string(),
+        report_id.as_deref(),
+        active_team.as_deref(),
+    )
 }
 
 // A single atomically replaced file binds the WAV and optional final text to
@@ -206,7 +227,7 @@ impl Clip {
     fn send(&self, api: &Api, email: &str) -> Result<Value> {
         let api = api.for_account(email);
         let result = match &self.transcript {
-            Some(text) => send_text(&api, text, &format!("live:{}", self.id))?,
+            Some(text) => send_text(&api, text, &format!("live:{}", self.id), None, None)?,
             None => api.voice(
                 STANDARD.decode(&self.audio)?,
                 &format!("voice:{}", self.id),
