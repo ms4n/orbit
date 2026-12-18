@@ -112,11 +112,14 @@ export async function runAssistant(
           return t.id === req.reports!.activeTeam || t.slug.toLowerCase() === needle || t.name.toLowerCase() === needle;
         })
       : undefined;
+    const callerEmail = req.reports.userEmail.trim().toLowerCase();
+    const callerTeams = reportTeams.filter((t) => t.members.includes(callerEmail)).map((t) => t.name);
+    const unassignedProjects = reportProjects.filter((p) => p.teamId == null).map((p) => p.name);
     reportContext = {
       recent: recent.map((r) => compactReport(r, reportProjects, reportTeams)),
       open: open ? fullReport(open, reportProjects, undefined, reportTeams) : undefined,
       projects: reportProjects.map((p) => {
-        const teamPart = p.teamId && teamNameById.has(p.teamId) ? `, team=${teamNameById.get(p.teamId)}` : "";
+        const teamPart = p.teamId && teamNameById.has(p.teamId) ? `, team=${teamNameById.get(p.teamId)}` : ", unassigned";
         return `${p.name} (${p.isPublic ? "public" : "private"}${teamPart})`;
       }),
       teams: reportTeams.map((t) => ({
@@ -128,6 +131,9 @@ export async function runAssistant(
       })),
       activeTeam: activeTeam ? `${activeTeam.name} (${activeTeam.slug}, mode=${activeTeam.boardMode})` : undefined,
       activeProject,
+      callerEmail,
+      callerTeams,
+      unassignedProjects,
       isSuperAdmin,
       isOwner: isSuperAdmin,
       people: reportSvc.users().map((u) => (u.name ? `${u.name} <${u.email}>` : u.email)),
@@ -166,7 +172,7 @@ export async function runAssistant(
     images: req.images,
     tools: req.reports ? [...ASSISTANT_TOOLS, ...EXTRA_TASK_TOOLS, ...REPORT_TOOLS] : [...ASSISTANT_TOOLS, ...EXTRA_TASK_TOOLS],
     execute,
-    maxSteps: req.reports ? 10 : 8,
+    maxSteps: req.reports ? 12 : 8,
   });
 
   // New tasks the model left uncategorized still get sorted (subtasks don't, as in the app).

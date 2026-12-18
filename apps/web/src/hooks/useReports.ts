@@ -5,8 +5,10 @@ import {
   reportTeamIds,
   type Report,
   type ReportPage,
+  type ReportProject,
   type ReportTeam,
   type ReportType,
+  type ReportUser,
   type ReportsPayload,
   type UpdateReportInput,
   type UpdateReportPageInput,
@@ -16,7 +18,10 @@ import { reportsApi } from "../lib/reportsApi";
 export const REPORTS_KEY = ["orbit", "reports"] as const;
 /** A report's comment threads: add the report id (and a tab key) for one thread. */
 export const REPORT_COMMENTS_KEY = ["orbit", "report-comments"] as const;
+const EMPTY_REPORTS: Report[] = [];
+const EMPTY_PROJECTS: ReportProject[] = [];
 const EMPTY_TEAMS: ReportTeam[] = [];
+const EMPTY_USERS: ReportUser[] = [];
 
 /**
  * Writes to one report (or team) go out one after another: pickers send
@@ -156,6 +161,7 @@ export function useReports(enabled = true) {
     // A refetch never puts the server's older text over an edit that hasn't saved yet.
     queryFn: async () => overlayUnsaved(await reportsApi.list()),
     enabled,
+    staleTime: 15_000,
     refetchInterval: REFRESH_MS,
     refetchIntervalInBackground: false,
   });
@@ -359,10 +365,10 @@ export function useReports(enabled = true) {
 
   return {
     query,
-    reports: data?.reports ?? [],
-    projects: data?.projects ?? [],
+    reports: data?.reports ?? EMPTY_REPORTS,
+    projects: data?.projects ?? EMPTY_PROJECTS,
     teams: data?.teams ?? EMPTY_TEAMS,
-    users: data?.users ?? [],
+    users: data?.users ?? EMPTY_USERS,
     /** Who is looking: role and team memberships. Older servers leave it out. */
     viewer: data?.viewer,
     newCounts,

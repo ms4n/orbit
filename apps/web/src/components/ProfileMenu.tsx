@@ -16,34 +16,55 @@ function initials(user: ProfileUser) {
   return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
 }
 
+/**
+ * Remembers loaded/failed image URLs across mounts so switching tabs or routes
+ * never re-fetches a failing Google photo URL or flashes a blank circle before
+ * showing the green initials disc.
+ */
+const avatarImageStatus = new Map<string, "loaded" | "failed">();
+
 /** The Google photo, or the user's initials on a green disc when there is none. */
 export function Avatar({ user, size = 24, className }: { user: ProfileUser; size?: number; className?: string }) {
-  const [broken, setBroken] = useState(false);
+  const src = user.picture?.trim() || undefined;
+  const cached = src ? avatarImageStatus.get(src) : undefined;
+  const [status, setStatus] = useState<"idle" | "loaded" | "failed">(() => cached ?? "idle");
+
+  // Keep local status aligned if the user prop changes to a different picture URL.
+  const effectiveStatus = !src ? "failed" : cached ?? status;
   const style = { width: size, height: size, fontSize: Math.round(size * 0.4) };
-  if (user.picture && !broken) {
-    return (
-      <img
-        src={user.picture}
-        alt=""
-        // Google's photo host refuses requests that carry a referrer.
-        referrerPolicy="no-referrer"
-        onError={() => setBroken(true)}
-        draggable={false}
-        style={style}
-        className={cn("rounded-full object-cover shrink-0 select-none", className)}
-      />
-    );
-  }
+
   return (
     <span
       aria-hidden
       style={style}
       className={cn(
-        "rounded-full shrink-0 inline-flex items-center justify-center font-semibold text-white bg-[linear-gradient(160deg,#a8d65a,#6fae2a)] select-none",
+        "relative overflow-hidden rounded-full shrink-0 inline-flex items-center justify-center font-semibold text-white bg-[linear-gradient(160deg,#a8d65a,#6fae2a)] select-none",
         className
       )}
     >
-      {initials(user)}
+      <span>{initials(user)}</span>
+      {src && effectiveStatus !== "failed" && (
+        <img
+          key={src}
+          src={src}
+          alt=""
+          // Google's photo host refuses requests that carry a referrer.
+          referrerPolicy="no-referrer"
+          onLoad={() => {
+            avatarImageStatus.set(src, "loaded");
+            setStatus("loaded");
+          }}
+          onError={() => {
+            avatarImageStatus.set(src, "failed");
+            setStatus("failed");
+          }}
+          draggable={false}
+          className={cn(
+            "absolute inset-0 w-full h-full object-cover select-none",
+            effectiveStatus === "loaded" ? "opacity-100" : "opacity-0"
+          )}
+        />
+      )}
     </span>
   );
 }
@@ -61,10 +82,13 @@ const displayName = (user: ProfileUser) => user.name ?? user.email.split("@")[0]
  */
 export function ProfileMenu({
   user,
+  teamSummary,
   onOpenSettings,
   onOpenHelp,
 }: {
   user: ProfileUser;
+  /** Short team / role line shown under the user's name (e.g. "Engineering", "Super admin"). */
+  teamSummary?: string;
   onOpenSettings: () => void;
   onOpenHelp: () => void;
 }) {
@@ -97,7 +121,9 @@ export function ProfileMenu({
             <span className="block truncate text-[12.5px] font-medium leading-[15px] text-[var(--text-primary)]">
               {displayName(user)}
             </span>
-            <span className="block truncate text-[11px] leading-[14px] text-[var(--text-tertiary)]">{user.email}</span>
+            <span className="block truncate text-[11px] leading-[14px] text-[var(--text-tertiary)]">
+              {teamSummary || user.email}
+            </span>
           </span>
         </button>
       </PopoverTrigger>

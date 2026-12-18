@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 const STORAGE_KEY = "orbit_sidebar_collapsed";
 
@@ -28,5 +28,5 @@ export function useSidebarState(): SidebarState {
   }, [collapsed]);
 
   const toggle = useCallback(() => setCollapsed((c) => !c), []);
-  return { collapsed, toggle };
+  return useMemo(() => ({ collapsed, toggle }), [collapsed, toggle]);
 }

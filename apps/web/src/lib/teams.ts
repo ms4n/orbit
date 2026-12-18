@@ -92,10 +92,88 @@ export function canEditReport(
   return teamCount === 0 && teams.length === 0;
 }
 
-/** Projects a team's board offers: its own, and the shared ones (no team). */
+/**
+ * Projects a team's board/sidebar shows:
+ * - When a specific team is active, strictly that team's own projects.
+ * - When All teams (null) is active, all visible projects (or when teams exist,
+ *   for non-admins only projects from visible teams / public projects).
+ */
 export function teamProjects<P extends Pick<ReportProject, "teamId">>(projects: readonly P[], teamId: string | null): P[] {
   if (!teamId) return [...projects];
-  return projects.filter((p) => !p.teamId || p.teamId === teamId);
+  return projects.filter((p) => p.teamId === teamId);
+}
+
+/**
+ * Shared Option A sidebar navigation model (used by Desktop Sidebar, Mobile Drawer,
+ * and mirrored in GPUI desktop). Keeps team chrome minimal for 0-team and 1-team
+ * workspaces and keeps cross-team public boards visually separated.
+ */
+export interface SidebarTeamLayout<T> {
+  /** Primary teams: viewer's own teams (or all teams for a super admin). */
+  primary: T[];
+  /** Cross-team public teams the viewer is NOT a member of (non-admin only). */
+  publicOthers: T[];
+  /** Show the zero-team "All Work" workspace row (no Teams heading, no "Board"). */
+  showAllWorkRow: boolean;
+  /** Show the "Teams" / "Your teams" section heading. */
+  showTeamsHeading: boolean;
+  /** Section heading text when showTeamsHeading is true. */
+  teamsHeading: string;
+  /** Show the "All teams" aggregate row (only for super admins or multi-team members). */
+  showAllTeamsRow: boolean;
+}
+
+export function resolveSidebarTeams<T extends { mine: boolean; isPublic: boolean }>(
+  teams: readonly T[],
+  isSuperAdmin: boolean
+): SidebarTeamLayout<T> {
+  if (teams.length === 0) {
+    return {
+      primary: [],
+      publicOthers: [],
+      showAllWorkRow: true,
+      showTeamsHeading: false,
+      teamsHeading: "Teams",
+      showAllTeamsRow: false,
+    };
+  }
+  if (isSuperAdmin) {
+    return {
+      primary: [...teams],
+      publicOthers: [],
+      showAllWorkRow: false,
+      showTeamsHeading: teams.length > 1,
+      teamsHeading: "Teams",
+      showAllTeamsRow: teams.length >= 2,
+    };
+  }
+  const primary = teams.filter((t) => t.mine);
+  const publicOthers = teams.filter((t) => !t.mine && t.isPublic);
+  const showAllTeamsRow = primary.length >= 2;
+  const showTeamsHeading = primary.length >= 2 || (primary.length === 1 && publicOthers.length > 0);
+  return {
+    primary,
+    publicOthers,
+    showAllWorkRow: false,
+    showTeamsHeading,
+    teamsHeading: publicOthers.length > 0 ? "Your teams" : "Teams",
+    showAllTeamsRow,
+  };
+}
+
+/** Short team / role label for the bottom account row so users always know their team(s). */
+export function viewerTeamSummary(
+  teams: ReadonlyArray<Pick<ReportTeam, "id" | "name">>,
+  viewer: Pick<ReportsViewer, "isSuperAdmin" | "teamIds"> | null | undefined
+): string | undefined {
+  if (!viewer) return undefined;
+  const mine = teams.filter((t) => viewer.teamIds.includes(t.id)).map((t) => t.name);
+  if (viewer.isSuperAdmin) {
+    if (mine.length === 0) return "Super admin";
+    return mine.length <= 2 ? `Super admin · ${mine.join(", ")}` : `Super admin · ${mine[0]} +${mine.length - 1}`;
+  }
+  if (mine.length === 0) return undefined;
+  return mine.length <= 2 ? mine.join(", ") : `${mine[0]} +${mine.length - 1}`;
 }
 
 /**

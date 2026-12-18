@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   AutoScrollActivator,
@@ -38,7 +38,7 @@ import {
 } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
 import { Badge, SectionHeader, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
-import { ListChecks, Lock, Paperclip, Plus, Search } from "../components/ui/Icon";
+import { Globe, ListChecks, Lock, Paperclip, Plus, Search } from "../components/ui/Icon";
 import { ReportSignals } from "../components/ReportSignals";
 import { ActiveFilterRow, BoardFilterButton, NO_PROJECT, OWNER_ME, activeFilters, useBoardFilter } from "../components/BoardFilter";
 import { TYPE_META } from "../components/reportTypeMeta";
@@ -83,6 +83,8 @@ interface ReportBoardViewProps {
   actions?: ReactNode;
   /** What + makes, for its label ("New work item"). */
   createLabel?: string;
+  /** True when viewing a cross-team public board (read and comment only; hides + New). */
+  readOnly?: boolean;
   /**
    * Scopes the board to one report project (a project workspace): the
    * project filter and "Group by project" give way to the workspace itself.
@@ -486,7 +488,7 @@ const ICON_MD = { width: "var(--icon-md)", height: "var(--icon-md)" };
  * columns sideways one at a time with the next peeking in; wide screens show
  * all three. Drag a card to change its stage or order; click it to open it.
  */
-export function ReportBoardView({
+export const ReportBoardView = memo(function ReportBoardView({
   scope,
   types,
   reports,
@@ -508,6 +510,7 @@ export function ReportBoardView({
   title,
   actions,
   createLabel = "New",
+  readOnly = false,
   lockedProjectId,
 }: ReportBoardViewProps) {
   const stored = useBoardFilter(scope);
@@ -803,20 +806,31 @@ export function ReportBoardView({
               <Search style={ICON_MD} strokeWidth={1.75} />
             </button>
           )}
-          <button
-            type="button"
-            data-haptic
-            className="o2-btn o2-btn-primary max-md:w-[var(--ctrl-btn-h)] max-md:px-0"
-            aria-label={createLabel}
-            title={createLabel}
-            onClick={() => {
-              haptic("light");
-              onCreate();
-            }}
-          >
-            <Plus style={ICON_MD} strokeWidth={1.75} />
-            <span className="max-md:hidden">New</span>
-          </button>
+          {readOnly ? (
+            <Badge
+              tone="neutral"
+              className="shrink-0"
+              title="Public cross-team board: you can open items, read them, and comment, but not edit."
+            >
+              <Globe style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} aria-hidden />
+              View only
+            </Badge>
+          ) : (
+            <button
+              type="button"
+              data-haptic
+              className="o2-btn o2-btn-primary max-md:w-[var(--ctrl-btn-h)] max-md:px-0"
+              aria-label={createLabel}
+              title={createLabel}
+              onClick={() => {
+                haptic("light");
+                onCreate();
+              }}
+            >
+              <Plus style={ICON_MD} strokeWidth={1.75} />
+              <span className="max-md:hidden">New</span>
+            </button>
+          )}
         </div>
         <ActiveFilterRow filter={stored} types={types} needsInfoCount={needsInfoCount} projects={projects} users={users} />
       </StickyBlurHeader>
@@ -926,4 +940,4 @@ export function ReportBoardView({
       )}
     </TaskSheet>
   );
-}
+});

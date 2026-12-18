@@ -147,12 +147,14 @@ export function filterVisibleTeams(viewer: VisibilityViewer, teams: readonly Rep
 
 /**
  * Projects visible to a viewer:
- * - Super admin: all projects.
+ * - Super admin: all projects (including unassigned ones).
  * - Regular user:
- *   - unassigned/shared projects (teamId == null)
+ *   - legacy no-teams mode (teamsById.size === 0): all unassigned projects
  *   - projects belonging to the viewer's own team(s)
  *   - projects explicitly marked isPublic = true
  *   - projects belonging to a public team
+ *   Once any team exists, private unassigned projects (teamId == null && !isPublic)
+ *   are hidden from regular members so names never leak and open empty.
  */
 export function filterVisibleProjects(
   viewer: VisibilityViewer,
@@ -161,7 +163,7 @@ export function filterVisibleProjects(
 ): ReportProject[] {
   if (viewer.isSuperAdmin) return [...projects];
   return projects.filter((p) => {
-    if (!p.teamId) return true;
+    if (!p.teamId) return ctx.teamsById.size === 0 || p.isPublic;
     if (ctx.memberTeamIds.has(p.teamId)) return true;
     if (p.isPublic) return true;
     if (ctx.teamsById.get(p.teamId)?.isPublic) return true;
@@ -172,14 +174,15 @@ export function filterVisibleProjects(
 /**
  * Whether a viewer may edit or delete a project:
  * - Super admin: always true.
- * - Regular user: only projects with no teamId (shared) or owned by their own team.
+ * - Regular user: projects owned by their own team, or unassigned projects ONLY
+ *   in legacy no-teams mode (teamsById.size === 0).
  */
 export function canViewerMutateProject(
   viewer: VisibilityViewer,
   project: Pick<ReportProject, "teamId">,
-  ctx: Pick<VisibilityContext, "memberTeamIds">
+  ctx: Pick<VisibilityContext, "teamsById" | "memberTeamIds">
 ): boolean {
   if (viewer.isSuperAdmin) return true;
-  if (!project.teamId) return true;
+  if (!project.teamId) return ctx.teamsById.size === 0;
   return ctx.memberTeamIds.has(project.teamId);
 }

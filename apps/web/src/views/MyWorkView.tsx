@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { REPORT_STATUS_LABELS, reportProjectIds, type Report, type ReportProject, type ReportStatus, type ReportTeam } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
 import { PERSONAL_LISTS, type ActiveRoute, type TaskCounts } from "../components/Sidebar";
@@ -38,7 +38,7 @@ const GROUPS: ReportStatus[] = ["in_progress", "new", "done"];
  * My Work: every item assigned to me across teams, by stage, plus the way
  * into my personal task lists (Today, Inbox, Upcoming, Waiting).
  */
-export function MyWorkView({
+export const MyWorkView = memo(function MyWorkView({
   reports,
   projects,
   teams,
@@ -185,7 +185,7 @@ export function MyWorkView({
       </div>
     </TaskSheet>
   );
-}
+});
 
 function WorkRow({
   report,

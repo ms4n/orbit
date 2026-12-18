@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { memo, useMemo, type ComponentProps } from "react";
 import type { ReportProject, ReportType } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
 import { Badge, Button, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
@@ -68,7 +68,7 @@ export function PinToggle({ pinned, onToggle, name }: { pinned: boolean; onToggl
  * (filters, drag and drop, the report sheet), locked to this project. The
  * header row is the project's name, its pin, Filter, Search and +.
  */
-export function ReportProjectWorkspaceView({
+export const ReportProjectWorkspaceView = memo(function ReportProjectWorkspaceView({
   projectId,
   types,
   pinned,
@@ -77,6 +77,7 @@ export function ReportProjectWorkspaceView({
   ...board
 }: ReportProjectWorkspaceViewProps) {
   const project = board.projects.find((p) => p.id === projectId);
+  const singleProject = useMemo(() => (project ? [project] : []), [project]);
 
   if (!project) {
     return (
@@ -120,7 +121,7 @@ export function ReportProjectWorkspaceView({
     <ReportBoardView
       {...board}
       allProjects={board.projects}
-      projects={[project]}
+      projects={singleProject}
       types={types}
       scope={`project:${projectId}`}
       lockedProjectId={projectId}
@@ -128,4 +129,4 @@ export function ReportProjectWorkspaceView({
       actions={<PinToggle pinned={pinned} onToggle={onTogglePin} name={project.name} />}
     />
   );
-}
+});

@@ -220,15 +220,17 @@ test("cross-team visibility: super admin sees everything; members only see own t
     filterVisibleTeams(mktViewer, teams).map((t) => t.id),
     ["t-eng", "t-mkt"]
   );
-  // Visible projects: B2B Portal (public team), Launches (own team), Press Kit (own + public), Shared (null)
+  // Visible projects: B2B Portal (public team), Launches (own team), Press Kit (own + public).
+  // Unassigned private project (p-shared) is HIDDEN from regular members once any team exists!
   assert.deepEqual(
     filterVisibleProjects(mktViewer, projects, mktCtx).map((p) => p.id),
-    ["p-b2b", "p-launch", "p-press", "p-shared"]
+    ["p-b2b", "p-launch", "p-press"]
   );
-  // Project mutation: own team + shared ONLY; cannot mutate Engineering's B2B Portal
+  // Project mutation: own team ONLY once teams exist; cannot mutate unassigned or Engineering projects
   assert.equal(canViewerMutateProject(mktViewer, mktLaunchProj, mktCtx), true);
-  assert.equal(canViewerMutateProject(mktViewer, sharedProj, mktCtx), true);
+  assert.equal(canViewerMutateProject(mktViewer, sharedProj, mktCtx), false);
   assert.equal(canViewerMutateProject(mktViewer, b2bProj, mktCtx), false);
+  assert.equal(canViewerMutateProject(superAdmin, sharedProj, adminCtx), true);
 
   // Reports:
   // - Engineering public bug (inherited via B2B Portal -> Engineering isPublic): READ ONLY cross-team!
@@ -270,10 +272,13 @@ test("cross-team visibility: super admin sees everything; members only see own t
   assert.equal(canViewerMutateReport(devViewer, assignedToDev, devCtx), true);
 });
 
-test("legacy no-teams workspace allows all signed-in members to share unscoped reports", () => {
+test("legacy no-teams workspace allows all signed-in members to share unscoped reports and unassigned projects", () => {
   const member: VisibilityViewer = { email: "dev@liwip.com", isSuperAdmin: false };
-  const ctx = buildVisibilityContext(member, [], []);
+  const unassigned = makeProject({ id: "p-legacy", name: "Legacy", teamId: null, isPublic: false });
+  const ctx = buildVisibilityContext(member, [unassigned], []);
   const report = makeReport({ id: "r-legacy", number: 1, createdBy: "owner@liwip.com" });
   assert.equal(canViewerReadReport(member, report, ctx), true);
   assert.equal(canViewerMutateReport(member, report, ctx), true);
+  assert.deepEqual(filterVisibleProjects(member, [unassigned], ctx).map((p) => p.id), ["p-legacy"]);
+  assert.equal(canViewerMutateProject(member, unassigned, ctx), true);
 });
