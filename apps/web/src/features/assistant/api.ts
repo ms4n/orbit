@@ -45,7 +45,7 @@ export type AssistantAction =
       previous: Array<TaskUndoFields & { taskId: string }>;
     }
   | {
-      /** A bug report, feature request, report project or team change; pageId for a tab or comment target. */
+      /** A work item, bug report, feature request, report project or team change; pageId for a tab or comment target. */
       type:
         | "report_created"
         | "report_updated"
@@ -63,6 +63,12 @@ export type AssistantAction =
       pageId?: string | null;
       commentId?: string;
       title: string;
+    }
+  | {
+      /** A team workspace or a report project changed (Orbit 2.0): the board refreshes at once. */
+      type: "team_created" | "team_updated" | "report_project_created" | "report_project_updated";
+      id: string;
+      title: string;
     };
 
 export interface AssistantAttachment {
@@ -71,9 +77,16 @@ export interface AssistantAttachment {
   contentType: string;
 }
 
-/** True for the actions that changed a report rather than a task. */
+/** True for the actions that changed a report itself (with a reportId) rather than a task. */
 export const isReportAction = (a: AssistantAction): a is Extract<AssistantAction, { reportId: string }> =>
-  a.type.startsWith("report_");
+  a.type.startsWith("report_") && "reportId" in a;
+
+/**
+ * True for every action the reports board shows: reports, their tabs and
+ * comments, teams and report projects. Any of these refreshes the board.
+ */
+export const isWorkspaceAction = (a: AssistantAction): boolean =>
+  a.type.startsWith("report_") || a.type.startsWith("team_");
 
 export interface AssistantResult {
   transcript: string;
@@ -109,7 +122,9 @@ export async function sendCommand(
   /** Optional uploaded images pasted/picked into the assistant box. */
   attachments?: AssistantAttachment[],
   /** The report project workspace open on screen, if any. */
-  reportProjectId?: string
+  reportProjectId?: string,
+  /** The team workspace on screen (id or slug), so "add a work item" lands there. */
+  activeTeam?: string
 ): Promise<AssistantResult> {
   const res = await fetch("/api/v1/assistant/command", {
     method: "POST",
@@ -124,6 +139,7 @@ export async function sendCommand(
       ...context(),
       ...(reportId ? { reportId } : {}),
       ...(reportProjectId ? { reportProjectId } : {}),
+      ...(activeTeam ? { activeTeam } : {}),
       ...(attachments?.length ? { attachments } : {}),
     }),
     signal,
@@ -142,7 +158,9 @@ export async function sendVoice(
   key?: string,
   account?: string,
   reportId?: string,
-  reportProjectId?: string
+  reportProjectId?: string,
+  /** The team workspace on screen (id or slug). */
+  activeTeam?: string
 ): Promise<AssistantResult> {
   const form = new FormData();
   form.append("audio", audio, "command");
@@ -151,6 +169,7 @@ export async function sendVoice(
   form.append("timezone", ctx.timezone);
   if (reportId) form.append("reportId", reportId);
   if (reportProjectId) form.append("reportProjectId", reportProjectId);
+  if (activeTeam) form.append("activeTeam", activeTeam);
   const res = await fetch("/api/v1/assistant/voice", {
     method: "POST",
     credentials: "include",

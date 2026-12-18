@@ -10,3 +10,5 @@ export { Popover, PopoverTrigger, PopoverContent } from "./Popover";
 export { ProgressRing } from "./ProgressRing";
 export { BottomSheet } from "./BottomSheet";
 export { Segmented, type SegmentedOption } from "./Segmented";
+export { AdaptiveMenu, MenuHeading } from "./AdaptiveMenu";
+export { Switch } from "./Switch";

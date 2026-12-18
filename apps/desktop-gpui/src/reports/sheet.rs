@@ -180,7 +180,11 @@ impl Orbit {
             // A new report opens once the server has numbered it.
             let id = self.reports.open.clone().filter(|id| !id.starts_with("local-"))?;
             let report = self.report(&id)?.clone();
-            self.report_panel(&report, p, window, cx)
+            if self.can_edit_report(&report) {
+                self.report_panel(&report, p, window, cx)
+            } else {
+                self.public_report(&report, p, window, cx)
+            }
         };
         let width = (f32::from(window.viewport_size().width) - 16.).min(900.);
         Some(
@@ -282,6 +286,21 @@ impl Orbit {
             .text_size(px(12.))
             .text_color(p.tertiary)
             .child(stage_badge(&s(report, "status"), p));
+        if self.route != "roadmap" {
+            signals = signals.child(
+                row()
+                    .gap(px(4.))
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded_full()
+                    .bg(p.hover)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.secondary)
+                    .child(icon("Globe", 11., p.secondary))
+                    .child("Read-only · Public team"),
+            );
+        }
         let priority = s(report, "priority");
         if !priority.is_empty() {
             let mut label = priority.clone();

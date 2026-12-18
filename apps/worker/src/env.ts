@@ -24,6 +24,8 @@ export interface Env {
    */
   PUBLIC_FILES_ORIGIN?: string;
   OWNER_EMAIL: string;
+  /** Additional super admin emails (comma/space separated) who see all teams and manage workspace settings. */
+  SUPER_ADMIN_EMAILS?: string;
   /** More Google accounts allowed to sign in, comma or space separated. Each has its own separate data. */
   ALLOWED_EMAILS?: string;
   GOOGLE_CLIENT_ID: string;

@@ -4,6 +4,7 @@ pub(super) enum Action {
     Go(String),
     Theme,
     Task(Value),
+    Report(String),
 }
 pub(super) struct Choice(&'static str, String, &'static str, Action);
 impl Orbit {
@@ -78,11 +79,33 @@ impl Orbit {
             ))
         }
         list.push(Choice(
+            "UserCheck",
+            "My Work".into(),
+            "Navigation",
+            Action::Go("my-work".into()),
+        ));
+        list.push(Choice(
+            "Globe",
+            "Public Board".into(),
+            "Navigation",
+            Action::Go("roadmap".into()),
+        ));
+        list.push(Choice(
             "Trash2",
             "Trash".into(),
             "Navigation",
             Action::Go("trash".into()),
         ));
+        for team in self.report_teams() {
+            let slug = s(team, "slug");
+            let key = if slug.is_empty() { s(team, "id") } else { slug };
+            list.push(Choice(
+                "Users",
+                s(team, "name"),
+                "Teams",
+                Action::Go(format!("team:{key}")),
+            ));
+        }
         for (key, kind, section, glyph) in [
             ("projects", "project", "Projects", "Folder"),
             ("savedViews", "saved-view", "Smart Views", "Filter"),
@@ -97,6 +120,28 @@ impl Orbit {
             }
         }
         list.retain(|c| format!("{} {}", c.2, c.1).to_lowercase().contains(&q));
+        for r in self.reports() {
+            if list.len() >= 120 {
+                break;
+            }
+            let title = s(r, "title");
+            let num = r["number"].as_i64().map(|n| format!("#{n}")).unwrap_or_default();
+            let hay = format!("{num} {title} {}", s(r, "body")).to_lowercase();
+            if q.is_empty() || hay.contains(&q) {
+                let kind = s(r, "type");
+                let (glyph, section) = match kind.as_str() {
+                    "bug" => ("Bug", "Bug Reports"),
+                    "feature" => ("Lightbulb", "Feature Requests"),
+                    _ => ("Briefcase", "Work"),
+                };
+                list.push(Choice(
+                    glyph,
+                    if num.is_empty() { title } else { format!("{num} · {title}") },
+                    section,
+                    Action::Report(s(r, "id")),
+                ));
+            }
+        }
         for t in items(&self.data, "tasks")
             .iter()
             .chain(&self.dialog.results)
@@ -147,6 +192,10 @@ impl Orbit {
                     tasks.push(t)
                 }
                 self.select(Some(id), cx)
+            }
+            Action::Report(id) => {
+                self.reports.open = Some(id);
+                cx.notify()
             }
         }
     }

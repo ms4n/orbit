@@ -27,10 +27,8 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   REPORT_STATUSES,
   REPORT_STATUS_LABELS,
-  REPORT_TYPE_LABELS,
   midpointOrder,
   reportProjectIds,
-  reportTeamIds,
   type Report,
   type ReportProject,
   type ReportStatus,
@@ -39,23 +37,33 @@ import {
   type ReportUser,
 } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
-import { Badge, Button, SectionHeader, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
-import { Globe, HelpCircle, Layers, ListChecks, Lock, Paperclip, Plus, Users } from "../components/ui/Icon";
-import { NEEDS_INFO_STYLE, ReportSignals } from "../components/ReportSignals";
+import { Badge, SectionHeader, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
+import { ListChecks, Lock, Paperclip, Plus, Search } from "../components/ui/Icon";
+import { ReportSignals } from "../components/ReportSignals";
+import { ActiveFilterRow, BoardFilterButton, NO_PROJECT, OWNER_ME, activeFilters, useBoardFilter } from "../components/BoardFilter";
+import { TYPE_META } from "../components/reportTypeMeta";
+import { TeamDot } from "../components/TeamSwitcher";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
 import { setCardDragging } from "../lib/cardDrag";
 import { useSnapHaptic } from "../hooks/useSnapHaptic";
-import { perAccountKey } from "../lib/account";
-import { openExternal } from "../lib/desktop";
 
 interface ReportBoardViewProps {
-  type: ReportType;
+  /** Where the filter is remembered: a team workspace ("team:<slug>") or a project ("project:<id>"). */
+  scope: string;
+  /** The item types this board shows (from the team's board mode); one type hides the Type filter. */
+  types: readonly ReportType[];
+  /** The items in scope (the team's, or the project's), every type. */
   reports: Report[];
+  /** The projects this board offers in its filter and rows: the team's own and the shared ones. */
   projects: ReportProject[];
+  /** Every project the viewer can see, for the names on cards. */
+  allProjects?: ReportProject[];
   teams: ReportTeam[];
+  /** Show each card's team (All teams). */
+  showTeam?: boolean;
   users: ReportUser[];
-  /** The signed-in user's email (for "Assigned to me" and "My teams"). */
+  /** The signed-in user's email (for "Assigned to me"). */
   me: string | undefined;
   loading: boolean;
   error: string | null;
@@ -64,15 +72,22 @@ interface ReportBoardViewProps {
   onCreate: () => void;
   /** A drag changes the stage and order only, never the projects. */
   onMove: (id: string, patch: { status?: ReportStatus; sortOrder: string }) => void;
+  /** Cross-team public items can't be dragged: they are read and comment only. */
+  canMove?: (report: Report) => boolean;
   onOpenMobileMenu: () => void;
+  /** The header's search button (Cmd+K). */
+  onOpenSearch?: () => void;
+  /** The header's title: the team switcher, or the project's name. */
+  title: ReactNode;
+  /** More header buttons, before Filter (a project's pin). */
+  actions?: ReactNode;
+  /** What + makes, for its label ("New work item"). */
+  createLabel?: string;
   /**
-   * Scopes the board to one report project (a project workspace): only its
-   * reports show, and the project chips and "Group by project" give way to
-   * the workspace's own header. Owner, team and needs-info filters stay.
+   * Scopes the board to one report project (a project workspace): the
+   * project filter and "Group by project" give way to the workspace itself.
    */
   lockedProjectId?: string;
-  /** Replaces the title row (the workspace's project header and tabs). */
-  header?: ReactNode;
 }
 
 const EASE_OUT = "cubic-bezier(0.2, 0, 0, 1)";
@@ -108,8 +123,6 @@ const DROP_CLICK_GUARD_MS = 350;
 /** Longest wait for a phone lane's glide onto the dropped column before snapping resumes. */
 const LANE_SETTLE_MAX_MS = 600;
 const COLUMN_PREFIX = "column:";
-const NO_PROJECT = "none";
-const NO_TEAM = "none";
 const ALL_LANE = "all";
 /** A project workspace's (empty) project picks: one stable set, so memos keep. */
 const NO_PICKS = new Set<string>();
@@ -260,6 +273,8 @@ function ReportCard({
   report,
   projects,
   showProject,
+  showType,
+  team,
   users,
   selected,
   lifted,
@@ -270,6 +285,10 @@ function ReportCard({
   projects: ReportProject[];
   /** Off in project rows: the row already says it. */
   showProject: boolean;
+  /** A board with several types marks each card with its type's icon. */
+  showType?: boolean;
+  /** Its team, on the All teams board. */
+  team?: ReportTeam;
   users: ReportUser[];
   selected?: boolean;
   /** The copy under the finger or pointer while dragging. */
@@ -281,6 +300,8 @@ function ReportCard({
   const project = showProject ? projects[0] : undefined;
   const isPublic = projects.some((p) => p.isPublic);
   const shots = (report.body.match(/!\[[^\]]*\]\(/g) ?? []).length;
+  const type = TYPE_META[report.type] ?? TYPE_META.feature;
+  const TypeIcon = type.icon;
   return (
     <div
       className={cn(
@@ -304,7 +325,18 @@ function ReportCard({
       </div>
       <ReportSignals report={report} />
       <div className="flex items-center gap-2 min-w-0 orbit-meta text-[var(--text-tertiary)]">
+        {showType && (
+          <span className="shrink-0 inline-flex" title={type.one} aria-label={type.one}>
+            <TypeIcon style={{ width: "var(--icon-sm)", height: "var(--icon-sm)", color: `var(--palette-${type.tint})` }} strokeWidth={1.75} />
+          </span>
+        )}
         <span className="tabular-nums shrink-0">#{report.number}</span>
+        {team && (
+          <span className="shrink-0 max-w-[96px] inline-flex items-center gap-1" title={`Team: ${team.name}`}>
+            <TeamDot color={team.color} className="w-1.5 h-1.5" />
+            <span className="truncate">{team.name}</span>
+          </span>
+        )}
         {project && (
           <span className="min-w-0 inline-flex items-center gap-1">
             <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: cssColor(project.color) }} />
@@ -318,18 +350,18 @@ function ReportCard({
         )}
         {isPublic && report.hiddenFromPublic && (
           <span className="shrink-0 inline-flex items-center" title="Private: not on In the Works" aria-label="Private">
-            <Lock className="w-3 h-3" strokeWidth={1.75} />
+            <Lock style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} />
           </span>
         )}
         {list && (
           <span className="shrink-0 inline-flex items-center gap-0.5 tabular-nums">
-            <ListChecks className="w-3 h-3" strokeWidth={1.75} />
+            <ListChecks style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} />
             {list.done}/{list.total}
           </span>
         )}
         {shots > 0 && (
           <span className="shrink-0 inline-flex items-center gap-0.5 tabular-nums">
-            <Paperclip className="w-3 h-3" strokeWidth={1.75} />
+            <Paperclip style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} />
             {shots}
           </span>
         )}
@@ -353,14 +385,19 @@ function SortableCard({
   report: Report;
   projects: ReportProject[];
   showProject: boolean;
+  showType: boolean;
+  team?: ReportTeam;
   users: ReportUser[];
   selected: boolean;
+  /** Read only (a cross-team public item): it opens, but never drags. */
+  locked?: boolean;
   /** Some card on the board is being dragged. */
   boardDragging: boolean;
   onOpen: (id: string) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: sortId,
+    disabled: props.locked,
     transition: { duration: 200, easing: EASE_OUT },
   });
   return (
@@ -386,6 +423,8 @@ function SortableCard({
           report={props.report}
           projects={props.projects}
           showProject={props.showProject}
+          showType={props.showType}
+          team={props.team}
           users={props.users}
           selected={props.selected}
           still={isDragging || props.boardDragging}
@@ -420,9 +459,8 @@ function Column({
         // Concentric corners: the column's radius is the card's plus the 6px gap between them.
         "flex flex-col rounded-[calc(var(--radius-row)+6px)] p-1.5",
         compact ? "min-h-[88px]" : "min-h-[160px]",
-        " bg-[var(--bg-canvas)]",
-        // One swipe moves one column; it can't fling past the next.
-        "max-md:snap-start max-md:snap-always max-md:shrink-0 max-md:w-[82vw] max-md:max-w-[360px]",
+        // One swipe moves one column (see .o2-kanban): ~84vw wide on phones, so the next one peeks in.
+        "bg-[var(--bg-canvas)]",
         // No outline at rest (it would double the card's at the corners); an accent one while a card is over it.
         isOver && "outline outline-1 -outline-offset-1 outline-[var(--accent-primary)]"
       )}
@@ -438,68 +476,24 @@ function Column({
   );
 }
 
-interface BoardFilter {
-  projects: Set<string>;
-  teams: Set<string>;
-  mine: boolean;
-  myTeams: boolean;
-  grouped: boolean;
-  needsInfo: boolean;
-}
 
-/** Which projects, teams and owners a board is filtered to, remembered per board (and per project workspace). */
-function useBoardFilter(type: ReportType, scope?: string) {
-  const key = perAccountKey(scope ? `orbit_report_filter:${type}:project:${scope}` : `orbit_report_filter:${type}`);
-  const read = (): BoardFilter => {
-    try {
-      const raw = JSON.parse(localStorage.getItem(key) ?? "{}") as {
-        projects?: string[];
-        teams?: string[];
-        mine?: boolean;
-        myTeams?: boolean;
-        grouped?: boolean;
-        needsInfo?: boolean;
-      };
-      return {
-        projects: new Set(raw.projects ?? []),
-        teams: new Set(raw.teams ?? []),
-        mine: !!raw.mine,
-        myTeams: !!raw.myTeams,
-        grouped: !!raw.grouped,
-        needsInfo: !!raw.needsInfo,
-      };
-    } catch {
-      return { projects: new Set(), teams: new Set(), mine: false, myTeams: false, grouped: false, needsInfo: false };
-    }
-  };
-  const [state, setState] = useState(read);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => setState(read()), [key]);
-  const save = (patch: Partial<BoardFilter>) => {
-    const next = { ...state, ...patch };
-    setState(next);
-    try {
-      localStorage.setItem(key, JSON.stringify({ ...next, projects: [...next.projects], teams: [...next.teams] }));
-    } catch {
-      /* storage unavailable */
-    }
-  };
-  return { ...state, save };
-}
-
-const chip =
-  "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-9 px-2.5 max-md:px-3.5 rounded-full text-[12.5px] max-md:text-[13.5px] font-medium leading-none whitespace-nowrap cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent] max-md:snap-start max-md:active:scale-[0.97] motion-reduce:active:scale-100 transition-[color,background-color,transform] duration-150 select-none";
-const chipOff = "bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]";
+const ICON_MD = { width: "var(--icon-md)", height: "var(--icon-md)" };
 
 /**
- * A kanban board of bug reports or feature requests: New, In progress, Done.
- * Drag a card to change its stage or order; click it to open the report.
+ * A team's Kanban board (Orbit 2.0): New, In progress, Done. One 48px header
+ * row (title, Filter, Search, +); filters live in one sheet or popover, and
+ * only while some are on does one compact line name them. Phones scroll the
+ * columns sideways one at a time with the next peeking in; wide screens show
+ * all three. Drag a card to change its stage or order; click it to open it.
  */
 export function ReportBoardView({
-  type,
+  scope,
+  types,
   reports,
   projects,
+  allProjects,
   teams,
+  showTeam = false,
   users,
   me,
   loading,
@@ -508,70 +502,53 @@ export function ReportBoardView({
   onOpen,
   onCreate,
   onMove,
+  canMove,
   onOpenMobileMenu,
+  onOpenSearch,
+  title,
+  actions,
+  createLabel = "New",
   lockedProjectId,
-  header,
 }: ReportBoardViewProps) {
-  const stored = useBoardFilter(type, lockedProjectId);
+  const stored = useBoardFilter(scope);
   // A workspace is one project already: no project picks, no project rows.
   const filter = lockedProjectId ? { ...stored, projects: NO_PICKS, grouped: false } : stored;
-  const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+  const projectById = useMemo(() => new Map((allProjects ?? projects).map((p) => [p.id, p])), [allProjects, projects]);
+  const offered = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
   const teamById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
-  /** Its projects that still exist, primary first; [NO_PROJECT] for none. */
+  /** Its projects on this board, primary first; [NO_PROJECT] for none. */
   const projectKeys = (r: Report) => {
-    const ids = reportProjectIds(r).filter((id) => projectById.has(id));
+    const ids = reportProjectIds(r).filter((id) => offered.has(id));
     return ids.length > 0 ? ids : [NO_PROJECT];
   };
-  /** Its teams that still exist; [NO_TEAM] for none. */
-  const teamKeys = (r: Report) => {
-    const ids = reportTeamIds(r).filter((id) => teamById.has(id));
-    return ids.length > 0 ? ids : [NO_TEAM];
-  };
-  const ofType = useMemo(
-    () =>
-      reports.filter((r) => r.type === type && (!lockedProjectId || reportProjectIds(r).includes(lockedProjectId))),
-    [reports, type, lockedProjectId]
+  const inScope = useMemo(
+    () => reports.filter((r) => types.includes(r.type) && (!lockedProjectId || reportProjectIds(r).includes(lockedProjectId))),
+    [reports, types, lockedProjectId]
   );
-  const needsInfoCount = useMemo(() => ofType.filter((r) => r.needsInfo).length, [ofType]);
-  const myTeamIds = useMemo(
-    () => new Set(me ? teams.filter((t) => t.members.includes(me)).map((t) => t.id) : []),
-    [teams, me]
-  );
-  // A remembered filter with nothing left to match quietly lets go, so the board never looks empty for no reason.
-  const needsInfoOn = filter.needsInfo && needsInfoCount > 0;
-  const myTeamsOn = filter.myTeams && myTeamIds.size > 0;
-  const teamFilter = useMemo(
-    () => new Set([...filter.teams].filter((k) => k === NO_TEAM || teamById.has(k))),
-    [filter.teams, teamById]
-  );
+  const needsInfoCount = useMemo(() => inScope.filter((r) => r.needsInfo).length, [inScope]);
+  const active = activeFilters(filter, { types, needsInfoCount });
+  const ownerEmail = filter.owner === OWNER_ME ? me : filter.owner;
   const shown = useMemo(
     () =>
-      ofType.filter((r) => {
-        if (filter.mine && !(me && r.owners.includes(me))) return false;
-        if (needsInfoOn && !r.needsInfo) return false;
-        if (myTeamsOn && !reportTeamIds(r).some((id) => myTeamIds.has(id))) return false;
-        if (teamFilter.size > 0 && !teamKeys(r).some((k) => teamFilter.has(k))) return false;
+      inScope.filter((r) => {
+        if (active.type && r.type !== active.type) return false;
+        if (filter.owner && !(ownerEmail && r.owners.includes(ownerEmail))) return false;
+        if (active.needsInfo && !r.needsInfo) return false;
         if (filter.projects.size === 0) return true;
         return projectKeys(r).some((k) => filter.projects.has(k));
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ofType, filter.mine, filter.projects, me, projectById, teamById, needsInfoOn, myTeamsOn, myTeamIds, teamFilter]
+    [inScope, active.type, active.needsInfo, filter.owner, ownerEmail, filter.projects, offered]
   );
-  // A report counts once under each of its projects (and teams).
+  // An item counts once under each of its projects.
   const projectCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const r of ofType) for (const key of projectKeys(r)) counts.set(key, (counts.get(key) ?? 0) + 1);
+    for (const r of inScope) for (const key of projectKeys(r)) counts.set(key, (counts.get(key) ?? 0) + 1);
     return counts;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ofType, projectById]);
-  const teamCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const r of ofType) for (const key of teamKeys(r)) counts.set(key, (counts.get(key) ?? 0) + 1);
-    return counts;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ofType, teamById]);
+  }, [inScope, offered]);
 
-  /** The rows a report shows in: every project it has when grouped. */
+  /** The rows an item shows in: every project it has when grouped. */
   const lanesOf = (r: Report) => (!filter.grouped ? [ALL_LANE] : projectKeys(r));
 
   // Rows of the board: one per project when grouped (in project order), else one.
@@ -579,14 +556,14 @@ export function ReportBoardView({
     if (!filter.grouped) return [{ key: ALL_LANE, name: "", color: "" }];
     const picked = (key: string) => filter.projects.size === 0 || filter.projects.has(key);
     const rows: Lane[] = projects
-      .filter((p) => picked(p.id))
+      .filter((p) => picked(p.id) && (projectCounts.get(p.id) ?? 0) > 0)
       .map((p) => ({ key: p.id, name: p.name, color: p.color, isPublic: p.isPublic }));
     if (picked(NO_PROJECT) && (shown.some((r) => lanesOf(r).includes(NO_PROJECT)) || rows.length === 0)) {
       rows.push({ key: NO_PROJECT, name: "No project", color: "" });
     }
     return rows;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter.grouped, filter.projects, projects, shown]);
+  }, [filter.grouped, filter.projects, projects, shown, projectCounts]);
 
   // Column contents ("<lane>|<status>" -> "<lane>~<report id>" keys), in manual order.
   const layout = useMemo(() => {
@@ -597,7 +574,7 @@ export function ReportBoardView({
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, lanes]);
-  const byId = useMemo(() => new Map(ofType.map((r) => [r.id, r])), [ofType]);
+  const byId = useMemo(() => new Map(inScope.map((r) => [r.id, r])), [inScope]);
 
   // ---- Drag and drop: the same feel as task lists --------------------------
   const sensors = useSensors(
@@ -676,8 +653,6 @@ export function ReportBoardView({
   };
 
   // ---- Collision: the column first, then the closest card inside it --------
-  // Cards never match a card in another column, and column changes carry
-  // hysteresis (see pickColumn), so nothing ping-pongs across a boundary.
   const lastColumnRef = useRef<string | undefined>(undefined);
   const collisionDetection = useCallback<CollisionDetection>((args) => {
     const columnContainers = args.droppableContainers.filter((c) => String(c.id).startsWith(COLUMN_PREFIX));
@@ -698,23 +673,23 @@ export function ReportBoardView({
     return Object.keys(l).find((k) => l[k]!.includes(id));
   };
 
-  const handleDragStart = ({ active }: DragStartEvent) => {
+  const handleDragStart = ({ active: a }: DragStartEvent) => {
     window.clearTimeout(clearTimerRef.current);
     window.clearTimeout(dropGuardTimerRef.current);
     justDroppedRef.current = false;
     stopSettling();
     setSettling(false);
-    lastColumnRef.current = columnOf(String(active.id), layout);
-    setActiveId(String(active.id));
+    lastColumnRef.current = columnOf(String(a.id), layout);
+    setActiveId(String(a.id));
     setPreview(layout);
     document.body.style.cursor = "grabbing";
     haptic("light");
   };
 
-  const handleDragOver = ({ active, over }: DragOverEvent) => {
+  const handleDragOver = ({ active: a, over }: DragOverEvent) => {
     const l = previewRef.current;
     if (!over || !l || justMovedRef.current) return;
-    const id = String(active.id);
+    const id = String(a.id);
     const from = columnOf(id, l);
     const to = columnOf(String(over.id), l);
     // A card moves between stages of its own row only: dragging never changes its projects.
@@ -724,7 +699,7 @@ export function ReportBoardView({
     const overId = String(over.id);
     if (!overId.startsWith(COLUMN_PREFIX)) {
       const overIndex = target.indexOf(overId);
-      const r = active.rect.current.translated;
+      const r = a.rect.current.translated;
       const below = !!r && r.top + r.height / 2 > over.rect.top + over.rect.height / 2;
       if (overIndex >= 0) index = overIndex + (below ? 1 : 0);
     }
@@ -746,9 +721,9 @@ export function ReportBoardView({
     settleLane(column);
   };
 
-  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+  const handleDragEnd = ({ active: a, over }: DragEndEvent) => {
     const l = previewRef.current;
-    const id = String(active.id);
+    const id = String(a.id);
     const column = l ? columnOf(id, l) : undefined;
     if (!over || !l || !column) {
       endDrag(columnOf(id, layout));
@@ -780,234 +755,75 @@ export function ReportBoardView({
     });
   };
 
-  const handleDragCancel = ({ active }: DragCancelEvent) => {
-    endDrag(columnOf(String(active.id), layout));
+  const handleDragCancel = ({ active: a }: DragCancelEvent) => {
+    endDrag(columnOf(String(a.id), layout));
     setPreview(null);
   };
 
-  const active = activeId ? byId.get(reportIdOf(activeId)) : undefined;
-  const label = REPORT_TYPE_LABELS[type];
-  const filtering = filter.mine || needsInfoOn || myTeamsOn || filter.projects.size > 0 || teamFilter.size > 0;
-  const toggleIn = (set: Set<string>, key: string) => {
-    const next = new Set(set);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
-    haptic("light");
-    return next;
-  };
-  const toggleProject = (key: string) => filter.save({ projects: toggleIn(filter.projects, key) });
-  const toggleTeam = (key: string) => filter.save({ teams: toggleIn(teamFilter, key) });
+  const lifted = activeId ? byId.get(reportIdOf(activeId)) : undefined;
   const cardProjects = (r: Report) => reportProjectIds(r).flatMap((id) => projectById.get(id) ?? []);
+  const cardTeam = (r: Report) => {
+    if (!showTeam) return undefined;
+    const direct = r.teamIds?.find((id) => teamById.has(id));
+    if (direct) return teamById.get(direct);
+    for (const pid of reportProjectIds(r)) {
+      const tid = projectById.get(pid)?.teamId;
+      if (tid && teamById.has(tid)) return teamById.get(tid);
+    }
+    return undefined;
+  };
+  const multiType = types.length > 1;
+  const emptyNew = types.length === 1 ? `New ${TYPE_META[types[0]!].one.toLowerCase()}s land here.` : "New items land here.";
 
   const snapHaptic = useSnapHaptic<HTMLDivElement>();
+  const filterProjects = useMemo(
+    () => projects.map((project) => ({ project, count: projectCounts.get(project.id) ?? 0 })),
+    [projects, projectCounts]
+  );
 
   return (
     <TaskSheet>
-      <StickyBlurHeader innerClassName="max-w-[1180px]">
-        {header ?? (
-        <div className="flex items-center justify-between gap-2 md:gap-3">
-          <div className="min-w-0 flex items-center gap-1 md:gap-2.5">
-            <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
-            <div className="min-w-0 flex items-baseline gap-2 md:gap-2.5">
-              <h1 className="orbit-view-title max-md:truncate">{label.many}</h1>
-              {ofType.length > 0 && (
-                <span className="text-[15px] font-medium text-[var(--text-tertiary)] tabular-nums">{ofType.length}</span>
-              )}
-            </div>
-          </div>
-          <div className="shrink-0 flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => openExternal(`${window.location.origin}/board`)}
-              title="Open In the Works, the public board"
-              aria-label="Open In the Works, the public board"
-              className="w-8 h-8 max-md:w-10 max-md:h-10 inline-flex items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation"
-            >
-              <Globe className="w-4 h-4" strokeWidth={1.5} />
+      <StickyBlurHeader innerClassName="max-w-[1180px]" className="pb-1.5 md:pb-3 md:pt-4">
+        <div className="o2-header-row">
+          <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
+          <div className="min-w-0 flex-1 flex items-center">{title}</div>
+          {actions}
+          <BoardFilterButton
+            filter={stored}
+            types={types}
+            projects={filterProjects}
+            noProjectCount={projectCounts.get(NO_PROJECT) ?? 0}
+            users={users}
+            me={me}
+            needsInfoCount={needsInfoCount}
+            lockedProject={!!lockedProjectId}
+          />
+          {onOpenSearch && (
+            <button type="button" data-haptic className="o2-icon-btn" aria-label="Search" title="Search (Cmd+K)" onClick={onOpenSearch}>
+              <Search style={ICON_MD} strokeWidth={1.75} />
             </button>
-            <Button
-              variant="primary"
-              size="sm"
-              data-haptic
-              className="max-md:h-9 max-md:px-3.5 max-md:rounded-full max-md:text-[14px] touch-manipulation"
-              onClick={() => {
-                haptic("light");
-                onCreate();
-              }}
-            >
-              <Plus className="w-3.5 h-3.5" strokeWidth={2} />
-              New
-            </Button>
-          </div>
-        </div>
-        )}
-        {(projects.length > 0 || ofType.length > 0) && (
-          <div
-            role="group"
-            aria-label="Filter reports"
-            // Phones: the strip runs edge to edge with a soft fade at the right, so it reads as scrollable.
-            className="mt-2.5 max-md:mt-3 -mx-1 max-md:-mx-4 flex items-center gap-1.5 max-md:gap-2 overflow-x-auto overscroll-x-contain px-1 max-md:pl-4 max-md:pr-8 py-0.5 max-md:snap-x max-md:snap-proximity max-md:scroll-px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-md:[mask-image:linear-gradient(to_right,#000_calc(100%_-_28px),transparent)]"
+          )}
+          <button
+            type="button"
+            data-haptic
+            className="o2-btn o2-btn-primary max-md:w-[var(--ctrl-btn-h)] max-md:px-0"
+            aria-label={createLabel}
+            title={createLabel}
+            onClick={() => {
+              haptic("light");
+              onCreate();
+            }}
           >
-            <button
-              type="button"
-              aria-pressed={!filtering}
-              data-haptic
-              onClick={() => {
-                haptic("light");
-                filter.save({ projects: new Set(), teams: new Set(), mine: false, myTeams: false, needsInfo: false });
-              }}
-              title="Show every report"
-              className={cn(chip, !filtering ? "bg-[var(--text-primary)] text-[var(--bg-canvas)]" : chipOff)}
-            >
-              All <span className="tabular-nums opacity-60">{ofType.length}</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={filter.mine}
-              data-haptic
-              onClick={() => {
-                haptic("light");
-                filter.save({ mine: !filter.mine });
-              }}
-              className={cn(chip, filter.mine ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]" : chipOff)}
-            >
-              Assigned to me
-            </button>
-            {myTeamIds.size > 0 && (
-              <button
-                type="button"
-                aria-pressed={myTeamsOn}
-                data-haptic
-                onClick={() => {
-                  haptic("light");
-                  filter.save({ myTeams: !myTeamsOn });
-                }}
-                title="Only reports tagged with a team you're in"
-                className={cn(chip, myTeamsOn ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]" : chipOff)}
-              >
-                <Users className="w-3.5 h-3.5" strokeWidth={1.75} />
-                My teams
-              </button>
-            )}
-            {needsInfoCount > 0 && (
-              <button
-                type="button"
-                aria-pressed={needsInfoOn}
-                data-haptic
-                onClick={() => {
-                  haptic("light");
-                  filter.save({ needsInfo: !needsInfoOn });
-                }}
-                title="Only reports waiting on more information from the reporter"
-                className={cn(chip, !needsInfoOn && chipOff)}
-                style={needsInfoOn ? NEEDS_INFO_STYLE : undefined}
-              >
-                <HelpCircle className="w-3.5 h-3.5" strokeWidth={1.75} />
-                Needs info <span className="tabular-nums opacity-60">{needsInfoCount}</span>
-              </button>
-            )}
-            {!lockedProjectId && (
-            <button
-              type="button"
-              aria-pressed={filter.grouped}
-              data-haptic
-              onClick={() => {
-                haptic("light");
-                filter.save({ grouped: !filter.grouped });
-              }}
-              title="One row per project. A report in several projects shows in each of their rows."
-              className={cn(chip, filter.grouped ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]" : chipOff)}
-            >
-              <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />
-              Group by project
-            </button>
-            )}
-            {!lockedProjectId && <span aria-hidden className="shrink-0 w-px h-4 bg-[var(--border-hairline)] mx-0.5" />}
-            {!lockedProjectId && projects.map((p) => {
-              const on = filter.projects.has(p.id);
-              const count = projectCounts.get(p.id) ?? 0;
-              if (!on && count === 0) return null;
-              const color = cssColor(p.color);
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  aria-pressed={on}
-                  data-haptic
-                  onClick={() => toggleProject(p.id)}
-                  className={cn(chip, !on && chipOff)}
-                  style={on ? { color, backgroundColor: `color-mix(in srgb, ${color} 16%, transparent)` } : undefined}
-                >
-                  <span aria-hidden className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
-                  {p.name}
-                  {p.isPublic && <Globe className="w-3 h-3 opacity-60" strokeWidth={1.75} aria-label="Public" />}
-                  <span className="tabular-nums opacity-60">{count}</span>
-                </button>
-              );
-            })}
-            {!lockedProjectId && (projectCounts.get(NO_PROJECT) ?? 0) > 0 && (
-              <button
-                type="button"
-                aria-pressed={filter.projects.has(NO_PROJECT)}
-                data-haptic
-                onClick={() => toggleProject(NO_PROJECT)}
-                className={cn(
-                  chip,
-                  filter.projects.has(NO_PROJECT)
-                    ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
-                    : chipOff
-                )}
-              >
-                No project <span className="tabular-nums opacity-60">{projectCounts.get(NO_PROJECT)}</span>
-              </button>
-            )}
-            {teams.length > 0 && <span aria-hidden className="shrink-0 w-px h-4 bg-[var(--border-hairline)] mx-0.5" />}
-            {teams.map((t) => {
-              const on = teamFilter.has(t.id);
-              const count = teamCounts.get(t.id) ?? 0;
-              if (!on && count === 0) return null;
-              const color = cssColor(t.color);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  aria-pressed={on}
-                  data-haptic
-                  onClick={() => toggleTeam(t.id)}
-                  title={`Team: ${t.name}`}
-                  className={cn(chip, !on && chipOff)}
-                  style={on ? { color, backgroundColor: `color-mix(in srgb, ${color} 16%, transparent)` } : undefined}
-                >
-                  <Users className="w-3.5 h-3.5" strokeWidth={1.75} style={{ color }} />
-                  {t.name}
-                  <span className="tabular-nums opacity-60">{count}</span>
-                </button>
-              );
-            })}
-            {teams.length > 0 && (teamCounts.get(NO_TEAM) ?? 0) > 0 && (
-              <button
-                type="button"
-                aria-pressed={teamFilter.has(NO_TEAM)}
-                data-haptic
-                onClick={() => toggleTeam(NO_TEAM)}
-                title="Reports no team has picked up yet"
-                className={cn(
-                  chip,
-                  teamFilter.has(NO_TEAM)
-                    ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
-                    : chipOff
-                )}
-              >
-                No team <span className="tabular-nums opacity-60">{teamCounts.get(NO_TEAM)}</span>
-              </button>
-            )}
-          </div>
-        )}
+            <Plus style={ICON_MD} strokeWidth={1.75} />
+            <span className="max-md:hidden">New</span>
+          </button>
+        </div>
+        <ActiveFilterRow filter={stored} types={types} needsInfoCount={needsInfoCount} projects={projects} users={users} />
       </StickyBlurHeader>
 
       {error ? (
         <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">{error}</p>
-      ) : loading && ofType.length === 0 ? (
+      ) : loading && inScope.length === 0 ? (
         <p className="py-14 text-center orbit-meta text-[var(--text-tertiary)]">Loading…</p>
       ) : (
         <DndContext
@@ -1040,21 +856,10 @@ export function ReportBoardView({
               return (
                 <section key={lane.key} aria-label={lane.name || undefined}>
                   {filter.grouped && (
-                    <SectionHeader
-                      title={lane.name}
-                      count={laneCount}
-                      dotColor={lane.color || undefined}
-                      className="mb-2.5"
-                    />
+                    <SectionHeader title={lane.name} count={laneCount} dotColor={lane.color || undefined} className="mb-2.5" />
                   )}
-                  {/* Phones: the columns slide edge to edge and snap to the page margin (not while a card is dragged). */}
-                  <div
-                    ref={snapHaptic}
-                    className={cn(
-                      "grid md:grid-cols-[repeat(3,minmax(232px,1fr))] md:overflow-x-auto gap-3 max-md:flex max-md:items-start max-md:overflow-x-auto max-md:overscroll-x-contain max-md:-mx-3 max-md:px-3 max-md:scroll-px-3 sm:max-md:-mx-6 sm:max-md:px-6 sm:max-md:scroll-px-6 max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden",
-                      snapOff ? "max-md:snap-none" : "max-md:snap-x max-md:snap-mandatory"
-                    )}
-                  >
+                  {/* Phones: the columns slide one at a time, the next one peeking in (not while a card is dragged). */}
+                  <div ref={snapHaptic} className="o2-kanban md:overflow-x-auto sm:max-md:-mx-6 sm:max-md:px-6" data-snap-off={snapOff || undefined}>
                     {REPORT_STATUSES.map((status) => {
                       const container = `${lane.key}|${status}`;
                       const ids = columns[container] ?? [];
@@ -1070,8 +875,11 @@ export function ReportBoardView({
                                 report={report}
                                 projects={cardProjects(report)}
                                 showProject={!filter.grouped && !lockedProjectId}
+                                showType={multiType}
+                                team={cardTeam(report)}
                                 users={users}
                                 selected={selectedId === report.id}
+                                locked={canMove ? !canMove(report) : false}
                                 boardDragging={dragging}
                                 onOpen={onOpen}
                               />
@@ -1082,9 +890,9 @@ export function ReportBoardView({
                               {filter.grouped
                                 ? "Drag cards here."
                                 : status === "new"
-                                  ? filtering
+                                  ? active.count > 0
                                     ? "Nothing new here."
-                                    : `New ${label.one.toLowerCase()}s land here.`
+                                    : emptyNew
                                   : "Drag cards here."}
                             </p>
                           )}
@@ -1095,20 +903,17 @@ export function ReportBoardView({
                 </section>
               );
             })}
-            {filter.grouped && projects.length === 0 && (
-              <p className="orbit-meta text-[var(--text-tertiary)] text-center">
-                No projects yet. Add one from a report&apos;s project pill, or in Settings, Reports.
-              </p>
-            )}
           </div>
           {createPortal(
             <DragOverlay dropAnimation={DROP_ANIMATION} zIndex={60} className="pointer-events-none">
-              {active ? (
+              {lifted ? (
                 <div className="pointer-events-none">
                   <ReportCard
-                    report={active}
-                    projects={cardProjects(active)}
+                    report={lifted}
+                    projects={cardProjects(lifted)}
                     showProject={!filter.grouped && !lockedProjectId}
+                    showType={multiType}
+                    team={cardTeam(lifted)}
                     users={users}
                     lifted
                   />

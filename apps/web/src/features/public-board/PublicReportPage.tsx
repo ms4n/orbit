@@ -15,7 +15,7 @@ const link = "text-[var(--accent-primary)] hover:underline";
 export function PublicReportPage({ number }: { number: number }) {
   useTheme();
   const isDesktop = useMediaQuery("(min-width: 768px)");
-  const query = useQuery({ queryKey: ["orbit", "public-board"], queryFn: fetchPublicReports, refetchInterval: 60_000 });
+  const query = useQuery({ queryKey: ["orbit", "public-board"], queryFn: () => fetchPublicReports(), refetchInterval: 60_000 });
   const report = query.data?.reports.find((r) => r.number === number) ?? null;
   const [tab, setTab] = useState<string | null>(() => new URLSearchParams(window.location.search).get("tab"));
 

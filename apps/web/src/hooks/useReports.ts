@@ -6,6 +6,7 @@ import {
   type Report,
   type ReportPage,
   type ReportTeam,
+  type ReportType,
   type ReportsPayload,
   type UpdateReportInput,
   type UpdateReportPageInput,
@@ -351,8 +352,8 @@ export function useReports(enabled = true) {
 
   const data = query.data;
   const newCounts = useMemo(() => {
-    const counts = { bug: 0, feature: 0 };
-    for (const r of data?.reports ?? []) if (r.status === "new") counts[r.type] += 1;
+    const counts: Record<ReportType, number> = { bug: 0, feature: 0, task: 0 };
+    for (const r of data?.reports ?? []) if (r.status === "new" && r.type in counts) counts[r.type] += 1;
     return counts;
   }, [data?.reports]);
 
@@ -362,6 +363,8 @@ export function useReports(enabled = true) {
     projects: data?.projects ?? [],
     teams: data?.teams ?? EMPTY_TEAMS,
     users: data?.users ?? [],
+    /** Who is looking: role and team memberships. Older servers leave it out. */
+    viewer: data?.viewer,
     newCounts,
     createReport,
     updateReport,

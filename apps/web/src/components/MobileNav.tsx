@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { animate, motion, useMotionValue } from "motion/react";
-import { Calendar, Clock, Inbox, SunMedium, type IconComponent } from "./ui/Icon";
-import type { ActiveRoute } from "./Sidebar";
+import { CheckCircle2, Columns3, Folder, type IconComponent } from "./ui/Icon";
+import { isPersonalTaskRoute, type ActiveRoute } from "./Sidebar";
 import { paletteVar, type PaletteKey } from "../lib/colors";
 import { INDICATOR_SPRING } from "../lib/motion";
 import { haptic } from "../lib/haptics";
@@ -11,14 +11,25 @@ interface MobileNavProps {
   onSelectRoute: (route: ActiveRoute) => void;
 }
 
-type TabKey = "inbox" | "today" | "upcoming" | "waiting";
+type TabKey = "board" | "my-work" | "report-projects";
 
+/**
+ * Orbit 2.0's dock: exactly three tabs and the orb. The public board is not a
+ * tab: it sits in the team menu. Personal tasks live under My Work.
+ */
 const TABS: Array<{ key: TabKey; label: string; icon: IconComponent; tint: PaletteKey }> = [
-  { key: "inbox", label: "Inbox", icon: Inbox, tint: "blue" },
-  { key: "today", label: "Today", icon: SunMedium, tint: "orange" },
-  { key: "upcoming", label: "Upcoming", icon: Calendar, tint: "red" },
-  { key: "waiting", label: "Waiting", icon: Clock, tint: "purple" },
+  { key: "board", label: "Board", icon: Columns3, tint: "blue" },
+  { key: "my-work", label: "My Work", icon: CheckCircle2, tint: "orange" },
+  { key: "report-projects", label: "Projects", icon: Folder, tint: "purple" },
 ];
+
+/** The tab a route belongs to (a task list is under My Work, a project under Projects). */
+function tabOf(route: ActiveRoute): TabKey | null {
+  if (route.kind === "board" || route.kind === "roadmap") return "board";
+  if (route.kind === "my-work" || isPersonalTaskRoute(route)) return "my-work";
+  if (route.kind === "report-projects" || route.kind === "report-project") return "report-projects";
+  return null;
+}
 
 /** Sideways movement that turns a press into a slide. */
 const SLIDE_START_PX = 6;
@@ -47,7 +58,8 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
   /** The highlight's offset from the first tab, in px. */
   const x = useMotionValue(0);
 
-  const activeIndex = TABS.findIndex((t) => t.key === route.kind);
+  const activeTab = tabOf(route);
+  const activeIndex = TABS.findIndex((t) => t.key === activeTab);
   const shownIndex = hoverIndex ?? activeIndex;
 
   useLayoutEffect(() => {
@@ -166,7 +178,7 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
       )}
       {TABS.map((tab, i) => {
         const Icon = tab.icon;
-        const active = route.kind === tab.key;
+        const active = activeTab === tab.key;
         const shown = shownIndex === i;
         return (
           <motion.button
@@ -175,7 +187,8 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
             data-haptic
             aria-current={active ? "page" : undefined}
             onClick={() => {
-              if (!sliding && !active) {
+              // From a task list or a project, the tab goes back to its top page.
+              if (!sliding && route.kind !== tab.key) {
                 haptic("light");
                 onSelectRoute({ kind: tab.key });
               }
@@ -185,9 +198,9 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
             className="relative flex-1 min-w-0 h-full rounded-full flex flex-col items-center justify-center gap-[3px] cursor-pointer"
           >
             <Icon
-              className="relative w-5 h-5 transition-colors duration-150"
-              strokeWidth={shown ? 1.9 : 1.6}
-              style={{ color: shown ? paletteVar(tab.tint) : "var(--text-secondary)" }}
+              className="relative transition-colors duration-150"
+              strokeWidth={1.75}
+              style={{ width: "var(--icon-lg)", height: "var(--icon-lg)", color: shown ? paletteVar(tab.tint) : "var(--text-secondary)" }}
             />
             <span
               className="relative text-[10px] leading-[12px] font-medium tracking-[0.01em] transition-colors duration-150"

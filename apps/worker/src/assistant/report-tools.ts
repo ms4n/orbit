@@ -2,6 +2,7 @@ import {
   REPORT_PRIORITIES,
   REPORT_STATUSES,
   REPORT_TYPES,
+  TEAM_BOARD_MODES,
   createReportCommentSchema,
   createReportPageSchema,
   createReportProjectSchema,
@@ -19,7 +20,9 @@ import {
   type ReportTeam,
 } from "@orbit/shared";
 import type { Env } from "../env";
+import { isSuperAdminEmail } from "../accounts";
 import { ReportService, type ReportEventDraft } from "../services/report-service";
+import type { VisibilityViewer } from "../services/report-visibility";
 import { sendReportEvents } from "../services/report-webhook";
 import type { AssistantAction, ToolExecutor, ToolResult, ToolSpec } from "./types";
 
@@ -28,46 +31,46 @@ export const REPORT_BODY_BUDGET = 15_000;
 /** Recent reports listed in the system prompt. */
 export const RECENT_REPORTS = 80;
 
-const REF = { type: "string", description: "Report id, or its number (\"24\" or \"#24\")" };
+const REF = { type: "string", description: "Report or work item id, or its number (\"24\" or \"#24\")" };
 
 /**
- * Bug reports and feature requests: one board shared by every signed-in user.
- * The assistant acts for the signed-in user: new reports start private unless
- * the user explicitly asks to publish them; publishing a report project and
- * managing teams remain owner-only, matching the reports API.
+ * Multi-team work items, bug reports, and feature requests: visibility-scoped
+ * to the signed-in user. Super admins see and manage all teams and projects;
+ * regular users manage their own team(s) and can read & comment on cross-team
+ * public items.
  */
 export const REPORT_TOOLS: ToolSpec[] = [
   {
     name: "find_reports",
     description:
-      "Search or filter bug reports and feature requests by keywords, number, status, owner, project, team, reporter, needsInfo flag, or completion/update date.",
+      "Search or filter work items, bug reports, and feature requests by keywords, number, type (bug/feature/task), status, owner, project, team, reporter, needsInfo flag, or completion/update date.",
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
-        query: { type: "string", description: "Optional keywords or report number (#24)" },
-        type: { type: "string", enum: [...REPORT_TYPES] },
+        query: { type: "string", description: "Optional keywords or item number (#24)" },
+        type: { type: "string", enum: [...REPORT_TYPES], description: "bug, feature, or task (work item)" },
         status: { type: "string", enum: [...REPORT_STATUSES] },
-        needsInfo: { type: "boolean", description: "Filter reports waiting on reporter info" },
-        owner: { type: "string", description: "Owner email (\"my reports\" is the user's own email)" },
-        project: { type: "string", description: "Report project name" },
-        team: { type: "string", description: "Report team name" },
+        needsInfo: { type: "boolean", description: "Filter items waiting on reporter info" },
+        owner: { type: "string", description: "Owner email (\"my items\" / \"my reports\" is the user's own email)" },
+        project: { type: "string", description: "Report project name or id" },
+        team: { type: "string", description: "Team name, slug, id, or \"none\"" },
         reporter: { type: "string", description: "Who reported it" },
-        completedSince: { type: "string", description: "ISO date (YYYY-MM-DD) to list reports moved to done since then" },
-        updatedSince: { type: "string", description: "ISO date (YYYY-MM-DD) to list reports updated since then" },
+        completedSince: { type: "string", description: "ISO date (YYYY-MM-DD) to list items moved to done since then" },
+        updatedSince: { type: "string", description: "ISO date (YYYY-MM-DD) to list items updated since then" },
       },
     },
   },
   {
     name: "find_similar_reports",
     description:
-      "Check for semantically similar or duplicate existing bug reports and feature requests before creating a new one.",
+      "Check for semantically similar or duplicate existing work items, bug reports, and feature requests before creating a new one.",
     parameters: {
       type: "object",
       required: ["query"],
       additionalProperties: false,
       properties: {
-        query: { type: "string", description: "Short summary of the bug or feature to check" },
+        query: { type: "string", description: "Short summary of the bug, feature, or work item to check" },
         type: { type: "string", enum: [...REPORT_TYPES] },
         project: { type: "string", description: "Optional report project name" },
       },
@@ -76,19 +79,19 @@ export const REPORT_TOOLS: ToolSpec[] = [
   {
     name: "get_report",
     description:
-      "Read one report in full: title, status, priority, projects, teams, owners, reporter, visibility, needsInfo, target, timeline, overview body, every tab, and recent comments.",
+      "Read one work item, bug report, or feature request in full: title, type, status, priority, projects, teams, owners, reporter, visibility, needsInfo, target, timeline, overview body, every tab, and recent comments.",
     parameters: { type: "object", required: ["ref"], additionalProperties: false, properties: { ref: REF } },
   },
   {
     name: "create_report",
     description:
-      "File a new bug report or feature request. Starts private (public: false) unless the user explicitly asks to make it public/publish it.",
+      "File a new work item (\"task\"), bug report (\"bug\"), or feature request (\"feature\"). Starts private (public: false) unless the user explicitly asks to publish it.",
     parameters: {
       type: "object",
       required: ["type", "title"],
       additionalProperties: false,
       properties: {
-        type: { type: "string", enum: [...REPORT_TYPES] },
+        type: { type: "string", enum: [...REPORT_TYPES], description: "bug, feature, or task (general team work item)" },
         title: { type: "string", description: "Short title in sentence case" },
         body: { type: "string", description: "Overview in clean markdown" },
         status: { type: "string", enum: [...REPORT_STATUSES], description: "Default new" },
@@ -96,9 +99,9 @@ export const REPORT_TOOLS: ToolSpec[] = [
         projects: {
           type: "array",
           items: { type: "string" },
-          description: "All report project names to tag (first is primary). Use when a report spans multiple projects.",
+          description: "All report project names to tag (first is primary). Use when an item spans multiple projects.",
         },
-        teams: { type: "array", items: { type: "string" }, description: "Report team names to tag" },
+        teams: { type: "array", items: { type: "string" }, description: "Team names, slugs, or ids to tag" },
         owners: { type: "array", items: { type: "string" }, description: "Owner emails from the people list" },
         priority: { type: "string", enum: [...REPORT_PRIORITIES] },
         reporter: { type: "string", description: "Who reported it, if mentioned" },
@@ -106,7 +109,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
         target: { type: "string", description: "Optional target window (e.g. This week, Next week, This month, Later)" },
         public: {
           type: "boolean",
-          description: "true publishes it on the public board (if in a public project); default false (private). Only set true when explicitly asked.",
+          description: "true publishes on the public board (if its project/team is public). Only set true when explicitly asked; default false.",
         },
       },
     },
@@ -114,14 +117,14 @@ export const REPORT_TOOLS: ToolSpec[] = [
   {
     name: "update_report",
     description:
-      "Change a report. Only send what changes. body with bodyMode \"append\" adds to the end of the overview; \"replace\" rewrites it, only when the user asks.",
+      "Change a work item, bug report, or feature request. Only send what changes. body with bodyMode \"append\" adds to the end of the overview; \"replace\" rewrites it, only when the user asks.",
     parameters: {
       type: "object",
       required: ["ref"],
       additionalProperties: false,
       properties: {
         ref: REF,
-        type: { type: "string", enum: [...REPORT_TYPES], description: "Switch between bug and feature" },
+        type: { type: "string", enum: [...REPORT_TYPES], description: "Switch between bug, feature, and task" },
         title: { type: "string" },
         body: { type: "string", description: "Markdown for the overview (main page)" },
         bodyMode: { type: "string", enum: ["append", "replace"], description: "Default append" },
@@ -134,12 +137,12 @@ export const REPORT_TOOLS: ToolSpec[] = [
         projects: {
           type: "array",
           items: { type: "string" },
-          description: "Exact list of report project names (first is primary; [] clears all projects). Keeps/adds multiple projects.",
+          description: "Exact list of project names to set (first is primary; [] clears all projects)",
         },
         teams: {
           type: "array",
           items: { type: "string" },
-          description: "Exact list of report team names ([] clears all teams).",
+          description: "Exact list of team names, slugs, or ids to set ([] clears all teams)",
         },
         reporter: { type: ["string", "null"], description: "Who reported it, or null to clear" },
         needsInfo: { type: "boolean", description: "True if waiting on more details from the reporter, false to clear" },
@@ -158,25 +161,43 @@ export const REPORT_TOOLS: ToolSpec[] = [
         },
         public: {
           type: "boolean",
-          description: "true publishes the report on the public board (when in a public project); false hides it. Only set true when explicitly asked.",
+          description: "true shows the item on the public board; false hides it. Only set true when explicitly asked.",
         },
+        private: { type: "boolean", description: "Legacy alias for public: false (true hides from public board)" },
+      },
+    },
+  },
+  {
+    name: "bulk_update_reports",
+    description:
+      "Apply the same change (status, priority, type, teams, project, projects, owners, needsInfo, or target) to multiple work items or reports in one call.",
+    parameters: {
+      type: "object",
+      required: ["refs"],
+      additionalProperties: false,
+      properties: {
+        refs: { type: "array", items: { type: "string" }, description: "Report numbers or ids (e.g. [\"#5\", \"#8\"])" },
+        type: { type: "string", enum: [...REPORT_TYPES] },
+        status: { type: "string", enum: [...REPORT_STATUSES] },
+        priority: { type: ["string", "null"], enum: [...REPORT_PRIORITIES, null] },
+        project: { type: ["string", "null"] },
+        projects: { type: "array", items: { type: "string" } },
+        teams: { type: "array", items: { type: "string" } },
+        owners: { type: "array", items: { type: "string" } },
+        needsInfo: { type: "boolean" },
+        target: { type: ["string", "null"] },
       },
     },
   },
   {
     name: "delete_report",
-    description: "Permanently delete a bug report or feature request. Only when the user explicitly asks to delete it.",
-    parameters: {
-      type: "object",
-      required: ["ref"],
-      additionalProperties: false,
-      properties: { ref: REF },
-    },
+    description: "Permanently delete a work item, bug report, or feature request. Only when the user explicitly asks to delete it.",
+    parameters: { type: "object", required: ["ref"], additionalProperties: false, properties: { ref: REF } },
   },
   {
     name: "add_report_comment",
     description:
-      "Add a comment to a report's Overview or a specific markdown tab. Prefer this over add_report_page for status updates, small discussions, follow-ups, or attaching screenshots.",
+      "Add a comment to a report or work item's Overview or a specific markdown tab. Prefer this over add_report_page for status updates, small discussions, follow-ups, or attaching screenshots.",
     parameters: {
       type: "object",
       required: ["ref", "body"],
@@ -193,7 +214,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
   },
   {
     name: "update_report_comment",
-    description: "Edit the body of an existing comment on a report (read comment ids with get_report first).",
+    description: "Edit an existing comment on a report (read commentId from get_report first).",
     parameters: {
       type: "object",
       required: ["ref", "commentId", "body"],
@@ -201,13 +222,13 @@ export const REPORT_TOOLS: ToolSpec[] = [
       properties: {
         ref: REF,
         commentId: { type: "string", description: "Comment id from get_report" },
-        body: { type: "string", description: "Replacement markdown body" },
+        body: { type: "string", description: "Updated comment text in markdown" },
       },
     },
   },
   {
     name: "delete_report_comment",
-    description: "Delete a comment on a report (read comment ids with get_report first). Only when explicitly asked.",
+    description: "Delete a comment on a report (read commentId from get_report first). Only when explicitly asked.",
     parameters: {
       type: "object",
       required: ["ref", "commentId"],
@@ -221,7 +242,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
   {
     name: "add_report_page",
     description:
-      "Add a new markdown document tab to a report (for detailed specs, fix notes, or proof). For quick updates or discussion, use add_report_comment instead.",
+      "Add a new markdown document tab to a report or work item (for detailed specs, fix notes, or proof). For quick updates or discussion, use add_report_comment instead.",
     parameters: {
       type: "object",
       required: ["ref", "title", "body"],
@@ -251,6 +272,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
           type: "boolean",
           description: "true shows the tab on the public board; false hides it. Only set true when explicitly asked.",
         },
+        private: { type: "boolean", description: "Legacy alias for public: false" },
       },
     },
   },
@@ -268,9 +290,19 @@ export const REPORT_TOOLS: ToolSpec[] = [
     },
   },
   {
+    name: "list_teams",
+    description: "List all teams visible to the user (with slug, boardMode, isPublic, and members).",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+  },
+  {
+    name: "list_report_projects",
+    description: "List all report/product projects visible to the user (with owning team and public status).",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+  },
+  {
     name: "manage_report_project",
     description:
-      "Create, rename, recolor, publish/unpublish, or delete a report project (used for Bug Reports, Feature Requests and the Roadmap). Changing isPublic is owner-only.",
+      "Create, rename, recolor, link/unlink to a team, publish/unpublish, or delete a report project. Changing isPublic is super-admin only.",
     parameters: {
       type: "object",
       required: ["action"],
@@ -279,10 +311,11 @@ export const REPORT_TOOLS: ToolSpec[] = [
         action: { type: "string", enum: ["create", "update", "delete"] },
         project: { type: "string", description: "Existing report project name or id (for update or delete)" },
         name: { type: "string", description: "Project name (for create or rename)" },
+        team: { type: ["string", "null"], description: "Owning team name, slug, or id, or null for shared/unassigned" },
         color: { type: "string", description: "Optional hex color like #FF6B00" },
         isPublic: {
           type: "boolean",
-          description: "true publishes the project on In the Works; false makes it private (owner-only; only set true when explicitly asked)",
+          description: "true publishes the project on /board; false makes it private (super-admin only)",
         },
       },
     },
@@ -290,21 +323,26 @@ export const REPORT_TOOLS: ToolSpec[] = [
   {
     name: "manage_report_team",
     description:
-      "Create, update (rename, recolor, set members), or delete a team for bug reports and feature requests. Owner-only.",
+      "Create, update (rename, slug, boardMode, isPublic, color, members, addMembers, removeMembers), or delete a team workspace. Super-admin only.",
     parameters: {
       type: "object",
       required: ["action"],
       additionalProperties: false,
       properties: {
         action: { type: "string", enum: ["create", "update", "delete"] },
-        team: { type: "string", description: "Existing team name or id (for update or delete)" },
+        team: { type: "string", description: "Existing team name, slug, or id (for update or delete)" },
         name: { type: "string", description: "Team name (for create or rename)" },
+        slug: { type: "string", description: "Optional URL slug (lowercase letters, numbers, hyphens)" },
+        boardMode: { type: "string", enum: [...TEAM_BOARD_MODES], description: "engineering, general (default), or all" },
+        isPublic: { type: "boolean", description: "When true, non-hidden team items are visible cross-team and on /board" },
         color: { type: "string", description: "Optional hex color" },
         members: {
           type: "array",
           items: { type: "string" },
           description: "Orbit user emails on the team (replaces member list on update)",
         },
+        addMembers: { type: "array", items: { type: "string" }, description: "Emails to add to existing members on update" },
+        removeMembers: { type: "array", items: { type: "string" }, description: "Emails to remove from existing members on update" },
       },
     },
   },
@@ -382,14 +420,13 @@ const fail = (message: string): ToolResult => ({ ok: false, output: { error: mes
 const zodFail = (issues: { path: PropertyKey[]; message: string }[]) =>
   fail(issues.map((i) => `${i.path.map(String).join(".")}: ${i.message}`).join("; "));
 
-export type ReportToolEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL"> & {
+export type ReportToolEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "SUPER_ADMIN_EMAILS" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL"> & {
   OPENAI_API_KEY?: string;
 };
 
 /**
- * Runs the report tools through ReportService on behalf of the signed-in Orbit user.
- * `actor` ("assistant:<email>") is recorded and sent to webhooks.
- * Publishing report projects and managing teams are restricted to the owner account.
+ * Runs the report & multi-team tools through ReportService on behalf of the
+ * signed-in Orbit user, strictly enforcing visibility & super-admin rules.
  */
 export function createReportToolExecutor(
   env: ReportToolEnv,
@@ -397,15 +434,24 @@ export function createReportToolExecutor(
   actions: AssistantAction[],
   /** Sends webhook events; swapped out by tests. */
   notify: (events: ReportEventDraft[]) => void = (events) => sendReportEvents(env as Env, events, actor),
-  /** Optional Orbit user info for attributing comments and checking owner-only actions. */
-  actorUser?: { name?: string | null; email?: string | null; isOwner?: boolean }
+  /** Optional Orbit user info for visibility scoping, comment attribution, and super-admin checks. */
+  actorUser?: { name?: string | null; email?: string | null; isOwner?: boolean; isSuperAdmin?: boolean }
 ) {
   const svc = new ReportService(env);
+  const fallbackEmail = actor.startsWith("assistant:") ? actor.slice("assistant:".length) : null;
+  const resolvedEmail = (actorUser?.email ?? fallbackEmail)?.trim().toLowerCase() || null;
+  const isSuperAdmin =
+    actorUser?.isSuperAdmin !== undefined
+      ? Boolean(actorUser.isSuperAdmin)
+      : actorUser?.isOwner !== undefined
+        ? Boolean(actorUser.isOwner)
+        : isSuperAdminEmail(env, resolvedEmail);
+  const viewer: VisibilityViewer = { email: resolvedEmail, isSuperAdmin };
+
   let projects: ReportProject[] | null = null;
   let teams: ReportTeam[] | null = null;
-  const listProjects = async (fresh = false) => (projects = fresh || !projects ? await svc.listProjects() : projects);
-  const listTeams = async (fresh = false) => (teams = fresh || !teams ? await svc.listTeams() : teams);
-  const isOwner = Boolean(actorUser?.isOwner);
+  const listProjects = async (fresh = false) => (projects = fresh || !projects ? await svc.listProjects(viewer) : projects);
+  const listTeams = async (fresh = false) => (teams = fresh || !teams ? await svc.listTeams(viewer) : teams);
 
   const strArray = (v: unknown) =>
     Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : undefined;
@@ -428,12 +474,12 @@ export function createReportToolExecutor(
             return fail("query or at least one filter is required");
           }
           const [all, projs, tms] = await Promise.all([
-            svc.list({ type, status, needsInfo, completedSince, updatedSince, owner, project, team, reporter }),
+            svc.list({ type, status, needsInfo, completedSince, updatedSince, owner, project, team, reporter }, viewer),
             listProjects(),
             listTeams(),
           ]);
           if (!query) {
-            return { ok: true, output: all.slice(0, 20).map((r) => compactReport(r, projs, tms)) };
+            return { ok: true, output: all.slice(0, 25).map((r) => compactReport(r, projs, tms)) };
           }
           const number = query.replace(/^#/, "");
           const words = query.split(/\s+/).filter(Boolean);
@@ -453,12 +499,15 @@ export function createReportToolExecutor(
           const query = str(args.query);
           if (!query) return fail("query is required");
           const [matches, projs, tms] = await Promise.all([
-            svc.findSimilar({
-              query,
-              type: str(args.type),
-              project: str(args.project),
-              limit: 5,
-            }),
+            svc.findSimilar(
+              {
+                query,
+                type: str(args.type),
+                project: str(args.project),
+                limit: 5,
+              },
+              { viewer }
+            ),
             listProjects(),
             listTeams(),
           ]);
@@ -477,15 +526,15 @@ export function createReportToolExecutor(
           const ref = str(args.ref);
           if (!ref) return fail("ref is required");
           const [report, projs, tms, comments] = await Promise.all([
-            svc.get(ref),
+            svc.get(ref, viewer),
             listProjects(),
             listTeams(),
-            svc.listComments(ref),
+            svc.listComments(ref, undefined, viewer),
           ]);
           return {
             ok: true,
             output: {
-              ...fullReport(report, projs, REPORT_BODY_BUDGET, tms),
+              ...fullReport(report, projs, undefined, tms),
               comments: comments.slice(-30).map((c) => ({
                 id: c.id,
                 pageId: c.pageId,
@@ -497,53 +546,43 @@ export function createReportToolExecutor(
           };
         }
         case "create_report": {
-          const projectsArg = strArray(args.projects);
-          const teamsArg = strArray(args.teams);
-          const ownersArg = strArray(args.owners);
-          const makePublic = args.public === true;
+          const isPublic = typeof args.public === "boolean" ? args.public : false;
           const parsed = createReportSchema.safeParse({
             type: args.type,
             title: str(args.title),
             body: typeof args.body === "string" ? args.body.trim() : "",
-            ...(args.status !== undefined ? { status: args.status } : {}),
-            ...(projectsArg?.length ? { projects: projectsArg } : {}),
-            ...(str(args.project) ? { project: str(args.project) } : !projectsArg?.length ? { project: null } : {}),
-            ...(teamsArg?.length ? { teams: teamsArg } : {}),
-            ...(ownersArg?.length ? { owners: ownersArg } : {}),
+            status: str(args.status) ?? "new",
+            project: str(args.project) ?? null,
+            projects: strArray(args.projects),
+            teams: strArray(args.teams),
+            owners: strArray(args.owners),
             priority: str(args.priority) ?? null,
             reporter: str(args.reporter) ?? null,
             needsInfo: typeof args.needsInfo === "boolean" ? args.needsInfo : undefined,
             target: str(args.target) ?? null,
-            // Starts private unless the user explicitly asked to make it public.
-            hiddenFromPublic: !makePublic,
+            hiddenFromPublic: !isPublic,
           });
           if (!parsed.success) return zodFail(parsed.error.issues);
-          const { report, events } = await svc.create(parsed.data, { actor, source: "assistant", byPerson: true });
+          const { report, events } = await svc.create(parsed.data, { actor, source: "assistant", byPerson: true, viewer });
           notify(events);
           actions.push({ type: "report_created", reportId: report.id, number: report.number, title: report.title });
-          const [projs, tms] = await Promise.all([listProjects(), listTeams()]);
-          return { ok: true, output: compactReport(report, projs, tms) };
+          return { ok: true, output: compactReport(report, await listProjects(), await listTeams()) };
         }
         case "update_report": {
           const ref = str(args.ref);
           if (!ref) return fail("ref is required");
-          const current = await svc.get(ref);
+          const current = await svc.get(ref, viewer);
           const patch: Record<string, unknown> = {};
-          if (args.type !== undefined) patch.type = args.type;
+          if (args.type !== undefined) patch.type = str(args.type);
           if (args.title !== undefined) patch.title = str(args.title);
           if (typeof args.body === "string" && args.body.trim()) {
             patch.body = args.bodyMode === "replace" ? args.body.trim() : appendMarkdown(current.body, args.body);
           }
           if (args.status !== undefined) patch.status = args.status;
           if (args.priority !== undefined) patch.priority = args.priority;
-          if (args.projects !== undefined) {
-            patch.projects = Array.isArray(args.projects) ? args.projects.map((p) => String(p).trim()).filter(Boolean) : [];
-          } else if (args.project !== undefined) {
-            patch.project = args.project === null ? null : str(args.project);
-          }
-          if (args.teams !== undefined) {
-            patch.teams = Array.isArray(args.teams) ? args.teams.map((t) => String(t).trim()).filter(Boolean) : [];
-          }
+          if (args.project !== undefined) patch.project = args.project === null ? null : str(args.project);
+          if (Array.isArray(args.projects)) patch.projects = strArray(args.projects);
+          if (Array.isArray(args.teams)) patch.teams = strArray(args.teams);
           if (args.reporter !== undefined) patch.reporter = args.reporter === null ? null : str(args.reporter) ?? null;
           if (typeof args.needsInfo === "boolean") patch.needsInfo = args.needsInfo;
           if (args.target !== undefined) patch.target = args.target === null ? null : str(args.target) ?? null;
@@ -551,22 +590,51 @@ export function createReportToolExecutor(
             const pin = str(args.pinnedPage);
             patch.pinnedPageId = !pin || pin.toLowerCase() === "overview" ? null : pin;
           }
-          if (Array.isArray(args.owners)) patch.owners = args.owners.map((e) => String(e).trim()).filter(Boolean);
+          if (Array.isArray(args.owners)) patch.owners = args.owners.map((e) => String(e).trim());
           if (typeof args.public === "boolean") patch.hiddenFromPublic = !args.public;
           else if (typeof args.private === "boolean") patch.hiddenFromPublic = args.private;
           if (Object.keys(patch).length === 0) return fail("Nothing to change");
           const parsed = updateReportSchema.safeParse(patch);
           if (!parsed.success) return zodFail(parsed.error.issues);
-          const { report, events } = await svc.update(current.id, parsed.data, { byPerson: true, allowTarget: true });
+          const { report, events } = await svc.update(current.id, parsed.data, { byPerson: true, allowTarget: true, viewer });
           notify(events);
           actions.push({ type: "report_updated", reportId: report.id, number: report.number, title: report.title });
-          const [projs, tms] = await Promise.all([listProjects(), listTeams()]);
-          return { ok: true, output: compactReport(report, projs, tms) };
+          return { ok: true, output: compactReport(report, await listProjects(), await listTeams()) };
+        }
+        case "bulk_update_reports": {
+          const refs = strArray(args.refs);
+          if (!refs || refs.length === 0) return fail("refs is required (at least one report number or id)");
+          const patch: Record<string, unknown> = {};
+          if (args.type !== undefined) patch.type = str(args.type);
+          if (args.status !== undefined) patch.status = args.status;
+          if (args.priority !== undefined) patch.priority = args.priority;
+          if (args.project !== undefined) patch.project = args.project === null ? null : str(args.project);
+          if (Array.isArray(args.projects)) patch.projects = strArray(args.projects);
+          if (Array.isArray(args.teams)) patch.teams = strArray(args.teams);
+          if (Array.isArray(args.owners)) patch.owners = args.owners.map((e) => String(e).trim());
+          if (typeof args.needsInfo === "boolean") patch.needsInfo = args.needsInfo;
+          if (args.target !== undefined) patch.target = args.target === null ? null : str(args.target) ?? null;
+          if (Object.keys(patch).length === 0) return fail("Nothing to change");
+          const parsed = updateReportSchema.safeParse(patch);
+          if (!parsed.success) return zodFail(parsed.error.issues);
+          const updated: number[] = [];
+          const failed: Array<{ ref: string; error: string }> = [];
+          for (const ref of refs.slice(0, 50)) {
+            try {
+              const { report, events } = await svc.update(ref, parsed.data, { byPerson: true, allowTarget: true, viewer });
+              notify(events);
+              actions.push({ type: "report_updated", reportId: report.id, number: report.number, title: report.title });
+              updated.push(report.number);
+            } catch (err) {
+              failed.push({ ref, error: err instanceof Error ? err.message : "Failed" });
+            }
+          }
+          return { ok: updated.length > 0, output: { updatedCount: updated.length, updatedNumbers: updated, failed } };
         }
         case "delete_report": {
           const ref = str(args.ref);
           if (!ref) return fail("ref is required");
-          const { report, events } = await svc.remove(ref);
+          const { report, events } = await svc.remove(ref, viewer);
           notify(events);
           actions.push({ type: "report_deleted", reportId: report.id, number: report.number, title: report.title });
           return { ok: true, output: { deleted: true, number: report.number, title: report.title } };
@@ -579,10 +647,9 @@ export function createReportToolExecutor(
             body: typeof args.body === "string" ? args.body.trim() : "",
           });
           if (!parsed.success) return zodFail(parsed.error.issues);
-          const fallbackEmail = actor.startsWith("assistant:") ? actor.slice("assistant:".length) : null;
-          const email = actorUser?.email ?? fallbackEmail;
+          const email = resolvedEmail;
           const name = actorUser?.name?.trim() || (email ? email.split("@")[0] ?? null : null);
-          const { comment, report, events } = await svc.addComment(ref, parsed.data, { name, email });
+          const { comment, report, events } = await svc.addComment(ref, parsed.data, { name, email }, viewer);
           notify(events);
           actions.push({
             type: "report_comment_added",
@@ -601,9 +668,11 @@ export function createReportToolExecutor(
           const ref = str(args.ref);
           const commentId = str(args.commentId);
           if (!ref || !commentId) return fail("ref and commentId are required");
-          const parsed = updateReportCommentSchema.safeParse({ body: typeof args.body === "string" ? args.body.trim() : "" });
+          const parsed = updateReportCommentSchema.safeParse({
+            body: typeof args.body === "string" ? args.body.trim() : "",
+          });
           if (!parsed.success) return zodFail(parsed.error.issues);
-          const { comment, report, events } = await svc.updateComment(ref, commentId, parsed.data.body);
+          const { comment, report, events } = await svc.updateComment(ref, commentId, parsed.data.body, viewer);
           notify(events);
           actions.push({
             type: "report_comment_updated",
@@ -613,13 +682,13 @@ export function createReportToolExecutor(
             commentId: comment.id,
             title: report.title,
           });
-          return { ok: true, output: { reportNumber: report.number, comment: { id: comment.id, pageId: comment.pageId } } };
+          return { ok: true, output: { reportNumber: report.number, comment: { id: comment.id, body: comment.body } } };
         }
         case "delete_report_comment": {
           const ref = str(args.ref);
           const commentId = str(args.commentId);
           if (!ref || !commentId) return fail("ref and commentId are required");
-          const { report, events } = await svc.deleteComment(ref, commentId);
+          const { report, events } = await svc.deleteComment(ref, commentId, viewer);
           notify(events);
           actions.push({
             type: "report_comment_deleted",
@@ -638,7 +707,7 @@ export function createReportToolExecutor(
             body: typeof args.body === "string" ? args.body.trim() : "",
           });
           if (!parsed.success) return zodFail(parsed.error.issues);
-          const { page, report, events } = await svc.addPage(ref, parsed.data, actor);
+          const { page, report, events } = await svc.addPage(ref, parsed.data, actor, viewer);
           notify(events);
           actions.push({
             type: "report_page_added",
@@ -653,7 +722,7 @@ export function createReportToolExecutor(
           const ref = str(args.ref);
           const pageRef = str(args.page);
           if (!ref || !pageRef) return fail("ref and page are required");
-          const current = await svc.get(ref);
+          const current = await svc.get(ref, viewer);
           const page =
             current.pages.find((p) => p.id === pageRef) ??
             current.pages.find((p) => p.title.toLowerCase() === pageRef.toLowerCase());
@@ -678,7 +747,7 @@ export function createReportToolExecutor(
               body: parsed.data.body,
               ...(parsed.data.isPublic !== undefined ? { isPublic: parsed.data.isPublic } : {}),
             },
-            { byPerson: true }
+            { byPerson: true, viewer }
           );
           notify(events);
           actions.push({
@@ -688,13 +757,16 @@ export function createReportToolExecutor(
             pageId: updated.id,
             title: updated.title,
           });
-          return { ok: true, output: { reportNumber: report.number, page: { id: updated.id, title: updated.title, isPublic: updated.isPublic } } };
+          return {
+            ok: true,
+            output: { reportNumber: report.number, page: { id: updated.id, title: updated.title, isPublic: updated.isPublic } },
+          };
         }
         case "delete_report_page": {
           const ref = str(args.ref);
           const pageRef = str(args.page);
           if (!ref || !pageRef) return fail("ref and page are required");
-          const before = await svc.get(ref);
+          const before = await svc.get(ref, viewer);
           const page =
             before.pages.find((p) => p.id === pageRef) ??
             before.pages.find((p) => p.title.toLowerCase() === pageRef.toLowerCase());
@@ -702,7 +774,7 @@ export function createReportToolExecutor(
             const titles = before.pages.map((p) => `"${p.title}"`).join(", ");
             return fail(`Report #${before.number} has no tab "${pageRef}".${titles ? ` Its tabs: ${titles}.` : " It has no tabs."}`);
           }
-          const { report, events } = await svc.deletePage(before.id, page.id);
+          const { report, events } = await svc.deletePage(before.id, page.id, viewer);
           notify(events);
           actions.push({
             type: "report_page_deleted",
@@ -713,6 +785,36 @@ export function createReportToolExecutor(
           });
           return { ok: true, output: { reportNumber: report.number, deletedTab: page.title } };
         }
+        case "list_teams": {
+          const list = await listTeams(true);
+          return {
+            ok: true,
+            output: list.map((t) => ({
+              id: t.id,
+              name: t.name,
+              slug: t.slug,
+              boardMode: t.boardMode,
+              isPublic: t.isPublic,
+              color: t.color,
+              members: t.members,
+            })),
+          };
+        }
+        case "list_report_projects": {
+          const [projs, tms] = await Promise.all([listProjects(true), listTeams(true)]);
+          const teamNameById = new Map(tms.map((t) => [t.id, t.name]));
+          return {
+            ok: true,
+            output: projs.map((p) => ({
+              id: p.id,
+              name: p.name,
+              color: p.color,
+              isPublic: p.isPublic,
+              teamId: p.teamId ?? null,
+              teamName: p.teamId ? (teamNameById.get(p.teamId) ?? null) : null,
+            })),
+          };
+        }
         case "manage_report_project": {
           const action = str(args.action);
           if (action === "create") {
@@ -720,15 +822,19 @@ export function createReportToolExecutor(
               name: str(args.name),
               ...(args.color !== undefined ? { color: str(args.color) } : {}),
               ...(typeof args.isPublic === "boolean" ? { isPublic: args.isPublic } : {}),
+              ...(args.team !== undefined ? { teamId: args.team === null ? null : str(args.team) } : {}),
             });
             if (!parsed.success) return zodFail(parsed.error.issues);
-            if (parsed.data.isPublic && !isOwner) {
-              return fail("Only the owner account can create a public report project.");
+            if (parsed.data.isPublic && !viewer.isSuperAdmin) {
+              return fail("Only super admins can create a public report project.");
             }
-            const created = await svc.createProject(parsed.data);
+            const created = await svc.createProject(parsed.data, viewer);
             await listProjects(true);
             actions.push({ type: "report_project_changed", reportId: "", number: 0, title: created.name });
-            return { ok: true, output: { id: created.id, name: created.name, color: created.color, isPublic: created.isPublic } };
+            return {
+              ok: true,
+              output: { id: created.id, name: created.name, color: created.color, isPublic: created.isPublic, teamId: created.teamId ?? null },
+            };
           }
           const ref = str(args.project);
           if (!ref) return fail("project is required");
@@ -740,21 +846,30 @@ export function createReportToolExecutor(
               ...(args.name !== undefined ? { name: str(args.name) } : {}),
               ...(args.color !== undefined ? { color: str(args.color) } : {}),
               ...(typeof args.isPublic === "boolean" ? { isPublic: args.isPublic } : {}),
+              ...(args.team !== undefined ? { teamId: args.team === null ? null : str(args.team) } : {}),
             });
             if (!parsed.success) return zodFail(parsed.error.issues);
-            if (parsed.data.name === undefined && parsed.data.color === undefined && parsed.data.isPublic === undefined) {
+            if (
+              parsed.data.name === undefined &&
+              parsed.data.color === undefined &&
+              parsed.data.isPublic === undefined &&
+              parsed.data.teamId === undefined
+            ) {
               return fail("Nothing to change");
             }
-            if (parsed.data.isPublic !== undefined && parsed.data.isPublic !== match.isPublic && !isOwner) {
-              return fail("Only the owner account can publish or unpublish a report project.");
+            if (parsed.data.isPublic !== undefined && parsed.data.isPublic !== match.isPublic && !viewer.isSuperAdmin) {
+              return fail("Only super admins can publish or unpublish a report project.");
             }
-            const updated = await svc.updateProject(match.id, parsed.data);
+            const updated = await svc.updateProject(match.id, parsed.data, viewer);
             await listProjects(true);
             actions.push({ type: "report_project_changed", reportId: "", number: 0, title: updated.name });
-            return { ok: true, output: { id: updated.id, name: updated.name, color: updated.color, isPublic: updated.isPublic } };
+            return {
+              ok: true,
+              output: { id: updated.id, name: updated.name, color: updated.color, isPublic: updated.isPublic, teamId: updated.teamId ?? null },
+            };
           }
           if (action === "delete") {
-            await svc.deleteProject(match.id);
+            await svc.deleteProject(match.id, viewer);
             await listProjects(true);
             actions.push({ type: "report_project_changed", reportId: "", number: 0, title: match.name });
             return { ok: true, output: { deleted: match.name } };
@@ -762,11 +877,14 @@ export function createReportToolExecutor(
           return fail("action must be create, update, or delete");
         }
         case "manage_report_team": {
-          if (!isOwner) return fail("Only the owner account can create, edit or delete teams.");
+          if (!viewer.isSuperAdmin) return fail("Only super admins can create, edit or delete teams.");
           const action = str(args.action);
           if (action === "create") {
             const parsed = createReportTeamSchema.safeParse({
               name: str(args.name),
+              ...(args.slug !== undefined ? { slug: str(args.slug) } : {}),
+              ...(args.boardMode !== undefined ? { boardMode: str(args.boardMode) } : {}),
+              ...(typeof args.isPublic === "boolean" ? { isPublic: args.isPublic } : {}),
               ...(args.color !== undefined ? { color: str(args.color) } : {}),
               ...(Array.isArray(args.members) ? { members: strArray(args.members) } : {}),
             });
@@ -774,27 +892,49 @@ export function createReportToolExecutor(
             const created = await svc.createTeam(parsed.data);
             await listTeams(true);
             actions.push({ type: "report_team_changed", reportId: "", number: 0, title: created.name });
-            return { ok: true, output: { id: created.id, name: created.name, color: created.color, members: created.members } };
+            return { ok: true, output: created };
           }
           const ref = str(args.team);
           if (!ref) return fail("team is required");
           const all = await listTeams(true);
-          const match = all.find((t) => t.id === ref || t.name.toLowerCase() === ref.toLowerCase());
+          const needle = ref.toLowerCase();
+          const match = all.find(
+            (t) => t.id === ref || t.slug.toLowerCase() === needle || t.name.toLowerCase() === needle
+          );
           if (!match) return fail(`No team named "${ref}".`);
           if (action === "update") {
+            let membersPatch: string[] | undefined;
+            if (Array.isArray(args.members)) {
+              membersPatch = strArray(args.members) ?? [];
+            } else if (Array.isArray(args.addMembers) || Array.isArray(args.removeMembers)) {
+              const set = new Set(match.members.map((m) => m.toLowerCase()));
+              for (const e of strArray(args.addMembers) ?? []) set.add(e.toLowerCase());
+              for (const e of strArray(args.removeMembers) ?? []) set.delete(e.toLowerCase());
+              membersPatch = [...set].sort();
+            }
             const parsed = updateReportTeamSchema.safeParse({
               ...(args.name !== undefined ? { name: str(args.name) } : {}),
+              ...(args.slug !== undefined ? { slug: str(args.slug) } : {}),
+              ...(args.boardMode !== undefined ? { boardMode: str(args.boardMode) } : {}),
+              ...(typeof args.isPublic === "boolean" ? { isPublic: args.isPublic } : {}),
               ...(args.color !== undefined ? { color: str(args.color) } : {}),
-              ...(Array.isArray(args.members) ? { members: strArray(args.members) } : {}),
+              ...(membersPatch !== undefined ? { members: membersPatch } : {}),
             });
             if (!parsed.success) return zodFail(parsed.error.issues);
-            if (parsed.data.name === undefined && parsed.data.color === undefined && parsed.data.members === undefined) {
+            if (
+              parsed.data.name === undefined &&
+              parsed.data.slug === undefined &&
+              parsed.data.boardMode === undefined &&
+              parsed.data.isPublic === undefined &&
+              parsed.data.color === undefined &&
+              parsed.data.members === undefined
+            ) {
               return fail("Nothing to change");
             }
             const updated = await svc.updateTeam(match.id, parsed.data);
             await listTeams(true);
             actions.push({ type: "report_team_changed", reportId: "", number: 0, title: updated.name });
-            return { ok: true, output: { id: updated.id, name: updated.name, color: updated.color, members: updated.members } };
+            return { ok: true, output: updated };
           }
           if (action === "delete") {
             await svc.deleteTeam(match.id);

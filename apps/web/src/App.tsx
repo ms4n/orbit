@@ -24,7 +24,22 @@ import { useEdgeSwipeOpen } from "./hooks/useEdgeSwipeOpen";
 import { PANEL_TRANSITION } from "./lib/motion";
 import { BottomSheet } from "./components/ui";
 import { UnauthorizedError, api } from "./lib/api";
-import { Sidebar, isReportRoute, type ActiveRoute, type ReportProjectsNav } from "./components/Sidebar";
+import { Sidebar, isReportRoute, type ActiveRoute, type ReportProjectsNav, type TeamNavItem } from "./components/Sidebar";
+import { TeamSwitcher, type SwitcherTeam } from "./components/TeamSwitcher";
+import { TYPE_META } from "./components/reportTypeMeta";
+import { initialTeamParam, useActiveTeam } from "./hooks/useActiveTeam";
+import {
+  ALL_TEAMS,
+  boardTypes,
+  canEditReport,
+  effectiveTeamIds,
+  findTeam,
+  isInTeam,
+  orderTeams,
+  publicBoardUrl,
+  teamKey,
+  teamProjects,
+} from "./lib/teams";
 import { useReportProjectRanking } from "./hooks/useReportProjectRanking";
 import { useStoredFlag } from "./hooks/useStoredFlag";
 import { MobileNav } from "./components/MobileNav";
@@ -46,11 +61,19 @@ const DesignSystemView = lazy(() => import("./views/DesignSystemView").then((m) 
 const RoadmapView = lazy(() => import("./views/RoadmapView").then((m) => ({ default: m.RoadmapView })));
 import { TaskListView, buildSections } from "./views/TaskListView";
 import { nextProjectColor } from "./lib/colors";
-import { VoiceDock, assistantUndo, isReportAction, type AssistantResult, type VoiceDockHandle } from "./features/assistant";
+import {
+  VoiceDock,
+  assistantUndo,
+  isReportAction,
+  isWorkspaceAction,
+  type AssistantResult,
+  type VoiceDockHandle,
+} from "./features/assistant";
 import { TrashView } from "./views/TrashView";
 import { ReportBoardView } from "./views/ReportBoardView";
 import { ReportProjectWorkspaceView } from "./views/ReportProjectWorkspaceView";
 import { ReportProjectsDirectoryView } from "./views/ReportProjectsDirectoryView";
+import { MyWorkView } from "./views/MyWorkView";
 import { ReportPanel } from "./components/ReportPanel";
 import { ReportSheet } from "./components/ReportSheet";
 import { NewReportDialog } from "./components/NewReportDialog";
@@ -99,7 +122,12 @@ export function App() {
 
   // The Design System page is never linked anywhere. In dev builds it opens at /#design-system for reference.
   const [route, setRoute] = useState<ActiveRoute>(() =>
-    import.meta.env.DEV && window.location.hash === "#design-system" ? { kind: "design-system" } : { kind: "today" }
+    import.meta.env.DEV && window.location.hash === "#design-system"
+      ? { kind: "design-system" }
+      : // A shared board link (/?team=<slug>) opens on that team's board.
+        initialTeamParam()
+        ? { kind: "board" }
+        : { kind: "today" }
   );
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -127,42 +155,103 @@ export function App() {
   const [newReportType, setNewReportType] = useState<ReportType | null>(null);
   /** A project workspace's + New pre-tags the report with its project; undefined keeps the dialog's last pick. */
   const [newReportProjectId, setNewReportProjectId] = useState<string | null | undefined>(undefined);
-  const openNewReport = (type: ReportType, projectId?: string | null) => {
+  /** What the dialog offers: the types it toggles between, the team it tags, and whether a team can be picked. */
+  const [newReportCtx, setNewReportCtx] = useState<{ types: ReportType[]; teamId: string | null; teamPicker: boolean }>({
+    types: ["bug", "feature"],
+    teamId: null,
+    teamPicker: false,
+  });
+
+  // ---- Team workspaces (Orbit 2.0) ------------------------------------------
+  const viewer = reportsData.viewer;
+  const viewerTeamIds = useMemo(() => viewer?.teamIds ?? [], [viewer]);
+  const reportTeams = reportsData.teams;
+  const reportsReady = !!reportsData.query.data;
+  const [activeTeam, setActiveTeam] = useActiveTeam(reportTeams, viewerTeamIds, reportsReady, route.kind === "board");
+  const activeTeamObj = findTeam(reportTeams, activeTeam);
+  const boardTypesList = useMemo(() => boardTypes(activeTeamObj?.boardMode ?? "all"), [activeTeamObj?.boardMode]);
+  const reportProjectsById = useMemo(() => new Map(reportsData.projects.map((p) => [p.id, p])), [reportsData.projects]);
+  const boardReports = useMemo(
+    () => (activeTeamObj ? reportsData.reports.filter((r) => isInTeam(r, activeTeamObj.id, reportProjectsById)) : reportsData.reports),
+    [activeTeamObj, reportsData.reports, reportProjectsById]
+  );
+  const boardProjects = useMemo(
+    () => teamProjects(reportsData.projects, activeTeamObj?.id ?? null),
+    [reportsData.projects, activeTeamObj]
+  );
+  /** Open items on each team's board, for the sidebar and switcher. */
+  const teamOpenCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of reportsData.reports) {
+      if (r.status === "done") continue;
+      for (const id of effectiveTeamIds(r, reportProjectsById)) {
+        const t = reportTeams.find((x) => x.id === id);
+        if (t && boardTypes(t.boardMode).includes(r.type)) map.set(id, (map.get(id) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [reportsData.reports, reportProjectsById, reportTeams]);
+  const teamsNav = useMemo((): TeamNavItem[] => {
+    const { mine, others } = orderTeams(reportTeams, viewerTeamIds);
+    return [...mine, ...others].map((t) => ({
+      key: teamKey(t),
+      name: t.name,
+      color: t.color,
+      isPublic: t.isPublic,
+      mine: viewerTeamIds.includes(t.id),
+      open: teamOpenCounts.get(t.id) ?? 0,
+    }));
+  }, [reportTeams, viewerTeamIds, teamOpenCounts]);
+  const switcherTeams = useMemo(
+    (): SwitcherTeam[] =>
+      teamsNav.map((t) => ({ ...t, boardMode: findTeam(reportTeams, t.key)?.boardMode, count: t.open })),
+    [teamsNav, reportTeams]
+  );
+  /** The public board for what's on screen: the team's own when it's public; All teams: /board when anything is public. */
+  const boardPublicLink = activeTeamObj
+    ? activeTeamObj.isPublic
+      ? publicBoardUrl(teamKey(activeTeamObj))
+      : null
+    : reportTeams.some((t) => t.isPublic) || reportsData.projects.some((p) => p.isPublic)
+      ? publicBoardUrl()
+      : null;
+  const me = bootstrapQuery.data?.user?.email?.toLowerCase();
+  const myWorkCount = useMemo(
+    () => (me ? reportsData.reports.filter((r) => r.status !== "done" && r.owners.some((o) => o.toLowerCase() === me)).length : 0),
+    [reportsData.reports, me]
+  );
+  const canEdit = useCallback(
+    (r: Report) => canEditReport(viewer, r, reportProjectsById, reportTeams.length),
+    [viewer, reportProjectsById, reportTeams.length]
+  );
+
+  /**
+   * Opens the new item dialog for where you are: a general team makes work
+   * items, an engineering team bugs or features, All teams any type with a
+   * team picker. A project workspace follows its project's team.
+   */
+  const openNewReport = (type?: ReportType, projectId?: string | null) => {
+    const project = projectId ? reportProjectsById.get(projectId) : undefined;
+    const team = projectId ? (project?.teamId ? reportTeams.find((t) => t.id === project.teamId) : undefined) : activeTeamObj;
+    const ownFirst = reportTeams.find((t) => viewerTeamIds.includes(t.id))?.id ?? null;
+    let ctx = team
+      ? { types: boardTypes(team.boardMode), teamId: team.id, teamPicker: false }
+      : { types: boardTypes("all"), teamId: projectId ? null : ownFirst, teamPicker: !projectId && reportTeams.length > 0 };
+    // A type this workspace doesn't make (Cmd+K "New bug" on a general team): any team can be picked.
+    if (type && !ctx.types.includes(type)) ctx = { types: boardTypes("all"), teamId: ctx.teamId, teamPicker: reportTeams.length > 0 };
+    setNewReportCtx(ctx);
     setNewReportProjectId(projectId);
-    setNewReportType(type);
+    setNewReportType(type ?? ctx.types[0]!);
+  };
+  /** Picks a team workspace and shows its board. */
+  const selectTeam = (key: string) => {
+    setActiveTeam(key);
+    navigate({ kind: "board" });
   };
   const onReportRoute = isReportRoute(route);
 
   // ---- Report projects: sidebar ranking, workspace tabs ----------------------
   const ranking = useReportProjectRanking(reportsData.projects, reportsData.reports);
-  /** Each workspace's tab, for this session. */
-  const [projectTabs, setProjectTabs] = useState<Record<string, ReportType>>(() => {
-    try {
-      const raw = JSON.parse(sessionStorage.getItem("orbit_report_project_tabs") ?? "{}") as Record<string, unknown>;
-      return Object.fromEntries(Object.entries(raw).filter(([, v]) => v === "bug" || v === "feature")) as Record<string, ReportType>;
-    } catch {
-      return {};
-    }
-  });
-  const setProjectTab = useCallback((projectId: string, tab: ReportType) => {
-    setProjectTabs((cur) => {
-      if (cur[projectId] === tab) return cur;
-      const next = { ...cur, [projectId]: tab };
-      try {
-        sessionStorage.setItem("orbit_report_project_tabs", JSON.stringify(next));
-      } catch {
-        /* storage unavailable */
-      }
-      return next;
-    });
-  }, []);
-  /** The remembered tab, else the one with open items (bugs when both or neither have some). */
-  const projectTab = (projectId: string): ReportType => {
-    const remembered = projectTabs[projectId];
-    if (remembered) return remembered;
-    const a = ranking.activity.get(projectId);
-    return a && a.openBugs === 0 && a.openFeatures > 0 ? "feature" : "bug";
-  };
   /** The sidebar's report project rows: the steady top five, plus the open one when it isn't among them. */
   const reportProjectsNav = useMemo((): ReportProjectsNav => {
     const open = (id: string) => ranking.activity.get(id)?.open ?? 0;
@@ -224,7 +313,7 @@ export function App() {
     if (!linkedReport || reportsData.reports.length === 0) return;
     const r = reportsData.reports.find((x) => x.id === linkedReport || String(x.number) === linkedReport);
     if (r) {
-      setRoute({ kind: "reports", type: r.type });
+      showOnBoard(r);
       setSelectedReportId(r.id);
     }
     setLinkedReport(null);
@@ -279,7 +368,8 @@ export function App() {
     if (
       route.kind === "design-system" ||
       route.kind === "trash" ||
-      route.kind === "reports" ||
+      route.kind === "board" ||
+      route.kind === "my-work" ||
       route.kind === "roadmap" ||
       route.kind === "report-project" ||
       route.kind === "report-projects"
@@ -427,20 +517,30 @@ export function App() {
   };
 
   /** Every route change: report project visits count toward the sidebar's ranking. */
-  const navigate = (next: ActiveRoute) => {
+  function navigate(next: ActiveRoute) {
     setRoute(next);
     setFocusedTaskId(null);
     setMultiSelectedIds(new Set());
     if (next.kind === "report-project") ranking.recordClick(next.projectId);
-  };
+  }
 
-  /** Opens a report: in the open project workspace when it belongs there, else on its board. */
-  const openReport = (r: Report) => {
-    if (route.kind === "report-project" && reportProjectIds(r).includes(route.projectId)) {
-      setProjectTab(route.projectId, r.type);
-    } else {
-      setRoute({ kind: "reports", type: r.type });
+  /** Shows the board an item is on: the active team's when it's there, else its own team's, else All teams. */
+  function showOnBoard(r: Report) {
+    const shown = !activeTeamObj || (isInTeam(r, activeTeamObj.id, reportProjectsById) && boardTypesList.includes(r.type));
+    if (!shown) {
+      const own = effectiveTeamIds(r, reportProjectsById)
+        .map((id) => reportTeams.find((t) => t.id === id))
+        .find((t) => t && boardTypes(t.boardMode).includes(r.type));
+      setActiveTeam(own ? teamKey(own) : ALL_TEAMS);
     }
+    navigate({ kind: "board" });
+  }
+
+  /** Opens an item: in place on My Work or its open project workspace, else on its board. */
+  const openReport = (r: Report) => {
+    const inPlace =
+      route.kind === "my-work" || (route.kind === "report-project" && reportProjectIds(r).includes(route.projectId));
+    if (!inPlace) showOnBoard(r);
     setSelectedReportId(r.id);
   };
 
@@ -481,6 +581,7 @@ export function App() {
     <ReportPanel
       variant={isDesktop ? "overlay" : "sheet"}
           report={selectedReport}
+          readOnly={!canEdit(selectedReport)}
           projects={reportsData.projects}
           teams={reportsData.teams}
           users={reportsData.users}
@@ -501,9 +602,13 @@ export function App() {
             await reportsData.updatePage.mutateAsync({ reportId, pageId, data: { isPublic } });
           }}
           onCreateProject={async (name) => {
+            // New projects belong to the team on screen when the viewer works in it.
+            const teamId =
+              activeTeamObj && (viewer?.isSuperAdmin || viewerTeamIds.includes(activeTeamObj.id)) ? activeTeamObj.id : null;
             const { project } = await reportsData.createProject.mutateAsync({
               name,
               color: nextProjectColor(reportsData.projects.map((p) => p.color)),
+              teamId,
             });
             return project.id;
           }}
@@ -525,7 +630,8 @@ export function App() {
 
   const onAssistantApplied = (result: AssistantResult) => {
     const reportActions = result.actions.filter(isReportAction);
-    if (reportActions.length < result.actions.length) {
+    const workspaceActions = result.actions.filter(isWorkspaceAction);
+    if (workspaceActions.length < result.actions.length) {
       void bootstrapQuery.refetch();
       announceTasksChanged();
       const undo = assistantUndo(result.actions);
@@ -539,8 +645,10 @@ export function App() {
         });
       }
     }
-    if (reportActions.length === 0) return;
+    if (workspaceActions.length === 0) return;
+    // Any item, team or project change shows on the boards right away.
     const refreshed = queryClient.invalidateQueries({ queryKey: REPORTS_KEY });
+    if (reportActions.length === 0) return;
     // Comment changes show in that report's thread (and its tab's count) right away.
     const commentActionTypes = new Set(["report_comment_added", "report_comment_updated", "report_comment_deleted"]);
     for (const reportId of new Set(reportActions.filter((a) => commentActionTypes.has(a.type) && a.reportId).map((a) => a.reportId))) {
@@ -556,8 +664,6 @@ export function App() {
       void refreshed.then(() => {
         const r = queryClient.getQueryData<ReportsPayload>(REPORTS_KEY)?.reports.find((x) => x.id === created.reportId);
         if (!r) return;
-        setRoute((cur) => (cur.kind === "reports" && cur.type !== r.type ? { kind: "reports", type: r.type } : cur));
-        if (route.kind === "report-project" && reportProjectIds(r).includes(route.projectId)) setProjectTab(route.projectId, r.type);
         setSelectedReportId((cur) => cur ?? r.id);
       });
     }
@@ -655,7 +761,10 @@ export function App() {
         savedViews={savedViews}
         projectCounts={projectCounts}
         counts={counts}
-        feedbackCounts={reportsData.newCounts}
+        teams={teamsNav}
+        activeTeam={activeTeam}
+        onSelectTeam={selectTeam}
+        myWorkCount={myWorkCount}
         reportProjects={reportProjectsNav}
         tasksCollapsed={tasksCollapsed}
         onToggleTasks={toggleTasksCollapsed}
@@ -687,7 +796,10 @@ export function App() {
         savedViews={savedViews}
         counts={counts}
         projectCounts={projectCounts}
-        feedbackCounts={reportsData.newCounts}
+        teams={teamsNav}
+        activeTeam={activeTeam}
+        onSelectTeam={selectTeam}
+        myWorkCount={myWorkCount}
         reportProjects={reportProjectsNav}
         tasksCollapsed={tasksCollapsed}
         onToggleTasks={toggleTasksCollapsed}
@@ -706,48 +818,88 @@ export function App() {
         <Suspense fallback={null}>
           <DesignSystemView />
         </Suspense>
-      ) : route.kind === "reports" ? (
+      ) : route.kind === "board" ? (
         <ReportBoardView
-          type={route.type}
-          reports={reportsData.reports}
-          projects={reportsData.projects}
-          teams={reportsData.teams}
+          key={activeTeam}
+          scope={`team:${activeTeam}`}
+          types={boardTypesList}
+          reports={boardReports}
+          projects={boardProjects}
+          allProjects={reportsData.projects}
+          teams={reportTeams}
+          showTeam={!activeTeamObj && reportTeams.length > 0}
           users={reportsData.users}
-          me={bootstrapQuery.data?.user?.email?.toLowerCase()}
+          me={me}
           loading={reportsData.query.isLoading}
-          error={reportsData.query.error ? "Couldn't load reports. Check your connection and try again." : null}
+          error={reportsData.query.error ? "Couldn't load the board. Check your connection and try again." : null}
           selectedId={selectedReportId}
           onOpen={(id) => setSelectedReportId((cur) => (cur === id ? null : id))}
-          onCreate={() => openNewReport(route.type)}
+          onCreate={() => openNewReport()}
+          createLabel={
+            boardTypesList.length === 1 ? `New ${TYPE_META[boardTypesList[0]!].one.toLowerCase()}` : "New item"
+          }
           onMove={(id, patch) => reportsData.updateReport.mutate({ id, data: patch })}
+          canMove={canEdit}
           onOpenMobileMenu={openMobileMenu}
+          onOpenSearch={() => setCommandPaletteOpen(true)}
+          title={
+            <TeamSwitcher
+              teams={switcherTeams}
+              active={activeTeam}
+              onSelect={setActiveTeam}
+              allLabel={reportTeams.length > 0 ? "All teams" : "Board"}
+              showAll
+              publicLink={boardPublicLink}
+              heading={{ mine: "Your teams", others: "Public teams" }}
+            />
+          }
+        />
+      ) : route.kind === "my-work" ? (
+        <MyWorkView
+          reports={reportsData.reports}
+          projects={reportsData.projects}
+          teams={reportTeams}
+          me={me}
+          counts={counts}
+          loading={reportsData.query.isLoading}
+          error={reportsData.query.error ? "Couldn't load your work. Check your connection and try again." : null}
+          selectedId={selectedReportId}
+          onOpenReport={(id) => setSelectedReportId((cur) => (cur === id ? null : id))}
+          onSelectRoute={navigate}
+          onOpenMobileMenu={openMobileMenu}
+          onOpenSearch={() => setCommandPaletteOpen(true)}
         />
       ) : route.kind === "report-project" ? (
         <ReportProjectWorkspaceView
           key={route.projectId}
           projectId={route.projectId}
-          tab={projectTab(route.projectId)}
-          onTabChange={(tab) => setProjectTab(route.projectId, tab)}
+          types={(() => {
+            const teamId = reportProjectsById.get(route.projectId)?.teamId;
+            return boardTypes(reportTeams.find((t) => t.id === teamId)?.boardMode ?? "all");
+          })()}
           pinned={ranking.isPinned(route.projectId)}
           onTogglePin={() => ranking.togglePin(route.projectId)}
-          onCreate={(type) => openNewReport(type, route.projectId)}
+          onCreate={() => openNewReport(undefined, route.projectId)}
           onOpenAllProjects={() => navigate({ kind: "report-projects" })}
           reports={reportsData.reports}
           projects={reportsData.projects}
-          teams={reportsData.teams}
+          teams={reportTeams}
           users={reportsData.users}
-          me={bootstrapQuery.data?.user?.email?.toLowerCase()}
+          me={me}
           loading={reportsData.query.isLoading}
           error={reportsData.query.error ? "Couldn't load reports. Check your connection and try again." : null}
           selectedId={selectedReportId}
           onOpen={(id) => setSelectedReportId((cur) => (cur === id ? null : id))}
           onMove={(id, patch) => reportsData.updateReport.mutate({ id, data: patch })}
+          canMove={canEdit}
           onOpenMobileMenu={openMobileMenu}
+          onOpenSearch={() => setCommandPaletteOpen(true)}
         />
       ) : route.kind === "report-projects" ? (
         <ReportProjectsDirectoryView
           ranked={ranking.ranked}
           activity={ranking.activity}
+          teams={reportTeams}
           isPinned={ranking.isPinned}
           onTogglePin={ranking.togglePin}
           onOpenProject={(projectId) => navigate({ kind: "report-project", projectId })}
@@ -922,15 +1074,18 @@ export function App() {
           if (ok) setAskReportId(null);
         }}
         attachedReport={attachedReport ? { id: attachedReport.id, number: attachedReport.number, title: attachedReport.title } : null}
+        activeTeam={activeTeamObj ? teamKey(activeTeamObj) : undefined}
         reportProjectId={route.kind === "report-project" ? route.projectId : null}
         placeholder={
           !onReportRoute
             ? undefined
             : attachedReport
               ? `update #${attachedReport.number}, flag needs info, set a target`
-              : (route.kind === "reports" ? route.type : route.kind === "report-project" ? projectTab(route.projectId) : "bug") === "bug"
-                ? "file a bug, or ask what needs info"
-                : "request a feature, or ask what needs info"
+              : route.kind === "my-work"
+                ? "what's assigned to me, or update an item"
+                : route.kind === "board" && boardTypesList.length === 1 && boardTypesList[0] === "task"
+                  ? "add a work item, or ask what's in progress"
+                  : "file a bug, or ask what needs info"
         }
         onDetach={() => setAskReportId(null)}
         container={isDesktop && onReportRoute && reportEl ? dockHost : null}
@@ -958,7 +1113,11 @@ export function App() {
 
       <NewReportDialog
         type={newReportType}
-        projects={reportsData.projects}
+        typeOptions={newReportCtx.types}
+        projects={newReportCtx.teamPicker ? reportsData.projects : teamProjects(reportsData.projects, newReportCtx.teamId)}
+        teams={reportTeams}
+        defaultTeamId={newReportCtx.teamId}
+        teamPicker={newReportCtx.teamPicker}
         defaultProjectId={newReportProjectId}
         onCreate={async (input) => {
           const { report } = await reportsData.createReport.mutateAsync(input);
@@ -989,6 +1148,9 @@ export function App() {
         reports={reportsData.reports}
         reportProjects={ranking.ranked}
         reportActivity={ranking.activity}
+        teams={teamsNav}
+        activeTeam={activeTeam}
+        onSwitchTeam={selectTeam}
         theme={resolvedTheme}
         onClose={() => setCommandPaletteOpen(false)}
         onSelectRoute={navigate}

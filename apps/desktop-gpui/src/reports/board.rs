@@ -541,6 +541,9 @@ impl Orbit {
         let Some(report) = self.report(&drag.id).cloned() else {
             return;
         };
+        if !self.can_edit_report(&report) {
+            return;
+        }
         // A lane of a project the report isn't tagged with takes no drop.
         let known: Vec<String> = self.report_projects().iter().map(|p| s(p, "id")).collect();
         if !drop_allowed(&report, lane, &known) {
@@ -724,40 +727,42 @@ impl Orbit {
                             title: s(report, "title"),
                             palette: p,
                         };
-                        cards = cards.child(
-                            div()
-                                .id(SharedString::from(format!("report-{key}-{id}")))
-                                .rounded(px(10.))
-                                .p(px(12.))
-                                .bg(p.surface)
-                                .border_1()
-                                .cursor_pointer()
-                                .border_color(if selected { p.text.opacity(0.22) } else { p.border })
-                                .when(!selected, |d| d.hover(move |d| d.border_color(p.strong)))
-                                .child(card_body(report, &projects, users, true, p))
-                                .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                                .drag_over::<DraggedReport>(move |d, _, _, _| d.border_color(p.text.opacity(0.6)))
-                                .on_drop(cx.listener({
-                                    let order = order.clone();
-                                    let before = id.clone();
-                                    let lane = lane_key.clone();
-                                    move |a, drag: &DraggedReport, _, cx| {
-                                        cx.stop_propagation();
-                                        a.drop_report(
-                                            drag,
-                                            lane.as_deref(),
-                                            status,
-                                            Some(before.clone()),
-                                            order.clone(),
-                                            cx,
-                                        )
-                                    }
-                                }))
-                                .on_click(cx.listener(move |a, _, _, cx| {
-                                    a.reports.open = Some(id.clone());
-                                    cx.notify()
-                                })),
-                        )
+                        let editable = self.can_edit_report(report);
+                        let card = div()
+                            .id(SharedString::from(format!("report-{key}-{id}")))
+                            .rounded(px(10.))
+                            .p(px(12.))
+                            .bg(p.surface)
+                            .border_1()
+                            .cursor_pointer()
+                            .border_color(if selected { p.text.opacity(0.22) } else { p.border })
+                            .when(!selected, |d| d.hover(move |d| d.border_color(p.strong)))
+                            .child(card_body(report, &projects, users, true, p))
+                            .when(editable, |d| {
+                                d.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                            })
+                            .drag_over::<DraggedReport>(move |d, _, _, _| d.border_color(p.text.opacity(0.6)))
+                            .on_drop(cx.listener({
+                                let order = order.clone();
+                                let before = id.clone();
+                                let lane = lane_key.clone();
+                                move |a, drag: &DraggedReport, _, cx| {
+                                    cx.stop_propagation();
+                                    a.drop_report(
+                                        drag,
+                                        lane.as_deref(),
+                                        status,
+                                        Some(before.clone()),
+                                        order.clone(),
+                                        cx,
+                                    )
+                                }
+                            }))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.reports.open = Some(id.clone());
+                                cx.notify()
+                            }));
+                        cards = cards.child(card)
                     }
                     if cols[i].is_empty() {
                         let text = if grouped || *status != "new" {
@@ -829,6 +834,424 @@ impl Orbit {
                     .px(px(24.))
                     .pb(px(64.))
                     .child(body),
+            )
+            .into_any_element()
+    }
+
+    /// Multi-team workspace Kanban board (`team:<slug>`): adapts to the team's
+    /// `boardMode` (`engineering`, `general`, `all`) and respects cross-team
+    /// public read-only permissions.
+    pub(crate) fn team_board(&mut self, slug: &str, cx: &mut Context<Self>) -> AnyElement {
+        self.load_reports(false, cx);
+        let p = self.palette(cx);
+        let Some(team) = self.team_by_ref(slug).cloned() else {
+            return col()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .bg(p.pane)
+                .rounded(px(12.))
+                .border_1()
+                .border_color(p.border)
+                .child(meta(
+                    if self.reports.loaded.is_none() {
+                        "Loading team..."
+                    } else {
+                        "Team not found or not visible."
+                    },
+                    p,
+                ))
+                .into_any_element();
+        };
+
+        let tid = s(&team, "id");
+        let team_slug = s(&team, "slug");
+        let team_name = s(&team, "name");
+        let team_color = p.tint(&s(&team, "color"));
+        let board_mode = s(&team, "boardMode");
+        let is_public = team["isPublic"] == true;
+        let me = s(&self.data["user"], "email");
+        let is_member = self.viewer_is_super_admin() || my_teams(self.report_teams(), &me).contains(&tid);
+
+        let filter_key = format!("team:{tid}");
+        let filter = self.report_filter(&filter_key);
+        let picked_type = filter["type"].as_str().unwrap_or("all").to_string();
+        let picked_project = filter["project"].as_str().map(str::to_owned);
+        let mine = filter["mine"] == true;
+        let needs_on = filter["needsInfo"] == true;
+
+        let all_projects = self.report_projects().to_vec();
+        let team_projects: Vec<&Value> = all_projects
+            .iter()
+            .filter(|pr| pr["teamId"].is_null() || pr["teamId"] == tid.as_str())
+            .collect();
+
+        let in_team: Vec<&Value> = self
+            .reports()
+            .iter()
+            .filter(|r| effective_team_ids(r, &all_projects).iter().any(|t| t == &tid))
+            .collect();
+
+        let allowed_types: Vec<(&str, &str)> = match board_mode.as_str() {
+            "general" => vec![],
+            "engineering" => vec![("all", "All"), ("bug", "Bugs"), ("feature", "Features")],
+            _ => vec![("all", "All"), ("bug", "Bugs"), ("feature", "Features"), ("task", "Work")],
+        };
+        let active_type = if board_mode == "general" {
+            "all".to_string()
+        } else if allowed_types.iter().any(|(k, _)| *k == picked_type.as_str()) {
+            picked_type
+        } else {
+            "all".to_string()
+        };
+
+        let shown: Vec<&Value> = in_team
+            .iter()
+            .copied()
+            .filter(|r| active_type == "all" || r["type"] == active_type.as_str())
+            .filter(|r| !mine || items(r, "owners").iter().any(|o| o.as_str().is_some_and(|e| e.eq_ignore_ascii_case(&me))))
+            .filter(|r| !needs_on || r["needsInfo"] == true)
+            .filter(|r| {
+                picked_project
+                    .as_ref()
+                    .is_none_or(|pid| project_ids(r).iter().any(|id| id == pid))
+            })
+            .collect();
+
+        let new_kind = match board_mode.as_str() {
+            "engineering" => "bug",
+            _ => "task",
+        };
+        let origin = self.api.origin().to_string();
+        let pub_url = format!("{origin}/board?team={team_slug}");
+        let copy_url = pub_url.clone();
+
+        let top_row = row()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                row()
+                    .min_w_0()
+                    .gap(px(10.))
+                    .items_center()
+                    .child(div().size(px(12.)).rounded_full().bg(team_color))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(24.))
+                            .line_height(px(30.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(team_name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.tertiary)
+                            .child(shown.len().to_string()),
+                    )
+                    .when(is_public && !is_member, |d| {
+                        d.child(
+                            row()
+                                .gap(px(4.))
+                                .px(px(8.))
+                                .h(px(22.))
+                                .rounded_full()
+                                .bg(p.hover)
+                                .text_size(px(11.5))
+                                .text_color(p.secondary)
+                                .child(icon("Globe", 12., p.secondary))
+                                .child("Public · Read-only"),
+                        )
+                    }),
+            )
+            .child(
+                row()
+                    .flex_none()
+                    .gap(px(6.))
+                    .when(is_public, |d| {
+                        d.child(
+                            button("team-copy-public", p)
+                                .bg(p.surface)
+                                .border_1()
+                                .border_color(p.border)
+                                .text_size(px(12.5))
+                                .child(icon("Link", 14., p.secondary))
+                                .child("Copy board link")
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
+                                    a.toast("Public team board link copied", cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("team-open-public")
+                                .size(px(32.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(p.hover))
+                                .child(icon("Globe", 16., p.tertiary))
+                                .on_click(move |_, _, cx| cx.open_url(&pub_url)),
+                        )
+                    })
+                    .when(is_member, |d| {
+                        let k = new_kind.to_string();
+                        d.child(
+                            primary("team-new-item", p)
+                                .child(icon("Plus", 14., p.surface))
+                                .child("New")
+                                .on_click(cx.listener(move |a, _, w, cx| {
+                                    a.open(Panel::NewReport(k.clone()), w, cx)
+                                })),
+                        )
+                    }),
+            );
+
+        // Compact single filter strip tailored to this team's boardMode
+        let mut strip = row().gap(px(6.)).mt(px(10.)).py(px(2.)).flex_wrap();
+        for (t_val, t_lbl) in &allowed_types {
+            let on = active_type == *t_val;
+            let fk = filter_key.clone();
+            let mut next = filter.clone();
+            next["type"] = json!(t_val);
+            let c = chip(SharedString::from(format!("ttype-{t_val}")), p);
+            strip = strip.child(
+                if on {
+                    c.bg(p.text).text_color(p.surface)
+                } else {
+                    chip_off(c, p)
+                }
+                .child(*t_lbl)
+                .on_click(cx.listener(move |a, _, _, cx| a.save_report_filter(&fk, next.clone(), cx))),
+            );
+        }
+        {
+            let fk = filter_key.clone();
+            let mut next = filter.clone();
+            next["mine"] = json!(!mine);
+            let c = chip("tmine", p);
+            strip = strip.child(
+                if mine {
+                    c.bg(p.text.opacity(0.08)).text_color(p.text)
+                } else {
+                    chip_off(c, p)
+                }
+                .child("Assigned to me")
+                .on_click(cx.listener(move |a, _, _, cx| a.save_report_filter(&fk, next.clone(), cx))),
+            );
+        }
+        let needs_count = in_team.iter().filter(|r| r["needsInfo"] == true).count();
+        if needs_count > 0 {
+            let fk = filter_key.clone();
+            let mut next = filter.clone();
+            next["needsInfo"] = json!(!needs_on);
+            let c = chip("tneeds", p);
+            strip = strip.child(
+                if needs_on {
+                    c.text_color(amber(p)).bg(amber(p).opacity(0.12))
+                } else {
+                    chip_off(c, p)
+                }
+                .child("Needs info")
+                .child(count(needs_count))
+                .on_click(cx.listener(move |a, _, _, cx| a.save_report_filter(&fk, next.clone(), cx))),
+            );
+        }
+        if !team_projects.is_empty() {
+            strip = strip.child(div().flex_none().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.border));
+            for pr in &team_projects {
+                let pid = s(pr, "id");
+                let on = picked_project.as_deref() == Some(pid.as_str());
+                let tint = p.tint(&s(pr, "color"));
+                let fk = filter_key.clone();
+                let mut next = filter.clone();
+                next["project"] = if on { Value::Null } else { json!(pid.clone()) };
+                let c = chip(SharedString::from(format!("tproj-{pid}")), p);
+                strip = strip.child(
+                    if on {
+                        c.text_color(tint).bg(tint.opacity(0.16))
+                    } else {
+                        chip_off(c, p)
+                    }
+                    .child(div().size(px(8.)).rounded_full().bg(tint))
+                    .child(s(pr, "name"))
+                    .on_click(cx.listener(move |a, _, _, cx| a.save_report_filter(&fk, next.clone(), cx))),
+                );
+            }
+        }
+
+        self.render_simple_kanban("team-board", col().w_full().max_w(px(1180.)).child(top_row).child(strip), &shown, p, cx)
+    }
+
+    /// Unified `My Work` Kanban board: items assigned to the current user across all visible teams.
+    pub(crate) fn my_work_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.load_reports(false, cx);
+        let p = self.palette(cx);
+        let me = s(&self.data["user"], "email");
+        let mine: Vec<&Value> = self
+            .reports()
+            .iter()
+            .filter(|r| {
+                items(r, "owners")
+                    .iter()
+                    .any(|o| o.as_str().is_some_and(|e| e.eq_ignore_ascii_case(&me)))
+            })
+            .collect();
+        let header = row()
+            .w_full()
+            .max_w(px(1180.))
+            .justify_between()
+            .child(
+                row()
+                    .gap(px(10.))
+                    .items_baseline()
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .line_height(px(30.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("My Work"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.tertiary)
+                            .child(mine.len().to_string()),
+                    ),
+            );
+        self.render_simple_kanban("my-work-board", header, &mine, p, cx)
+    }
+
+    /// Shared 3-column Kanban renderer for `team_board` and `my_work_board`.
+    fn render_simple_kanban(
+        &self,
+        scroll_id: &'static str,
+        header: Div,
+        shown: &[&Value],
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let users = items(&self.reports.data, "users");
+        let cols = columns(shown);
+        let mut grid = row().items_start().gap(px(12.)).w_full().max_w(px(1180.));
+        for (i, (status, label)) in STATUSES.iter().enumerate() {
+            let order: Vec<(String, String)> = cols[i].iter().map(|r| (s(r, "id"), s(r, "sortOrder"))).collect();
+            let mut column = col()
+                .id(SharedString::from(format!("{scroll_id}-col-{status}")))
+                .flex_1()
+                .min_w(px(232.))
+                .min_h(px(160.))
+                .p(px(6.))
+                .rounded(px(16.))
+                .bg(if p.pane.a < 1. { p.hover } else { p.canvas })
+                .border_1()
+                .border_color(transparent_black())
+                .drag_over::<DraggedReport>(move |d, _, _, _| d.border_color(p.text.opacity(0.6)))
+                .on_drop(cx.listener({
+                    let order = order.clone();
+                    move |a, drag: &DraggedReport, _, cx| {
+                        a.drop_report(drag, None, status, None, order.clone(), cx)
+                    }
+                }))
+                .child(
+                    row()
+                        .justify_between()
+                        .px(px(8.))
+                        .pt(px(2.))
+                        .pb(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.secondary)
+                                .child(*label),
+                        )
+                        .child(meta(cols[i].len().to_string(), p).text_color(p.tertiary)),
+                );
+            let mut cards = col().gap(px(8.));
+            for report in &cols[i] {
+                let id = s(report, "id");
+                let selected = self.reports.open.as_deref() == Some(id.as_str());
+                let editable = self.can_edit_report(report);
+                let projects = self.projects_of(report);
+                let drag = DraggedReport {
+                    id: id.clone(),
+                    title: s(report, "title"),
+                    palette: p,
+                };
+                cards = cards.child(
+                    div()
+                        .id(SharedString::from(format!("{scroll_id}-card-{id}")))
+                        .rounded(px(10.))
+                        .p(px(12.))
+                        .bg(p.surface)
+                        .border_1()
+                        .cursor_pointer()
+                        .border_color(if selected { p.text.opacity(0.22) } else { p.border })
+                        .when(!selected, |d| d.hover(move |d| d.border_color(p.strong)))
+                        .child(card_body(report, &projects, users, true, p))
+                        .when(editable, |d| {
+                            d.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        })
+                        .drag_over::<DraggedReport>(move |d, _, _, _| d.border_color(p.text.opacity(0.6)))
+                        .on_drop(cx.listener({
+                            let order = order.clone();
+                            let before = id.clone();
+                            move |a, drag: &DraggedReport, _, cx| {
+                                cx.stop_propagation();
+                                a.drop_report(drag, None, status, Some(before.clone()), order.clone(), cx)
+                            }
+                        }))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.reports.open = Some(id.clone());
+                            cx.notify()
+                        })),
+                );
+            }
+            if cols[i].is_empty() {
+                cards = cards.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(24.))
+                        .text_center()
+                        .child(meta("Nothing here.", p).text_color(p.tertiary)),
+                );
+            }
+            column = column.child(cards);
+            grid = grid.child(column);
+        }
+        col()
+            .size_full()
+            .overflow_hidden()
+            .bg(p.pane)
+            .text_color(p.text)
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.border)
+            .shadow_xs()
+            .child(
+                col()
+                    .flex_none()
+                    .items_center()
+                    .px(px(24.))
+                    .pt(px(22.))
+                    .pb(px(14.))
+                    .child(header),
+            )
+            .child(
+                col()
+                    .id(scroll_id)
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .overflow_y_scroll()
+                    .px(px(24.))
+                    .pb(px(64.))
+                    .child(grid),
             )
             .into_any_element()
     }

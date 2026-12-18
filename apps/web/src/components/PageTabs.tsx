@@ -49,6 +49,8 @@ export interface PageTabsProps {
   maxPages?: number;
   /** Turns on a notes field while adding a tab (reports: the AI tidies the notes). Left out: a name only. */
   notesPlaceholder?: string;
+  /** View only (a cross-team public report): tabs can be read and switched, not added, renamed or deleted. */
+  readOnly?: boolean;
 }
 
 const notesField =
@@ -124,7 +126,7 @@ function MoveRow({
   return (
     <div className="flex gap-1">
       <button type="button" disabled={index <= 0} onClick={() => onMove(-1)} className={cn(className, "disabled:opacity-40 disabled:pointer-events-none")}>
-        <Back className={cn(icon, vertical && "rotate-180")} strokeWidth={1.5} /> {vertical ? "Move up" : "Move left"}
+        <Back className={cn(icon, vertical && "rotate-180")} strokeWidth={1.75} /> {vertical ? "Move up" : "Move left"}
       </button>
       <button
         type="button"
@@ -132,7 +134,7 @@ function MoveRow({
         onClick={() => onMove(1)}
         className={cn(className, "disabled:opacity-40 disabled:pointer-events-none")}
       >
-        <Forward className={icon} strokeWidth={1.5} /> {vertical ? "Move down" : "Move right"}
+        <Forward className={icon} strokeWidth={1.75} /> {vertical ? "Move down" : "Move right"}
       </button>
     </div>
   );
@@ -164,6 +166,7 @@ function PageDropdown({
   suggestions = [],
   maxPages,
   notesPlaceholder,
+  readOnly = false,
 }: PageTabsProps) {
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<SheetStep>({ kind: "list" });
@@ -176,7 +179,7 @@ function PageDropdown({
   const current = tabs.find((t) => t.id === active) ?? tabs[0]!;
   const pages = tabs.filter((t) => t.id !== mainId);
   const used = new Set(pages.map((p) => p.title.toLowerCase()));
-  const canAdd = maxPages === undefined || pages.length < maxPages;
+  const canAdd = !readOnly && (maxPages === undefined || pages.length < maxPages);
   // The tab whose settings are open; gone if it was deleted meanwhile.
   const editing = step.kind === "tab" ? tabs.find((t) => t.id === step.id) : undefined;
   const editingPage = !!editing && editing.id !== mainId;
@@ -222,7 +225,7 @@ function PageDropdown({
       >
         {renderLabel(current, <span className="min-w-0 max-w-[200px] truncate text-[var(--text-primary)]">{current.title}</span>)}
         {pages.length > 0 && <span className="tabular-nums text-[var(--text-tertiary)]">{tabs.length}</span>}
-        <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
+        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
       </button>
 
       <AnimatePresence>
@@ -231,7 +234,7 @@ function PageDropdown({
             <div className={cn("shrink-0 flex items-center gap-1 pb-2", step.kind === "list" ? "px-5 pt-1" : "pl-2 pr-5")}>
               {step.kind !== "list" && (
                 <Button variant="ghost" size="touch" data-haptic onClick={back} aria-label="Back to tabs">
-                  <ChevronLeft className="w-5 h-5" strokeWidth={1.5} />
+                  <ChevronLeft className="w-[18px] h-[18px]" strokeWidth={1.75} />
                 </Button>
               )}
               <h2 className="min-w-0 truncate text-[19px] font-semibold tracking-[-0.02em]">{title}</h2>
@@ -242,7 +245,7 @@ function PageDropdown({
                 <div role="listbox" aria-label="Pages" className="space-y-0.5">
                   {tabs.map((t) => {
                     const on = t.id === current.id;
-                    const hasMenu = t.id !== mainId || mainHasMenu;
+                    const hasMenu = !readOnly && (t.id !== mainId || mainHasMenu);
                     return (
                       <div key={t.id} className="flex items-center gap-0.5">
                         <button
@@ -257,7 +260,7 @@ function PageDropdown({
                           }}
                         >
                           {renderLabel(t, <span className="flex-1 truncate">{t.title}</span>)}
-                          {on && <Check className="w-4 h-4 shrink-0 text-[var(--accent-primary)]" strokeWidth={2} />}
+                          {on && <Check className="w-4 h-4 shrink-0 text-[var(--accent-primary)]" strokeWidth={1.75} />}
                         </button>
                         {hasMenu ? (
                           <Button
@@ -268,7 +271,7 @@ function PageDropdown({
                             aria-label={`Settings for ${t.title}`}
                             className="shrink-0"
                           >
-                            <MoreHorizontal className="w-5 h-5" strokeWidth={1.5} />
+                            <MoreHorizontal className="w-[18px] h-[18px]" strokeWidth={1.75} />
                           </Button>
                         ) : (
                           <span className="w-10 shrink-0" aria-hidden />
@@ -352,7 +355,7 @@ function PageDropdown({
                       </div>
                     ) : (
                       <button type="button" onClick={() => setConfirmDelete(true)} className={cn(option, "h-10 text-[14px] text-[var(--p1-urgent)]")}>
-                        <Trash2 className="w-4 h-4" strokeWidth={1.5} /> Delete this tab
+                        <Trash2 className="w-4 h-4" strokeWidth={1.75} /> Delete this tab
                       </button>
                     )}
                   </div>
@@ -456,6 +459,7 @@ function PageTabRow({
   menuHint = () => "Rename or delete this tab",
   maxPages,
   notesPlaceholder,
+  readOnly = false,
 }: PageTabsProps) {
   const [adding, setAdding] = useState(false);
   const withNotes = notesPlaceholder !== undefined;
@@ -479,7 +483,7 @@ function PageTabRow({
   };
   const pages = tabs.filter((t) => t.id !== mainId);
   const used = new Set(pages.map((p) => p.title.toLowerCase()));
-  const canAdd = maxPages === undefined || pages.length < maxPages;
+  const canAdd = !readOnly && (maxPages === undefined || pages.length < maxPages);
 
   return (
     <div className="space-y-1.5">
@@ -487,7 +491,7 @@ function PageTabRow({
         {tabs.map((t) => {
           const on = t.id === active;
           const isPage = t.id !== mainId;
-          const hasMenu = isPage || mainHasMenu;
+          const hasMenu = !readOnly && (isPage || mainHasMenu);
           const tabButton = (
             <Button
               key={t.id}
@@ -506,7 +510,7 @@ function PageTabRow({
               title={on && hasMenu ? menuHint(isPage) : undefined}
             >
               {renderLabel(t, <span className="truncate">{t.title}</span>)}
-              {on && hasMenu && <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />}
+              {on && hasMenu && <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />}
             </Button>
           );
           if (!hasMenu) return tabButton;
@@ -583,7 +587,7 @@ function PageTabRow({
                         onClick={() => setConfirmDelete(true)}
                         className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[7px] text-[13px] text-[var(--p1-urgent)] hover:bg-[var(--bg-hover)] cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} /> Delete tab
+                        <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} /> Delete tab
                       </button>
                     )}
                   </div>

@@ -165,6 +165,46 @@ impl Orbit {
                 ),
             );
         }
+        let teams = self.report_teams();
+        if !teams.is_empty() {
+            nav = nav.child(
+                row()
+                    .pl(px(10.))
+                    .h(px(30.))
+                    .mt(px(13.))
+                    .flex_none()
+                    .child(
+                        meta("Teams", p)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.secondary),
+                    ),
+            );
+            nav = nav.child(self.nav_row(
+                "my-work".into(),
+                "My Work".into(),
+                icon("UserCheck", 16., p.blue).into_any_element(),
+                self.my_work_count(),
+                p,
+                cx,
+            ));
+            for team in teams {
+                let tid = s(team, "id");
+                let slug = s(team, "slug");
+                let key = if slug.is_empty() { tid.clone() } else { slug };
+                let name = s(team, "name");
+                let tint = p.tint(&s(team, "color"));
+                let dot = div().size(px(10.)).rounded_full().bg(tint);
+                let count = self.active_team_count(&tid);
+                nav = nav.child(self.nav_row(
+                    format!("team:{key}"),
+                    name,
+                    dot.into_any_element(),
+                    count,
+                    p,
+                    cx,
+                ));
+            }
+        }
         nav = nav.child(
             row()
                 .pl(px(10.))
@@ -172,7 +212,7 @@ impl Orbit {
                 .mt(px(13.))
                 .flex_none()
                 .child(
-                    meta("Feedback", p)
+                    meta("Boards", p)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.secondary),
                 ),
@@ -186,7 +226,8 @@ impl Orbit {
                 p.tint("#FFCC00"),
                 self.new_reports("feature"),
             ),
-            ("roadmap", "Roadmap", "Globe", p.blue, 0),
+            ("reports:task", "Work", "Briefcase", p.green, self.new_reports("task")),
+            ("roadmap", "Public Board", "Globe", p.blue, 0),
         ] {
             nav = nav.child(self.nav_row(
                 route.into(),

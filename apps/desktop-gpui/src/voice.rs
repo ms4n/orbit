@@ -35,6 +35,25 @@ impl Orbit {
         self.voice.bubble = Some(match result {
             Ok(reply) => {
                 self.refresh(cx);
+                let touched_reports = items(&reply, "actions").iter().any(|a| {
+                    matches!(
+                        a["type"].as_str(),
+                        Some(
+                            "report_created"
+                                | "report_updated"
+                                | "report_page_added"
+                                | "report_page_updated"
+                                | "report_comment_added"
+                                | "team_created"
+                                | "team_updated"
+                                | "report_project_created"
+                                | "report_project_updated"
+                        )
+                    )
+                });
+                if touched_reports {
+                    self.load_reports(true, cx);
+                }
                 s(&reply, "reply")
             }
             Err(e) => format!("{e:#}"),
@@ -58,6 +77,8 @@ impl Orbit {
         }
         let api = self.account_api();
         let email = s(&self.data["user"], "email");
+        let report_id = self.reports.open.clone().filter(|id| !id.starts_with("local-"));
+        let active_team = self.active_team_slug().map(str::to_owned);
         self.voice.reset();
         self.voice.busy = true;
         self.voice.start = Some(Instant::now());
@@ -67,7 +88,7 @@ impl Orbit {
             if text.is_empty() {
                 audio::retry(api, email)
             } else {
-                audio::command(api, text)
+                audio::command(api, text, report_id, active_team)
             }
         });
         cx.spawn(async move |this, cx| {

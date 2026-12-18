@@ -23,11 +23,64 @@ const NO_TEAM: &str = "none";
 
 /// The singular and plural names of a report type.
 pub fn type_label(kind: &str) -> (&'static str, &'static str) {
-    if kind == "feature" {
-        ("Feature request", "Feature Requests")
-    } else {
-        ("Bug report", "Bug Reports")
+    match kind {
+        "feature" => ("Feature request", "Feature Requests"),
+        "task" => ("Work item", "Work"),
+        _ => ("Bug report", "Bug Reports"),
     }
+}
+
+/// Every team a report effectively belongs to: direct `teamIds` plus the owning
+/// `teamId` of any linked project. Deduplicated, direct teams first.
+pub fn effective_team_ids(report: &Value, projects: &[Value]) -> Vec<String> {
+    let mut out = team_ids(report);
+    for pid in project_ids(report) {
+        if let Some(tid) = projects
+            .iter()
+            .find(|p| p["id"] == pid.as_str())
+            .and_then(|p| p["teamId"].as_str())
+            .filter(|t| !t.is_empty())
+        {
+            if !out.iter().any(|existing| existing == tid) {
+                out.push(tid.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Whether the signed-in user may mutate a report (mirrors backend `canViewerMutateReport`):
+/// - Super admins can edit everything.
+/// - Own team's items, owned items, or items created by the user can be edited.
+/// - Cross-team public items are read-only for non-super-admins.
+pub fn can_edit_report_data(
+    report: &Value,
+    projects: &[Value],
+    teams: &[Value],
+    viewer_email: &str,
+    is_super_admin: bool,
+) -> bool {
+    if is_super_admin {
+        return true;
+    }
+    let me = viewer_email.trim();
+    if !me.is_empty() {
+        if items(report, "owners")
+            .iter()
+            .any(|o| o.as_str().is_some_and(|e| e.eq_ignore_ascii_case(me)))
+        {
+            return true;
+        }
+        if s(report, "createdBy").eq_ignore_ascii_case(me) {
+            return true;
+        }
+    }
+    let eff = effective_team_ids(report, projects);
+    let mine = my_teams(teams, me);
+    if eff.iter().any(|tid| mine.contains(tid)) {
+        return true;
+    }
+    teams.is_empty() && eff.is_empty()
 }
 
 #[derive(Default)]
@@ -46,6 +99,7 @@ pub(crate) struct ReportsState {
     public_loaded: Option<Instant>,
     public_error: bool,
     public_kind: String,
+    public_team: Option<String>,
     public_project: Option<String>,
     /// The public report open in the sheet, by number, and its tab.
     pub public_open: Option<i64>,
@@ -301,6 +355,68 @@ impl Orbit {
         self.reports.teams.as_deref().unwrap_or_default()
     }
 
+    /// True when the signed-in user is the owner or a configured super admin.
+    pub fn viewer_is_super_admin(&self) -> bool {
+        self.reports.data["viewer"]["isSuperAdmin"] == true
+    }
+
+    /// True when the signed-in user may edit/drag/delete this report.
+    pub fn can_edit_report(&self, report: &Value) -> bool {
+        let me = s(&self.data["user"], "email");
+        can_edit_report_data(
+            report,
+            self.report_projects(),
+            self.report_teams(),
+            &me,
+            self.viewer_is_super_admin(),
+        )
+    }
+
+    /// Active team slug when viewing a team board (`team:<slug>`).
+    pub fn active_team_slug(&self) -> Option<&str> {
+        self.route.strip_prefix("team:")
+    }
+
+    /// Look up a team by id, slug, or name (case-insensitive).
+    pub fn team_by_ref(&self, r: &str) -> Option<&Value> {
+        self.report_teams().iter().find(|t| {
+            t["id"] == r
+                || s(t, "slug").eq_ignore_ascii_case(r)
+                || s(t, "name").eq_ignore_ascii_case(r)
+        })
+    }
+
+    /// Active item count (New + In progress) for a team (including project-inherited items).
+    pub fn active_team_count(&self, team_id: &str) -> usize {
+        let projects = self.report_projects();
+        self.reports()
+            .iter()
+            .filter(|r| {
+                r["status"] != "done"
+                    && effective_team_ids(r, projects)
+                        .iter()
+                        .any(|tid| tid == team_id)
+            })
+            .count()
+    }
+
+    /// Active items assigned to the current user across all teams.
+    pub fn my_work_count(&self) -> usize {
+        let me = s(&self.data["user"], "email");
+        if me.is_empty() {
+            return 0;
+        }
+        self.reports()
+            .iter()
+            .filter(|r| {
+                r["status"] != "done"
+                    && items(r, "owners")
+                        .iter()
+                        .any(|o| o.as_str().is_some_and(|e| e.eq_ignore_ascii_case(&me)))
+            })
+            .count()
+    }
+
     /// How many reports of a type are still New, for the sidebar.
     pub fn new_reports(&self, kind: &str) -> usize {
         self.reports()
@@ -351,6 +467,9 @@ impl Orbit {
                 }
                 match result {
                     Ok(mut data) => {
+                        if let Some(embedded) = data.get("teams").and_then(|v| v.as_array()) {
+                            app.reports.teams = Some(embedded.clone());
+                        }
                         // Reports still on their way to the server stay on the board.
                         let sending: Vec<Value> = items(&app.reports.data, "reports")
                             .iter()
@@ -631,5 +750,28 @@ mod tests {
         assert_eq!(shown(&BoardFilter { projects: &p1, ..base }), [true, false, false, false]);
         assert_eq!(shown(&BoardFilter { projects: &p2, ..base }), [true, false, false, true]);
         assert_eq!(shown(&BoardFilter { mine: true, ..base }), [true, false, false, false]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn multiteam_work_item_and_edit_permissions() {
+        assert_eq!(type_label("task"), ("Work item", "Work"));
+        let teams = vec![
+            json!({"id":"t-eng","name":"Engineering","slug":"engineering","boardMode":"engineering","isPublic":true,"members":["dev@x.io"]}),
+            json!({"id":"t-mkt","name":"Marketing","slug":"marketing","boardMode":"general","isPublic":false,"members":["mkt@x.io"]}),
+        ];
+        let projects = vec![
+            json!({"id":"p-b2b","name":"B2B Portal","teamId":"t-eng","isPublic":false}),
+        ];
+        let eng_bug = json!({
+            "id":"r1","type":"bug","projectIds":["p-b2b"],"teamIds":[],"owners":[],"createdBy":"dev@x.io"
+        });
+        // Project teamId inheritance resolves Engineering
+        assert_eq!(effective_team_ids(&eng_bug, &projects), vec!["t-eng"]);
+        // Super admin can always edit
+        assert!(can_edit_report_data(&eng_bug, &projects, &teams, "boss@x.io", true));
+        // Own team member can edit
+        assert!(can_edit_report_data(&eng_bug, &projects, &teams, "dev@x.io", false));
+        // Other team member cannot edit cross-team public item
+        assert!(!can_edit_report_data(&eng_bug, &projects, &teams, "mkt@x.io", false));
     }
 }

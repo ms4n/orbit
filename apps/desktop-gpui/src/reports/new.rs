@@ -165,8 +165,14 @@ impl Orbit {
             .and_then(|id| self.report_projects().iter().find(|p| p["id"] == *id))
     }
 
+    fn active_team_for_create(&self) -> Option<&Value> {
+        self.active_team_slug().and_then(|slug| self.team_by_ref(slug))
+    }
+
     fn publishing(&self) -> bool {
-        self.dialog.confirm && self.new_report_project().is_some_and(|p| p["isPublic"] == true)
+        let project_public = self.new_report_project().is_some_and(|p| p["isPublic"] == true);
+        let team_public = self.active_team_for_create().is_some_and(|t| t["isPublic"] == true);
+        self.dialog.confirm && (project_public || team_public)
     }
 
     /// Tap to record, tap to stop; the words go into the description.
@@ -350,8 +356,11 @@ impl Orbit {
     ) {
         let hidden = !self.publishing();
         let project = self.dialog.project.clone();
+        let active_team_id = self.active_team_for_create().map(|t| s(t, "id"));
+        let teams_vec: Vec<String> = active_team_id.into_iter().collect();
         let input = json!({
             "type": kind, "title": draft.0, "body": draft.1, "project": project,
+            "teams": teams_vec,
             "hiddenFromPublic": hidden,
         });
         let key = uuid::Uuid::now_v7().to_string();
@@ -360,7 +369,7 @@ impl Orbit {
         let shown = json!({
             "id": local, "number": null, "type": kind, "title": draft.0, "body": draft.1,
             "status": "new", "priority": null, "projectId": project,
-            "projectIds": project.iter().collect::<Vec<_>>(), "teamIds": [], "owners": [],
+            "projectIds": project.iter().collect::<Vec<_>>(), "teamIds": teams_vec, "owners": [],
             "reporter": null, "source": "orbit", "hiddenFromPublic": hidden, "needsInfo": false,
             "target": null, "sortOrder": crate::data::next_sort_order(&key),
             "createdBy": s(&self.data["user"], "email"), "createdAt": now, "updatedAt": now,
@@ -446,7 +455,15 @@ impl Orbit {
             .project
             .as_ref()
             .and_then(|id| self.report_projects().iter().find(|p| p["id"] == *id));
-        let public = project.is_some_and(|p| p["isPublic"] == true);
+        let active_team = self.active_team_for_create();
+        let public = project.is_some_and(|p| p["isPublic"] == true)
+            || active_team.is_some_and(|t| t["isPublic"] == true);
+        let board_mode = active_team.map(|t| s(t, "boardMode")).unwrap_or_default();
+        let type_choices: Vec<(&str, &str)> = match board_mode.as_str() {
+            "general" => vec![],
+            "engineering" => vec![("bug", "Bug"), ("feature", "Feature")],
+            _ => vec![("bug", "Bug"), ("feature", "Feature"), ("task", "Work")],
+        };
         let on = self.dialog.confirm;
         let writing = &self.reports.writing;
         let (title, body) = self.report_fields(cx);
@@ -455,12 +472,53 @@ impl Orbit {
             && !self.dialog.saving
             && recording.is_none()
             && !writing.transcribing;
-        let mut top = col()
-            .gap_2()
-            .px_4()
-            .pt_4()
-            .pb_3()
-            .child(
+        let mut top = col().gap_2().px_4().pt_4().pb_3();
+        if !type_choices.is_empty() || active_team.is_some() {
+            let mut bar = row().gap(px(6.)).items_center();
+            if let Some(team) = active_team {
+                bar = bar.child(
+                    row()
+                        .gap(px(5.))
+                        .px(px(8.))
+                        .h(px(24.))
+                        .rounded_full()
+                        .bg(p.hover)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.secondary)
+                        .child(div().size(px(7.)).rounded_full().bg(p.tint(&s(team, "color"))))
+                        .child(s(team, "name")),
+                );
+            }
+            for (t_val, t_lbl) in type_choices {
+                let on_type = kind == t_val;
+                let t_next = t_val.to_string();
+                bar = bar.child(
+                    row()
+                        .id(SharedString::from(format!("new-type-{t_val}")))
+                        .px(px(9.))
+                        .h(px(24.))
+                        .rounded_full()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .map(|d| {
+                            if on_type {
+                                d.bg(p.text).text_color(p.surface)
+                            } else {
+                                d.bg(p.hover).text_color(p.secondary)
+                            }
+                        })
+                        .child(t_lbl)
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.dialog.panel = Panel::NewReport(t_next.clone());
+                            cx.notify()
+                        })),
+                );
+            }
+            top = top.child(bar);
+        }
+        top = top.child(
                 self.field()
                     .appearance(false)
                     .text_size(px(15.))

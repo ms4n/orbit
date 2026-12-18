@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { AppBindings } from "../env";
 import { OWNER_ACCOUNT_ID } from "../accounts";
 import { requireAuth } from "../middleware/auth";
+import { isSuperAdminAccount } from "../accounts";
 import { runAssistant, transcriptionKeywords } from "../assistant/agent";
 import { createChatProvider, createSpeechProvider } from "../assistant/providers";
 import { AssistantError, type AssistantImageInput } from "../assistant/types";
@@ -42,6 +43,8 @@ const contextSchema = z.object({
   timezone: z.string().max(64).optional(),
   /** The report open on screen, so "this bug" means it. */
   reportId: z.string().trim().min(1).max(100).optional(),
+  /** The active team workspace open on screen (id, slug, or name), so "add a work item here" targets it. */
+  activeTeam: z.string().trim().min(1).max(120).optional(),
   /** The report project workspace open on screen, so new reports default to it. */
   reportProjectId: z.string().trim().min(1).max(100).optional(),
 });
@@ -55,16 +58,24 @@ const commandSchema = contextSchema
     path: ["text"],
   });
 
-/** Reports are shared by every signed-in user; the assistant acts as "assistant:<email>". */
-function reportsContext(c: Context<AppBindings>, reportId: string | undefined, reportProjectId?: string) {
+/** Reports & teams are visibility-scoped per signed-in user; super admins see and manage everything. */
+function reportsContext(
+  c: Context<AppBindings>,
+  reportId: string | undefined,
+  reportProjectId?: string,
+  activeTeam?: string
+) {
   const user = c.get("user");
+  const isSuperAdmin = isSuperAdminAccount(c.env, c.get("accountId"));
   return {
     env: c.env,
     userEmail: user.email,
     userName: user.name,
-    isOwner: c.get("accountId") === OWNER_ACCOUNT_ID,
+    isSuperAdmin,
+    isOwner: isSuperAdmin,
     reportId,
     reportProjectId,
+    activeTeam,
   };
 }
 
@@ -123,7 +134,7 @@ assistantRoutes.post(
       }
       throw new AssistantError("Send text and today's date (YYYY-MM-DD).", 400);
     }
-    const { text, today, timezone, reportId, reportProjectId, attachments } = parsed.data;
+    const { text, today, timezone, reportId, reportProjectId, activeTeam, attachments } = parsed.data;
     const images = await loadVisionImages(c, attachments);
     const result = await runAssistant(c.get("db"), createChatProvider(c.env), {
       text,
@@ -131,7 +142,7 @@ assistantRoutes.post(
       timezone,
       attachments,
       images,
-      reports: reportsContext(c, reportId, reportProjectId),
+      reports: reportsContext(c, reportId, reportProjectId, activeTeam),
     });
     const allImages = Boolean(attachments?.length && attachments.every((a) => a.contentType.startsWith("image/")));
     const kind = allImages ? "image" : "file";
@@ -153,6 +164,7 @@ assistantRoutes.post("/voice", aiLimit("assistant"), async (c) => {
     today: form?.get("today"),
     timezone: form?.get("timezone") ?? undefined,
     reportId: form?.get("reportId") || undefined,
+    activeTeam: form?.get("activeTeam") || undefined,
     reportProjectId: form?.get("reportProjectId") || undefined,
   });
   if (!ctx.success) throw new AssistantError("Send today's date (YYYY-MM-DD).", 400);
@@ -167,7 +179,7 @@ assistantRoutes.post("/voice", aiLimit("assistant"), async (c) => {
     text: transcript,
     today: ctx.data.today,
     timezone: ctx.data.timezone,
-    reports: reportsContext(c, ctx.data.reportId, ctx.data.reportProjectId),
+    reports: reportsContext(c, ctx.data.reportId, ctx.data.reportProjectId, ctx.data.activeTeam),
   });
   return c.json({ transcript, ...result });
 });

@@ -60,7 +60,9 @@ function userMessage(input: ComposeReportInput): string {
       ? "a tab on a report"
       : input.type === "bug"
         ? "a new bug report"
-        : "a new feature request";
+        : input.type === "task"
+          ? "a new work item"
+          : "a new feature request";
   const title = input.title?.trim();
   return [
     `Kind: ${what}`,

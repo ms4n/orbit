@@ -4,13 +4,16 @@ import {
   REPORT_STATUSES,
   REPORT_TYPES,
   midpointOrder,
+  slugifyTeamName,
   type CreateReportCommentInput,
   type CreateReportInput,
   type CreateReportPageInput,
   type CreateReportProjectInput,
   type CreateReportTeamInput,
+  type PublicBoardPayload,
   type PublicReport,
   type PublicReportComment,
+  type PublicTeam,
   type Report,
   type ReportComment,
   type ReportStatusEvent,
@@ -23,7 +26,9 @@ import {
   type ReportType,
   type ReportUser,
   type ReportWebhookEvent,
+  type ReportsViewer,
   type SimilarReportMatch,
+  type TeamBoardMode,
   type UpdateReportInput,
   type UpdateReportPageInput,
   type UpdateReportProjectInput,
@@ -31,6 +36,18 @@ import {
 } from "@orbit/shared";
 import type { Env } from "../env";
 import { allowedEmails, devBypassAccounts, isDevBypass } from "../accounts";
+import {
+  buildVisibilityContext,
+  canViewerMutateProject,
+  canViewerMutateReport,
+  canViewerReadReport,
+  effectiveReportTeamIds,
+  filterVisibleProjects,
+  filterVisibleTeams,
+  isReportPubliclyVisible,
+  type VisibilityContext,
+  type VisibilityViewer,
+} from "./report-visibility";
 import {
   reportComments,
   reportOwners,
@@ -76,9 +93,11 @@ interface ReportLinks {
 }
 const NO_LINKS: ReportLinks = { projectIds: [], teamIds: [] };
 
-type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL" | "PUBLIC_FILES_ORIGIN"> & {
+type ReportEnv = Pick<Env, "DB" | "OWNER_EMAIL" | "SUPER_ADMIN_EMAILS" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL" | "PUBLIC_FILES_ORIGIN"> & {
   OPENAI_API_KEY?: string;
 };
+
+const SUPER_ADMIN_VIEWER: VisibilityViewer = { email: null, isSuperAdmin: true };
 
 /** A webhook event before the sender adds actor, url and sentAt. */
 export type ReportEventDraft = Pick<ReportWebhookEvent, "event" | "report" | "previous">;
@@ -127,6 +146,7 @@ export function toReportProject(row: ProjectRow): ReportProject {
     name: row.name,
     color: row.color,
     isPublic: row.isPublic === 1,
+    teamId: row.teamId ?? null,
     sortOrder: row.sortOrder,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -134,7 +154,26 @@ export function toReportProject(row: ProjectRow): ReportProject {
 }
 
 function toReportTeam(row: TeamRow, members: string[]): ReportTeam {
-  return { id: row.id, name: row.name, color: row.color, sortOrder: row.sortOrder, members: [...members].sort() };
+  return {
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    color: row.color,
+    boardMode: (row.boardMode as TeamBoardMode) ?? "general",
+    isPublic: row.isPublic === 1,
+    sortOrder: row.sortOrder,
+    members: [...members].sort(),
+  };
+}
+
+function toPublicTeam(team: Pick<ReportTeam, "id" | "name" | "slug" | "color" | "boardMode">): PublicTeam {
+  return {
+    id: team.id,
+    name: team.name,
+    slug: team.slug,
+    color: team.color,
+    boardMode: team.boardMode,
+  };
 }
 
 function toReportPage(row: PageRow): ReportPage {
@@ -226,7 +265,7 @@ function toReport(
 }
 
 /** Everyone who can sign in (owner first): the only people reports can be assigned to. */
-export function reportUsers(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL">): ReportUser[] {
+export function reportUsers(env: Pick<Env, "OWNER_EMAIL" | "SUPER_ADMIN_EMAILS" | "ALLOWED_EMAILS" | "DEV_BYPASS_AUTH" | "APP_URL">): ReportUser[] {
   const users: ReportUser[] = [...allowedEmails(env)].map((email) => ({ email }));
   // Local dev signs in to a second fake account too; let reports be assigned to it.
   if (isDevBypass(env)) {
@@ -283,16 +322,38 @@ export class ReportService {
     return reportUsers(this.env);
   }
 
+  /** Resolves the viewer's role and team memberships for the signed-in UI. */
+  async viewerInfo(viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportsViewer> {
+    const email = viewer.email?.trim().toLowerCase() ?? null;
+    if (!email) {
+      return { email: null, isSuperAdmin: viewer.isSuperAdmin, teamIds: [] };
+    }
+    const teams = await this.#listAllTeams();
+    return {
+      email,
+      isSuperAdmin: viewer.isSuperAdmin,
+      teamIds: teams.filter((t) => t.members.includes(email)).map((t) => t.id),
+    };
+  }
+
   // Projects
 
-  async listProjects(): Promise<ReportProject[]> {
+  async #listAllProjects(): Promise<ReportProject[]> {
     const rows = await this.#db.select().from(reportProjects).orderBy(asc(reportProjects.sortOrder));
     return rows.map(toReportProject);
   }
 
+  async listProjects(viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportProject[]> {
+    const all = await this.#listAllProjects();
+    if (viewer.isSuperAdmin) return all;
+    const teams = await this.#listAllTeams();
+    const ctx = buildVisibilityContext(viewer, all, teams);
+    return filterVisibleProjects(viewer, all, ctx);
+  }
+
   /** A project by id or exact name (any case). Unknown: 400 naming the valid ones, so an AI can retry. */
-  async resolveProject(ref: string, known?: ReportProject[]): Promise<ReportProject> {
-    const all = known ?? (await this.listProjects());
+  async resolveProject(ref: string, known?: ReportProject[], viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportProject> {
+    const all = known ?? (await this.listProjects(viewer));
     const wanted = ref.trim();
     const found = all.find((p) => p.id === wanted) ?? all.find((p) => p.name.toLowerCase() === wanted.toLowerCase());
     if (found) return found;
@@ -304,10 +365,22 @@ export class ReportService {
     );
   }
 
-  async createProject(input: CreateReportProjectInput): Promise<ReportProject> {
-    const all = await this.listProjects();
+  async createProject(input: CreateReportProjectInput, viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportProject> {
+    const all = await this.#listAllProjects();
     if (all.some((p) => p.name.toLowerCase() === input.name.toLowerCase())) {
       throw new HttpError(409, `There's already a project called "${input.name}"`);
+    }
+    let teamId: string | null = null;
+    if (input.teamId !== undefined && input.teamId !== null) {
+      const visibleTeams = await this.listTeams(viewer);
+      const team = await this.resolveTeam(input.teamId, visibleTeams, viewer);
+      if (!viewer.isSuperAdmin) {
+        const email = viewer.email?.trim().toLowerCase() ?? null;
+        if (!email || !team.members.includes(email)) {
+          throw new HttpError(403, "You can only create projects for your own team.");
+        }
+      }
+      teamId = team.id;
     }
     const now = new Date().toISOString();
     const project: ReportProject = {
@@ -315,15 +388,17 @@ export class ReportService {
       name: input.name,
       color: input.color ?? CATEGORY_COLORS[all.length % CATEGORY_COLORS.length]!,
       isPublic: input.isPublic ?? false,
+      teamId,
       sortOrder: nextSortOrder(),
       createdAt: now,
       updatedAt: now,
     };
     try {
-      await this.#db.insert(reportProjects).values({ ...project, isPublic: project.isPublic ? 1 : 0 });
+      await this.#db.insert(reportProjects).values({ ...project, isPublic: project.isPublic ? 1 : 0, teamId });
     } catch (err) {
       // Two people adding the same name at once: the unique index on lower(name) keeps one.
       if (isUniqueViolation(err)) throw new HttpError(409, `There's already a project called "${input.name}"`);
+      if (teamId && isForeignKeyViolation(err)) throw new HttpError(400, "The team you picked no longer exists.");
       throw err;
     }
     return project;
@@ -335,12 +410,35 @@ export class ReportService {
     return toReportProject(row);
   }
 
-  async updateProject(id: string, input: UpdateReportProjectInput): Promise<ReportProject> {
+  async updateProject(id: string, input: UpdateReportProjectInput, viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportProject> {
     const current = await this.getProject(id);
+    if (!viewer.isSuperAdmin) {
+      const teams = await this.#listAllTeams();
+      const ctx = buildVisibilityContext(viewer, [current], teams);
+      if (!canViewerMutateProject(viewer, current, ctx)) {
+        throw new HttpError(403, "Only members of this project's team or super admins can edit it.");
+      }
+    }
     if (input.name && input.name.toLowerCase() !== current.name.toLowerCase()) {
-      const all = await this.listProjects();
+      const all = await this.#listAllProjects();
       if (all.some((p) => p.id !== id && p.name.toLowerCase() === input.name!.toLowerCase())) {
         throw new HttpError(409, `There's already a project called "${input.name}"`);
+      }
+    }
+    let teamId: string | null | undefined = undefined;
+    if (input.teamId !== undefined) {
+      if (input.teamId === null) {
+        teamId = null;
+      } else {
+        const visibleTeams = await this.listTeams(viewer);
+        const team = await this.resolveTeam(input.teamId, visibleTeams, viewer);
+        if (!viewer.isSuperAdmin) {
+          const email = viewer.email?.trim().toLowerCase() ?? null;
+          if (!email || !team.members.includes(email)) {
+            throw new HttpError(403, "You can only link a project to your own team.");
+          }
+        }
+        teamId = team.id;
       }
     }
     try {
@@ -350,12 +448,14 @@ export class ReportService {
           name: input.name ?? current.name,
           color: input.color ?? current.color,
           isPublic: (input.isPublic ?? current.isPublic) ? 1 : 0,
+          teamId: teamId !== undefined ? teamId : (current.teamId ?? null),
           sortOrder: input.sortOrder ?? current.sortOrder,
           updatedAt: new Date().toISOString(),
         })
         .where(eq(reportProjects.id, id));
     } catch (err) {
       if (isUniqueViolation(err)) throw new HttpError(409, `There's already a project called "${input.name}"`);
+      if (teamId && isForeignKeyViolation(err)) throw new HttpError(400, "The team you picked no longer exists.");
       throw err;
     }
     return this.getProject(id);
@@ -365,8 +465,15 @@ export class ReportService {
    * Its reports stay, without it: each keeps its other projects, the next one
    * becoming primary (a report with no project left also leaves the public board).
    */
-  async deleteProject(id: string): Promise<void> {
-    await this.getProject(id);
+  async deleteProject(id: string, viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<void> {
+    const current = await this.getProject(id);
+    if (!viewer.isSuperAdmin) {
+      const teams = await this.#listAllTeams();
+      const ctx = buildVisibilityContext(viewer, [current], teams);
+      if (!canViewerMutateProject(viewer, current, ctx)) {
+        throw new HttpError(403, "Only members of this project's team or super admins can delete it.");
+      }
+    }
     const now = new Date().toISOString();
     await this.#db.transaction(async (tx) => {
       // Lock the project first: a create or update adding it waits on its
@@ -404,9 +511,9 @@ export class ReportService {
     });
   }
 
-  // Teams (the route lets only the owner account change them)
+  // Teams (the route lets only super admins change them)
 
-  async listTeams(): Promise<ReportTeam[]> {
+  async #listAllTeams(): Promise<ReportTeam[]> {
     const [rows, members] = await this.#db.transaction(
       async (tx) =>
         [
@@ -419,11 +526,20 @@ export class ReportService {
     return rows.map((r) => toReportTeam(r, (byTeam.get(r.id) ?? []).map((m) => m.email)));
   }
 
-  /** A team by id or exact name (any case). Unknown: 400 naming the valid ones. */
-  async resolveTeam(ref: string, known?: ReportTeam[]): Promise<ReportTeam> {
-    const all = known ?? (await this.listTeams());
+  async listTeams(viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportTeam[]> {
+    const all = await this.#listAllTeams();
+    return filterVisibleTeams(viewer, all);
+  }
+
+  /** A team by id, slug, or exact name (any case). Unknown: 400 naming the valid ones. */
+  async resolveTeam(ref: string, known?: ReportTeam[], viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportTeam> {
+    const all = known ?? (await this.listTeams(viewer));
     const wanted = ref.trim();
-    const found = all.find((t) => t.id === wanted) ?? all.find((t) => t.name.toLowerCase() === wanted.toLowerCase());
+    const lower = wanted.toLowerCase();
+    const found =
+      all.find((t) => t.id === wanted) ??
+      all.find((t) => t.slug.toLowerCase() === lower) ??
+      all.find((t) => t.name.toLowerCase() === lower);
     if (found) return found;
     throw new HttpError(
       400,
@@ -434,15 +550,30 @@ export class ReportService {
   }
 
   async getTeam(id: string): Promise<ReportTeam> {
-    const team = (await this.listTeams()).find((t) => t.id === id);
+    const team = (await this.#listAllTeams()).find((t) => t.id === id);
     if (!team) throw new HttpError(404, "Team not found");
     return team;
   }
 
   async createTeam(input: CreateReportTeamInput): Promise<ReportTeam> {
-    const all = await this.listTeams();
+    const all = await this.#listAllTeams();
     if (all.some((t) => t.name.toLowerCase() === input.name.toLowerCase())) {
       throw new HttpError(409, `There's already a team called "${input.name}"`);
+    }
+    const takenSlugs = new Set(all.map((t) => t.slug.toLowerCase()));
+    let slug: string;
+    if (input.slug) {
+      slug = input.slug.trim().toLowerCase();
+      if (takenSlugs.has(slug)) {
+        throw new HttpError(409, `There's already a team with slug "${slug}"`);
+      }
+    } else {
+      const base = slugifyTeamName(input.name);
+      slug = base;
+      let suffix = 2;
+      while (takenSlugs.has(slug)) {
+        slug = `${base.slice(0, 56)}-${suffix++}`;
+      }
     }
     const members = this.#checkUsers(input.members ?? [], "Team members");
     const now = new Date().toISOString();
@@ -452,7 +583,10 @@ export class ReportService {
         await tx.insert(reportTeams).values({
           id,
           name: input.name,
+          slug,
           color: input.color ?? CATEGORY_COLORS[all.length % CATEGORY_COLORS.length]!,
+          boardMode: input.boardMode ?? "general",
+          isPublic: input.isPublic ? 1 : 0,
           sortOrder: nextSortOrder(),
           createdAt: now,
           updatedAt: now,
@@ -460,7 +594,7 @@ export class ReportService {
         if (members.length > 0) await tx.insert(reportTeamMembers).values(members.map((email) => ({ teamId: id, email })));
       });
     } catch (err) {
-      if (isUniqueViolation(err)) throw new HttpError(409, `There's already a team called "${input.name}"`);
+      if (isUniqueViolation(err)) throw new HttpError(409, `There's already a team called "${input.name}" or using slug "${slug}"`);
       throw err;
     }
     return this.getTeam(id);
@@ -468,10 +602,16 @@ export class ReportService {
 
   async updateTeam(id: string, input: UpdateReportTeamInput): Promise<ReportTeam> {
     const current = await this.getTeam(id);
+    const all = input.name || input.slug ? await this.#listAllTeams() : null;
     if (input.name && input.name.toLowerCase() !== current.name.toLowerCase()) {
-      const all = await this.listTeams();
-      if (all.some((t) => t.id !== id && t.name.toLowerCase() === input.name!.toLowerCase())) {
+      if (all!.some((t) => t.id !== id && t.name.toLowerCase() === input.name!.toLowerCase())) {
         throw new HttpError(409, `There's already a team called "${input.name}"`);
+      }
+    }
+    const nextSlug = input.slug?.trim().toLowerCase();
+    if (nextSlug && nextSlug !== current.slug.toLowerCase()) {
+      if (all!.some((t) => t.id !== id && t.slug.toLowerCase() === nextSlug)) {
+        throw new HttpError(409, `There's already a team with slug "${nextSlug}"`);
       }
     }
     let members: string[] | undefined;
@@ -486,7 +626,10 @@ export class ReportService {
         // Only the fields sent change, so two edits at once don't undo each other.
         const set: Partial<TeamRow> = { updatedAt: new Date().toISOString() };
         if (input.name !== undefined) set.name = input.name;
+        if (nextSlug !== undefined) set.slug = nextSlug;
         if (input.color !== undefined) set.color = input.color;
+        if (input.boardMode !== undefined) set.boardMode = input.boardMode;
+        if (input.isPublic !== undefined) set.isPublic = input.isPublic ? 1 : 0;
         if (input.sortOrder !== undefined) set.sortOrder = input.sortOrder;
         const [row] = await tx.update(reportTeams).set(set).where(eq(reportTeams.id, id)).returning({ id: reportTeams.id });
         if (!row) throw new HttpError(404, "Team not found");
@@ -496,7 +639,9 @@ export class ReportService {
         }
       });
     } catch (err) {
-      if (isUniqueViolation(err)) throw new HttpError(409, `There's already a team called "${input.name}"`);
+      if (isUniqueViolation(err)) {
+        throw new HttpError(409, `There's already a team called "${input.name ?? current.name}" or using slug "${nextSlug ?? current.slug}"`);
+      }
       throw err;
     }
     return this.getTeam(id);
@@ -525,7 +670,12 @@ export class ReportService {
 
   // Reports
 
-  async list(filters: ReportFilters = {}): Promise<Report[]> {
+  async #visibilityContext(viewer: VisibilityViewer): Promise<VisibilityContext> {
+    const [allProjects, allTeams] = await Promise.all([this.#listAllProjects(), this.#listAllTeams()]);
+    return buildVisibilityContext(viewer, allProjects, allTeams);
+  }
+
+  async list(filters: ReportFilters = {}, viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<Report[]> {
     const conds: SQL[] = [];
     if (filters.type) {
       if (!(REPORT_TYPES as readonly string[]).includes(filters.type)) {
@@ -540,14 +690,15 @@ export class ReportService {
       conds.push(eq(reports.status, filters.status));
     }
     if (filters.project) {
-      conds.push(this.#taggedWithProject((await this.resolveProject(filters.project)).id));
+      conds.push(this.#taggedWithProject((await this.resolveProject(filters.project, undefined, viewer)).id));
     }
+    let teamFilterId: string | "none" | null = null;
     if (filters.team) {
-      const teamIds = this.#db.select({ id: reportTeamLinks.reportId }).from(reportTeamLinks);
-      if (filters.team.trim().toLowerCase() === "none") conds.push(notInArray(reports.id, teamIds));
-      else {
-        const team = await this.resolveTeam(filters.team);
-        conds.push(inArray(reports.id, teamIds.where(eq(reportTeamLinks.teamId, team.id))));
+      if (filters.team.trim().toLowerCase() === "none") {
+        teamFilterId = "none";
+      } else {
+        const team = await this.resolveTeam(filters.team, undefined, viewer);
+        teamFilterId = team.id;
       }
     }
     if (filters.owner) {
@@ -568,37 +719,54 @@ export class ReportService {
     if (completedSinceIso) {
       conds.push(eq(reports.status, "done"));
     }
-    // One shared board, small enough to read the owner and link tables whole.
-    const [rows, ownerRows, pageRows, eventRows, links, commentRefRows] = await this.#db.transaction(
-      async (tx) =>
-        [
-          await tx
-            .select()
-            .from(reports)
-            .where(and(...conds))
-            .orderBy(asc(reports.sortOrder), desc(reports.number)),
-          await tx.select().from(reportOwners),
-          await tx.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
-          await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.seq)),
-          await readLinks(tx),
-          await tx.select({ reportId: reportComments.reportId, pageId: reportComments.pageId }).from(reportComments),
-        ] as const,
-      READ_SNAPSHOT
-    );
+    // One shared board, small enough to read the owner, link, project and team tables whole.
+    const [rows, ownerRows, pageRows, eventRows, links, commentRefRows, projectRows, teamRows, teamMemberRows] =
+      await this.#db.transaction(
+        async (tx) =>
+          [
+            await tx
+              .select()
+              .from(reports)
+              .where(and(...conds))
+              .orderBy(asc(reports.sortOrder), desc(reports.number)),
+            await tx.select().from(reportOwners),
+            await tx.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
+            await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.seq)),
+            await readLinks(tx),
+            await tx.select({ reportId: reportComments.reportId, pageId: reportComments.pageId }).from(reportComments),
+            await tx.select().from(reportProjects).orderBy(asc(reportProjects.sortOrder)),
+            await tx.select().from(reportTeams).orderBy(asc(reportTeams.sortOrder), asc(reportTeams.name)),
+            await tx.select().from(reportTeamMembers),
+          ] as const,
+        READ_SNAPSHOT
+      );
+    const allProjects = projectRows.map(toReportProject);
+    const membersByTeam = groupBy(teamMemberRows, (m) => m.teamId);
+    const allTeams = teamRows.map((t) => toReportTeam(t, (membersByTeam.get(t.id) ?? []).map((m) => m.email)));
+    const visCtx = buildVisibilityContext(viewer, allProjects, allTeams);
+
     const owners = groupBy(ownerRows, (o) => o.reportId);
     const pages = groupBy(pageRows, (p) => p.reportId);
     const events = groupBy(eventRows, (e) => e.reportId);
     const commentsByReport = groupBy(commentRefRows, (c) => c.reportId);
-    let list = rows.map((r) =>
-      toReport(
-        r,
-        (owners.get(r.id) ?? []).map((o) => o.email),
-        pages.get(r.id) ?? [],
-        events.get(r.id) ?? [],
-        links.get(r.id),
-        commentCountMap(commentsByReport.get(r.id) ?? [])
+    let list = rows
+      .map((r) =>
+        toReport(
+          r,
+          (owners.get(r.id) ?? []).map((o) => o.email),
+          pages.get(r.id) ?? [],
+          events.get(r.id) ?? [],
+          links.get(r.id),
+          commentCountMap(commentsByReport.get(r.id) ?? [])
+        )
       )
-    );
+      .filter((r) => canViewerReadReport(viewer, r, visCtx));
+
+    if (teamFilterId === "none") {
+      list = list.filter((r) => effectiveReportTeamIds(r, visCtx.projectsById).length === 0);
+    } else if (teamFilterId) {
+      list = list.filter((r) => effectiveReportTeamIds(r, visCtx.projectsById).includes(teamFilterId));
+    }
     if (completedSinceIso) {
       list = list.filter((r) => {
         if (r.status !== "done") return false;
@@ -639,11 +807,12 @@ export class ReportService {
    */
   async findSimilar(
     params: { query: string; type?: string; project?: string; limit?: number; minScore?: number },
-    opts?: { embed?: EmbeddingFetcher }
+    opts?: { embed?: EmbeddingFetcher; viewer?: VisibilityViewer }
   ): Promise<SimilarReportMatch[]> {
     const query = params.query.trim();
     if (query.length < 2) return [];
     const limit = Math.min(Math.max(params.limit ?? 5, 1), 10);
+    const viewer = opts?.viewer ?? SUPER_ADMIN_VIEWER;
 
     const conds: SQL[] = [];
     if (params.type) {
@@ -653,10 +822,10 @@ export class ReportService {
       conds.push(eq(reports.type, params.type));
     }
     if (params.project) {
-      conds.push(this.#taggedWithProject((await this.resolveProject(params.project)).id));
+      conds.push(this.#taggedWithProject((await this.resolveProject(params.project, undefined, viewer)).id));
     }
 
-    const [rows, projectRows, ownerRows, pageRows, eventRows, links] = await this.#db.transaction(
+    const [rows, projectRows, teamRows, teamMemberRows, ownerRows, pageRows, eventRows, links] = await this.#db.transaction(
       async (tx) =>
         [
           await tx
@@ -665,6 +834,8 @@ export class ReportService {
             .where(and(...conds))
             .orderBy(desc(reports.updatedAt)),
           await tx.select().from(reportProjects),
+          await tx.select().from(reportTeams),
+          await tx.select().from(reportTeamMembers),
           await tx.select().from(reportOwners),
           await tx.select().from(reportPages).orderBy(asc(reportPages.sortOrder)),
           await tx.select().from(reportStatusEvents).orderBy(asc(reportStatusEvents.at), asc(reportStatusEvents.seq)),
@@ -674,13 +845,37 @@ export class ReportService {
     );
     if (rows.length === 0) return [];
 
+    const allProjects = projectRows.map(toReportProject);
+    const membersByTeam = groupBy(teamMemberRows, (m) => m.teamId);
+    const allTeams = teamRows.map((t) => toReportTeam(t, (membersByTeam.get(t.id) ?? []).map((m) => m.email)));
+    const visCtx = buildVisibilityContext(viewer, allProjects, allTeams);
+
     const apiKey = this.env.OPENAI_API_KEY;
     const embedFn = opts?.embed ?? (apiKey ? fetchOpenAiEmbedding : null);
     const queryVec = embedFn ? await embedFn(query, apiKey ?? "custom") : null;
 
+    const owners = groupBy(ownerRows, (o) => o.reportId);
+    const pages = groupBy(pageRows, (p) => p.reportId);
+    const events = groupBy(eventRows, (e) => e.reportId);
+
+    const readablePairs: { row: ReportRow; report: Report }[] = [];
+    for (const row of rows) {
+      const report = toReport(
+        row,
+        (owners.get(row.id) ?? []).map((o) => o.email),
+        pages.get(row.id) ?? [],
+        events.get(row.id) ?? [],
+        links.get(row.id)
+      );
+      if (canViewerReadReport(viewer, report, visCtx)) {
+        readablePairs.push({ row, report });
+      }
+    }
+    if (readablePairs.length === 0) return [];
+
     const vectors = new Map<string, number[]>();
     const missing: ReportRow[] = [];
-    for (const row of rows) {
+    for (const { row } of readablePairs) {
       if (Array.isArray(row.embedding) && row.embedding.length > 0 && row.embeddingModel === EMBEDDING_MODEL) {
         vectors.set(row.id, row.embedding);
       } else {
@@ -708,14 +903,10 @@ export class ReportService {
       }
     }
 
-    const publicProjectIds = new Set(projectRows.filter((p) => p.isPublic === 1).map((p) => p.id));
     const appUrl = this.env.APP_URL.replace(/\/+$/, "");
-    const owners = groupBy(ownerRows, (o) => o.reportId);
-    const pages = groupBy(pageRows, (p) => p.reportId);
-    const events = groupBy(eventRows, (e) => e.reportId);
 
     const scored: SimilarReportMatch[] = [];
-    for (const row of rows) {
+    for (const { row, report } of readablePairs) {
       const lex = lexicalSimilarity(query, row.title, row.body);
       const vec = queryVec ? vectors.get(row.id) : undefined;
       let score: number;
@@ -731,14 +922,7 @@ export class ReportService {
       }
       const threshold = params.minScore ?? (matchType === "semantic" ? 0.42 : 0.25);
       if (score < threshold) continue;
-      const report = toReport(
-        row,
-        (owners.get(row.id) ?? []).map((o) => o.email),
-        pages.get(row.id) ?? [],
-        events.get(row.id) ?? [],
-        links.get(row.id)
-      );
-      const isPublicReport = row.hiddenFromPublic === 0 && report.projectIds.some((id) => publicProjectIds.has(id));
+      const isPublicReport = isReportPubliclyVisible(report, visCtx);
       scored.push({
         report,
         score: Number(score.toFixed(4)),
@@ -751,11 +935,29 @@ export class ReportService {
     return scored.slice(0, limit);
   }
 
-  /** By id, or by number ("12" or "#12"). */
-  async get(ref: string): Promise<Report> {
+  /** By id, or by number ("12" or "#12"). Private cross-team reports return 404 so existence never leaks. */
+  async get(ref: string, viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<Report> {
     const row = await this.#findRow(ref);
     if (!row) throw new HttpError(404, `Report ${ref} not found`);
-    return this.#withDetails(row);
+    const report = await this.#withDetails(row);
+    if (!viewer.isSuperAdmin) {
+      const visCtx = await this.#visibilityContext(viewer);
+      if (!canViewerReadReport(viewer, report, visCtx)) {
+        throw new HttpError(404, `Report ${ref} not found`);
+      }
+    }
+    return report;
+  }
+
+  async #assertCanMutate(ref: string, viewer: VisibilityViewer): Promise<Report> {
+    const report = await this.get(ref, viewer);
+    if (!viewer.isSuperAdmin) {
+      const visCtx = await this.#visibilityContext(viewer);
+      if (!canViewerMutateReport(viewer, report, visCtx)) {
+        throw new HttpError(403, "You can view and comment on public items from other teams, but only team members or admins can edit them.");
+      }
+    }
+    return report;
   }
 
   /**
@@ -765,16 +967,17 @@ export class ReportService {
    */
   async create(
     input: CreateReportInput & { pages?: { title: string; body: string }[]; pinnedPage?: string },
-    by: { actor: string; source: string; byPerson?: boolean }
+    by: { actor: string; source: string; byPerson?: boolean; viewer?: VisibilityViewer }
   ): Promise<ReportChange> {
     if (by.byPerson === false && input.target !== undefined && input.target !== null && input.target.trim() !== "") {
       throw new HttpError(403, "Only a person signed in to Orbit can set a target window.");
     }
+    const viewer = by.viewer ?? SUPER_ADMIN_VIEWER;
     const owners = this.#checkUsers(input.owners ?? [], "Owners");
-    const listed = input.projects ? await this.#resolveProjectIds(input.projects) : [];
-    const primary = input.project ? (await this.resolveProject(input.project)).id : null;
+    const listed = input.projects ? await this.#resolveProjectIds(input.projects, viewer) : [];
+    const primary = input.project ? (await this.resolveProject(input.project, undefined, viewer)).id : null;
     const projectIds = primary ? [primary, ...listed.filter((p) => p !== primary)] : listed;
-    const teamIds = input.teams ? await this.#resolveTeamIds(input.teams) : [];
+    const teamIds = input.teams ? await this.#resolveTeamIds(input.teams, viewer) : [];
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const status = input.status ?? "new";
@@ -853,18 +1056,22 @@ export class ReportService {
    * change goes on the timeline once, and a check passed before someone
    * else's change can't be written over it.
    */
-  async update(ref: string, input: UpdateReportInput, opts: { byPerson: boolean; allowTarget?: boolean }): Promise<ReportChange> {
+  async update(
+    ref: string,
+    input: UpdateReportInput,
+    opts: { byPerson: boolean; allowTarget?: boolean; viewer?: VisibilityViewer }
+  ): Promise<ReportChange> {
     if (!(opts.allowTarget ?? opts.byPerson) && input.target !== undefined) {
       throw new HttpError(403, "Only a person signed in to Orbit can set a target window.");
     }
-    const found = await this.#findRow(ref);
-    if (!found) throw new HttpError(404, `Report ${ref} not found`);
+    const viewer = opts.viewer ?? SUPER_ADMIN_VIEWER;
+    const found = await this.#assertCanMutate(ref, viewer);
     // Checks that don't depend on the report itself.
     const owners = input.owners !== undefined ? this.#checkUsers(input.owners, "Owners") : undefined;
     const primary =
-      input.project === undefined ? undefined : input.project === null ? null : (await this.resolveProject(input.project)).id;
-    const listed = input.projects !== undefined ? await this.#resolveProjectIds(input.projects) : undefined;
-    const teamIds = input.teams !== undefined ? await this.#resolveTeamIds(input.teams) : undefined;
+      input.project === undefined ? undefined : input.project === null ? null : (await this.resolveProject(input.project, undefined, viewer)).id;
+    const listed = input.projects !== undefined ? await this.#resolveProjectIds(input.projects, viewer) : undefined;
+    const teamIds = input.teams !== undefined ? await this.#resolveTeamIds(input.teams, viewer) : undefined;
 
     let before!: Report;
     try {
@@ -901,15 +1108,37 @@ export class ReportService {
           set.projectId = projectIds[0] ?? null;
           const added = projectIds.filter((p) => !had.includes(p));
           if (!opts.byPerson && added.length > 0) {
-            // Read the flags under a share lock: a project made public at this
-            // moment waits for this commit, so the move can't slip past the rule.
+            // Read the flags under a share lock: a project (or its owning team)
+            // made public at this moment waits for this commit, so the move can't slip past.
             const targets = await tx
-              .select({ id: reportProjects.id, isPublic: reportProjects.isPublic })
+              .select({ id: reportProjects.id, isPublic: reportProjects.isPublic, teamId: reportProjects.teamId })
               .from(reportProjects)
               .where(inArray(reportProjects.id, added))
               .for("share");
             if (targets.length !== added.length) throw new HttpError(400, "A project you picked no longer exists.");
-            if (targets.some((t) => t.isPublic)) set.hiddenFromPublic = 1;
+            const addedProjectTeamIds = targets.map((t) => t.teamId).filter((t): t is string => Boolean(t));
+            let projectTeamIsPublic = false;
+            if (addedProjectTeamIds.length > 0) {
+              const owningTeams = await tx
+                .select({ id: reportTeams.id, isPublic: reportTeams.isPublic })
+                .from(reportTeams)
+                .where(inArray(reportTeams.id, addedProjectTeamIds))
+                .for("share");
+              projectTeamIsPublic = owningTeams.some((t) => t.isPublic === 1);
+            }
+            if (targets.some((t) => t.isPublic === 1) || projectTeamIsPublic) set.hiddenFromPublic = 1;
+          }
+        }
+        if (teamIds !== undefined) {
+          const addedTeams = teamIds.filter((tid) => !before.teamIds.includes(tid));
+          if (!opts.byPerson && addedTeams.length > 0) {
+            const targetTeams = await tx
+              .select({ id: reportTeams.id, isPublic: reportTeams.isPublic })
+              .from(reportTeams)
+              .where(inArray(reportTeams.id, addedTeams))
+              .for("share");
+            if (targetTeams.length !== addedTeams.length) throw new HttpError(400, "A team you picked no longer exists.");
+            if (targetTeams.some((t) => t.isPublic === 1)) set.hiddenFromPublic = 1;
           }
         }
         // Belt and braces: whatever the input, a token or MCP never un-hides a report.
@@ -985,8 +1214,8 @@ export class ReportService {
     return { report, events };
   }
 
-  async remove(ref: string): Promise<ReportChange> {
-    const report = await this.get(ref);
+  async remove(ref: string, viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportChange> {
+    const report = await this.#assertCanMutate(ref, viewer);
     await this.#db.transaction(async (tx) => {
       await lockReport(tx, report.id);
       await tx.delete(reportOwners).where(eq(reportOwners.reportId, report.id));
@@ -1002,8 +1231,13 @@ export class ReportService {
   // Pages: extra markdown tabs after the main body. Any change counts as a
   // report update (updatedAt, and a report.updated webhook).
 
-  async addPage(ref: string, input: CreateReportPageInput, actor: string): Promise<ReportPageChange> {
-    const before = await this.get(ref);
+  async addPage(
+    ref: string,
+    input: CreateReportPageInput,
+    actor: string,
+    viewer: VisibilityViewer = SUPER_ADMIN_VIEWER
+  ): Promise<ReportPageChange> {
+    const before = await this.#assertCanMutate(ref, viewer);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     // New pages go after the last one.
@@ -1033,12 +1267,12 @@ export class ReportService {
     ref: string,
     pageRef: string,
     input: UpdateReportPageInput,
-    opts: { byPerson: boolean }
+    opts: { byPerson: boolean; viewer?: VisibilityViewer }
   ): Promise<ReportPageChange> {
     if (input.isPublic === true && !opts.byPerson) {
       throw new HttpError(403, "Only a person signed in to Orbit can make a report page public.");
     }
-    const before = await this.get(ref);
+    const before = await this.#assertCanMutate(ref, opts.viewer ?? SUPER_ADMIN_VIEWER);
     const page = this.#findPage(before, pageRef);
     const now = new Date().toISOString();
     // Only the fields sent change: a concurrent edit of another field (or of
@@ -1062,8 +1296,8 @@ export class ReportService {
     return this.#pageChange(before.id, page.id);
   }
 
-  async deletePage(ref: string, pageRef: string): Promise<ReportChange> {
-    const before = await this.get(ref);
+  async deletePage(ref: string, pageRef: string, viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportChange> {
+    const before = await this.#assertCanMutate(ref, viewer);
     const page = this.#findPage(before, pageRef);
     const now = new Date().toISOString();
     await this.#db.transaction(async (tx) => {
@@ -1083,8 +1317,8 @@ export class ReportService {
 
   // Comments: flat per-tab threads (Overview has pageId null; extra tabs use their page id)
 
-  async listComments(ref: string, pageRef?: string): Promise<ReportComment[]> {
-    const report = await this.get(ref);
+  async listComments(ref: string, pageRef?: string, viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportComment[]> {
+    const report = await this.get(ref, viewer);
     const conds: SQL[] = [eq(reportComments.reportId, report.id)];
     if (pageRef !== undefined && pageRef.trim() !== "") {
       const target = this.#resolveCommentPageId(report, pageRef);
@@ -1101,9 +1335,10 @@ export class ReportService {
   async addComment(
     ref: string,
     input: CreateReportCommentInput,
-    actor: { name: string | null; email: string | null }
+    actor: { name: string | null; email: string | null },
+    viewer: VisibilityViewer = SUPER_ADMIN_VIEWER
   ): Promise<ReportCommentChange> {
-    const before = await this.get(ref);
+    const before = await this.get(ref, viewer);
     const pageId = this.#resolveCommentPageId(before, input.pageId ?? null);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
@@ -1134,11 +1369,27 @@ export class ReportService {
     return { comment: toReportComment(row), report, events: [{ event: "report.updated", report }] };
   }
 
-  async updateComment(ref: string, commentId: string, body: string): Promise<ReportCommentChange> {
-    const before = await this.get(ref);
+  async updateComment(
+    ref: string,
+    commentId: string,
+    body: string,
+    viewer: VisibilityViewer = SUPER_ADMIN_VIEWER
+  ): Promise<ReportCommentChange> {
+    const before = await this.get(ref, viewer);
+    const canMutate = viewer.isSuperAdmin || canViewerMutateReport(viewer, before, await this.#visibilityContext(viewer));
+    const viewerEmail = viewer.email?.trim().toLowerCase() ?? null;
     const now = new Date().toISOString();
     const updated = await this.#db.transaction(async (tx) => {
       await lockReport(tx, before.id);
+      const [existing] = await tx
+        .select()
+        .from(reportComments)
+        .where(and(eq(reportComments.id, commentId), eq(reportComments.reportId, before.id)))
+        .limit(1);
+      if (!existing) throw new HttpError(404, "Comment not found.");
+      if (!canMutate && (!viewerEmail || existing.authorEmail?.toLowerCase() !== viewerEmail)) {
+        throw new HttpError(403, "You can only edit your own comments on public items from other teams.");
+      }
       const [row] = await tx
         .update(reportComments)
         .set({ body: body.trim(), updatedAt: now })
@@ -1152,16 +1403,23 @@ export class ReportService {
     return { comment: toReportComment(updated), report, events: [{ event: "report.updated", report }] };
   }
 
-  async deleteComment(ref: string, commentId: string): Promise<ReportChange> {
-    const before = await this.get(ref);
+  async deleteComment(ref: string, commentId: string, viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportChange> {
+    const before = await this.get(ref, viewer);
+    const canMutate = viewer.isSuperAdmin || canViewerMutateReport(viewer, before, await this.#visibilityContext(viewer));
+    const viewerEmail = viewer.email?.trim().toLowerCase() ?? null;
     const now = new Date().toISOString();
     await this.#db.transaction(async (tx) => {
       await lockReport(tx, before.id);
-      const deleted = await tx
-        .delete(reportComments)
+      const [existing] = await tx
+        .select({ id: reportComments.id, authorEmail: reportComments.authorEmail })
+        .from(reportComments)
         .where(and(eq(reportComments.id, commentId), eq(reportComments.reportId, before.id)))
-        .returning({ id: reportComments.id });
-      if (deleted.length === 0) throw new HttpError(404, "Comment not found.");
+        .limit(1);
+      if (!existing) throw new HttpError(404, "Comment not found.");
+      if (!canMutate && (!viewerEmail || existing.authorEmail?.toLowerCase() !== viewerEmail)) {
+        throw new HttpError(403, "You can only delete your own comments on public items from other teams.");
+      }
+      await tx.delete(reportComments).where(and(eq(reportComments.id, commentId), eq(reportComments.reportId, before.id)));
       await tx.update(reports).set({ updatedAt: now }).where(eq(reports.id, before.id));
     });
     const report = await this.get(before.id);
@@ -1281,11 +1539,36 @@ export class ReportService {
 
   // Public notice board
 
-  async publicBoard(): Promise<{ reports: PublicReport[]; projects: { name: string; color: string }[] }> {
-    const projects = (await this.listProjects()).filter((p) => p.isPublic);
-    if (projects.length === 0) return { reports: [], projects: [] };
-    // On the board when any of its projects is public. Names of its private projects, its teams and owners never leave.
-    const [rows, publicLinks] = await this.#db.transaction(
+  async publicBoard(teamFilter?: string): Promise<PublicBoardPayload> {
+    const [allProjects, allTeams] = await Promise.all([this.#listAllProjects(), this.#listAllTeams()]);
+    const publicTeams = allTeams.filter((t) => t.isPublic);
+    const publicTeamById = new Map(publicTeams.map((t) => [t.id, t]));
+    const publicTeamIds = new Set(publicTeams.map((t) => t.id));
+    const publicProjects = allProjects.filter((p) => p.isPublic || (p.teamId != null && publicTeamIds.has(p.teamId)));
+    const publicProjectById = new Map(publicProjects.map((p) => [p.id, p]));
+    const allProjectsById = new Map(allProjects.map((p) => [p.id, p]));
+
+    const serializedTeams = publicTeams.map(toPublicTeam);
+
+    if (publicProjects.length === 0 && publicTeams.length === 0) {
+      return { reports: [], projects: [], teams: [] };
+    }
+
+    let matchedTeam: ReportTeam | null = null;
+    if (teamFilter && teamFilter.trim() !== "") {
+      const needle = teamFilter.trim().toLowerCase();
+      matchedTeam =
+        publicTeams.find((t) => t.slug.toLowerCase() === needle || t.id === teamFilter.trim() || t.name.toLowerCase() === needle) ??
+        null;
+      if (!matchedTeam) {
+        // Unknown or private team: return empty items without leaking private team existence.
+        return { reports: [], projects: [], teams: serializedTeams };
+      }
+    }
+
+    // On the board when not hidden AND in a public project or public team.
+    // Names of private projects, private teams, member emails, owners and reporters never leave.
+    const [rows, allLinks] = await this.#db.transaction(
       async (tx) =>
         [
           await tx
@@ -1293,26 +1576,41 @@ export class ReportService {
             .from(reports)
             .where(this.#publiclyVisible())
             .orderBy(asc(reports.sortOrder), desc(reports.number)),
-          await tx
-            .select({ reportId: reportProjectLinks.reportId, name: reportProjects.name, color: reportProjects.color })
-            .from(reportProjectLinks)
-            .innerJoin(reportProjects, eq(reportProjectLinks.projectId, reportProjects.id))
-            .where(eq(reportProjects.isPublic, 1))
-            .orderBy(asc(reportProjectLinks.position), asc(reportProjectLinks.projectId)),
+          await readLinks(tx),
         ] as const,
       READ_SNAPSHOT
     );
-    const shownProjects = groupBy(publicLinks, (l) => l.reportId);
-    const ids = rows.map((r) => r.id);
+
+    const filteredRows = matchedTeam
+      ? rows.filter((r) => {
+          const links = allLinks.get(r.id) ?? NO_LINKS;
+          return effectiveReportTeamIds(links, allProjectsById).includes(matchedTeam!.id);
+        })
+      : rows;
+
+    const ids = filteredRows.map((r) => r.id);
     // Statuses and times only: safe for the public board.
     const events = groupBy(await this.#events(ids), (e) => e.reportId);
     // Public pages only, masked like the body.
     const pages = groupBy(await this.#publicPages(ids), (p) => p.reportId);
     const publicCommentsRef = await this.#publicCommentRefs(ids);
     const commentsByReport = groupBy(publicCommentsRef, (c) => c.reportId);
+
+    const visibleProjects = matchedTeam
+      ? publicProjects.filter((p) => p.teamId === matchedTeam!.id || p.teamId == null)
+      : publicProjects;
+
     return {
-      reports: rows.map((r) => {
-        const own = (shownProjects.get(r.id) ?? []).map((p) => ({ name: p.name, color: p.color }));
+      reports: filteredRows.map((r) => {
+        const links = allLinks.get(r.id) ?? NO_LINKS;
+        const own = links.projectIds
+          .map((pid) => publicProjectById.get(pid))
+          .filter((p): p is ReportProject => Boolean(p))
+          .map((p) => ({ name: p.name, color: p.color }));
+        const effectivePublicTeams = effectiveReportTeamIds(links, allProjectsById)
+          .map((tid) => publicTeamById.get(tid))
+          .filter((t): t is ReportTeam => Boolean(t))
+          .map(toPublicTeam);
         const pubPages = pages.get(r.id) ?? [];
         const pubPageIds = new Set(pubPages.map((p) => p.id));
         const visibleComments = (commentsByReport.get(r.id) ?? []).filter((c) => c.pageId === null || pubPageIds.has(c.pageId));
@@ -1326,6 +1624,7 @@ export class ReportService {
           priority: (r.priority as ReportPriority | null) ?? null,
           project: own[0] ?? null,
           projects: own,
+          ...(effectivePublicTeams.length > 0 ? { teams: effectivePublicTeams } : {}),
           needsInfo: r.needsInfo === 1,
           target: r.target ? maskEmails(r.target) : null,
           createdAt: r.createdAt,
@@ -1336,7 +1635,8 @@ export class ReportService {
           ...(Object.keys(counts).length > 0 ? { commentCounts: counts } : {}),
         };
       }),
-      projects: projects.map((p) => ({ name: p.name, color: p.color })),
+      projects: visibleProjects.map((p) => ({ name: p.name, color: p.color, teamId: p.teamId ?? null })),
+      teams: serializedTeams,
     };
   }
 
@@ -1384,36 +1684,58 @@ export class ReportService {
     );
   }
 
-  /** On In the Works: not hidden, and tagged with at least one public project. */
+  /**
+   * On In the Works (and readable cross-team): not hidden, and linked to at
+   * least one public project OR public team (directly or via a project's teamId).
+   */
   #publiclyVisible(): SQL {
     return and(
       eq(reports.hiddenFromPublic, 0),
-      inArray(
-        reports.id,
-        this.#db
-          .select({ id: reportProjectLinks.reportId })
-          .from(reportProjectLinks)
-          .innerJoin(reportProjects, eq(reportProjectLinks.projectId, reportProjects.id))
-          .where(eq(reportProjects.isPublic, 1))
+      or(
+        inArray(
+          reports.id,
+          this.#db
+            .select({ id: reportProjectLinks.reportId })
+            .from(reportProjectLinks)
+            .innerJoin(reportProjects, eq(reportProjectLinks.projectId, reportProjects.id))
+            .where(eq(reportProjects.isPublic, 1))
+        ),
+        inArray(
+          reports.id,
+          this.#db
+            .select({ id: reportTeamLinks.reportId })
+            .from(reportTeamLinks)
+            .innerJoin(reportTeams, eq(reportTeamLinks.teamId, reportTeams.id))
+            .where(eq(reportTeams.isPublic, 1))
+        ),
+        inArray(
+          reports.id,
+          this.#db
+            .select({ id: reportProjectLinks.reportId })
+            .from(reportProjectLinks)
+            .innerJoin(reportProjects, eq(reportProjectLinks.projectId, reportProjects.id))
+            .innerJoin(reportTeams, eq(reportProjects.teamId, reportTeams.id))
+            .where(eq(reportTeams.isPublic, 1))
+        )
       )
     )!;
   }
 
   /** Project refs (ids or names) to ids, in order, each once. */
-  async #resolveProjectIds(refs: string[]): Promise<string[]> {
+  async #resolveProjectIds(refs: string[], viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<string[]> {
     if (refs.length === 0) return [];
-    const known = await this.listProjects();
+    const known = await this.listProjects(viewer);
     const ids: string[] = [];
-    for (const ref of refs) ids.push((await this.resolveProject(ref, known)).id);
+    for (const ref of refs) ids.push((await this.resolveProject(ref, known, viewer)).id);
     return [...new Set(ids)];
   }
 
-  /** Team refs (ids or names) to ids, each once. */
-  async #resolveTeamIds(refs: string[]): Promise<string[]> {
+  /** Team refs (ids, slugs or names) to ids, each once. */
+  async #resolveTeamIds(refs: string[], viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<string[]> {
     if (refs.length === 0) return [];
-    const known = await this.listTeams();
+    const known = await this.listTeams(viewer);
     const ids: string[] = [];
-    for (const ref of refs) ids.push((await this.resolveTeam(ref, known)).id);
+    for (const ref of refs) ids.push((await this.resolveTeam(ref, known, viewer)).id);
     return [...new Set(ids)];
   }
 

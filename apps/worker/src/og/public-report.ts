@@ -1,7 +1,7 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, or } from "drizzle-orm";
 import { REPORT_TYPES, type ReportStatus, type ReportType } from "@orbit/shared";
 import type { Db } from "../db/client";
-import { reportPages, reportProjectLinks, reportProjects, reports } from "../db/schema";
+import { reportPages, reportProjectLinks, reportProjects, reportTeamLinks, reportTeams, reports } from "../db/schema";
 import { maskEmails, publicReportBody } from "../services/report-service";
 
 /** What a link preview shows of one report on In the Works. */
@@ -42,15 +42,29 @@ export async function findPublicReport(db: Db, number: number): Promise<PublicRe
     .where(and(eq(reports.number, number), eq(reports.hiddenFromPublic, 0)))
     .limit(1);
   if (!row || !(REPORT_TYPES as readonly string[]).includes(row.type)) return null;
-  // Its first public project, in the report's own order (as on the board).
+  // First public project (either directly public or belonging to a public team), in the report's order.
   const [project] = await db
     .select({ name: reportProjects.name, color: reportProjects.color })
     .from(reportProjectLinks)
     .innerJoin(reportProjects, eq(reportProjectLinks.projectId, reportProjects.id))
-    .where(and(eq(reportProjectLinks.reportId, row.id), eq(reportProjects.isPublic, 1)))
+    .leftJoin(reportTeams, eq(reportProjects.teamId, reportTeams.id))
+    .where(and(eq(reportProjectLinks.reportId, row.id), or(eq(reportProjects.isPublic, 1), eq(reportTeams.isPublic, 1))))
     .orderBy(asc(reportProjectLinks.position), asc(reportProjectLinks.projectId))
     .limit(1);
-  if (!project) return null;
+
+  let badge = project;
+  if (!badge) {
+    // Fallback: report is public via a directly linked public team.
+    const [team] = await db
+      .select({ name: reportTeams.name, color: reportTeams.color })
+      .from(reportTeamLinks)
+      .innerJoin(reportTeams, eq(reportTeamLinks.teamId, reportTeams.id))
+      .where(and(eq(reportTeamLinks.reportId, row.id), eq(reportTeams.isPublic, 1)))
+      .orderBy(asc(reportTeams.sortOrder), asc(reportTeams.name))
+      .limit(1);
+    badge = team;
+  }
+  if (!badge) return null;
 
   let readme = row.body;
   if (row.pinnedPageId) {
@@ -69,7 +83,7 @@ export async function findPublicReport(db: Db, number: number): Promise<PublicRe
     title: maskEmails(row.title),
     readme: maskEmails(markdownToText(publicReportBody(readme))),
     status: row.status as ReportStatus,
-    project: { name: maskEmails(project.name), color: project.color },
+    project: { name: maskEmails(badge.name), color: badge.color },
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

@@ -123,7 +123,7 @@ describe("report project ranking", () => {
     );
     assert.deepEqual(
       { ...activity.get("a"), lastActivityAt: undefined },
-      { open: 2, openBugs: 1, openFeatures: 1, total: 3, recent: 1, lastActivityAt: undefined }
+      { open: 2, openBugs: 1, openFeatures: 1, openWork: 0, total: 3, recent: 1, lastActivityAt: undefined }
     );
     assert.equal(activity.get("b")?.open, 1);
     assert.equal(activity.get("a")?.lastActivityAt, NOW - 2 * DAY);

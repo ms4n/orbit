@@ -1,8 +1,10 @@
 import { useMemo, useRef, useState } from "react";
-import type { ReportProject } from "@orbit/shared";
+import type { ReportProject, ReportTeam } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
-import { StickyBlurHeader, TaskSheet, cn } from "../components/ui";
-import { Bug, Lightbulb, Search, X } from "../components/ui/Icon";
+import { Badge, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
+import { Search, X } from "../components/ui/Icon";
+import { TeamDot } from "../components/TeamSwitcher";
+import { TYPE_META } from "../components/reportTypeMeta";
 import { cssColor, paletteVar } from "../lib/colors";
 import { fuzzyRank, prepareDoc } from "../lib/fuzzySearch";
 import type { ProjectActivity } from "../lib/reportProjectRanking";
@@ -12,12 +14,20 @@ interface ReportProjectsDirectoryViewProps {
   /** Every report project, best first (pinned, then frecency and activity). */
   ranked: ReportProject[];
   activity: ReadonlyMap<string, ProjectActivity>;
+  /** Teams, for each project's badge and the team filter. */
+  teams?: ReportTeam[];
+  /** The team filter it opens on: a team id, SHARED, or ALL (the default). */
+  initialTeam?: string;
   isPinned: (projectId: string) => boolean;
   onTogglePin: (projectId: string) => void;
   onOpenProject: (projectId: string) => void;
   onOpenMobileMenu: () => void;
   loading: boolean;
 }
+
+const ALL = "all";
+const SHARED = "shared";
+const ICON_SM = { width: "var(--icon-sm)", height: "var(--icon-sm)" } as const;
 
 /** "now", "5m ago", "3d ago": how long since a project last moved. */
 function relativeTime(ms: number | null): string | null {
@@ -38,6 +48,8 @@ function relativeTime(ms: number | null): string | null {
 export function ReportProjectsDirectoryView({
   ranked,
   activity,
+  teams = [],
+  initialTeam,
   isPinned,
   onTogglePin,
   onOpenProject,
@@ -45,6 +57,14 @@ export function ReportProjectsDirectoryView({
   loading,
 }: ReportProjectsDirectoryViewProps) {
   const [query, setQuery] = useState("");
+  const teamsById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
+  /** Only teams that own a project, plus Shared when some project has no team. */
+  const filterTeams = useMemo(() => teams.filter((t) => ranked.some((p) => p.teamId === t.id)), [teams, ranked]);
+  const hasShared = ranked.some((p) => !p.teamId || !teamsById.has(p.teamId));
+  const [teamFilter, setTeamFilter] = useState<string>(initialTeam ?? ALL);
+  const showTeamFilter = filterTeams.length > 0 && (filterTeams.length > 1 || hasShared);
+  const effectiveFilter =
+    teamFilter === ALL || teamFilter === SHARED || filterTeams.some((t) => t.id === teamFilter) ? teamFilter : ALL;
   // The order as the page opened: pinning a row here never moves it out from under the cursor.
   const firstOrder = useRef<Map<string, number> | null>(null);
   if (!firstOrder.current && ranked.length > 0) firstOrder.current = new Map(ranked.map((p, i) => [p.id, i]));
@@ -58,10 +78,12 @@ export function ReportProjectsDirectoryView({
     () => ordered.map((p) => ({ item: p, doc: prepareDoc({ fields: [{ text: p.name }] }) })),
     [ordered]
   );
-  const shown = useMemo(
-    () => (query.trim() ? fuzzyRank(docs, query).map((h) => h.item) : ordered),
-    [docs, query, ordered]
-  );
+  const shown = useMemo(() => {
+    const matched = query.trim() ? fuzzyRank(docs, query).map((h) => h.item) : ordered;
+    if (effectiveFilter === ALL) return matched;
+    if (effectiveFilter === SHARED) return matched.filter((p) => !p.teamId || !teamsById.has(p.teamId));
+    return matched.filter((p) => p.teamId === effectiveFilter);
+  }, [docs, query, ordered, effectiveFilter, teamsById]);
 
   return (
     <TaskSheet>
@@ -70,7 +92,7 @@ export function ReportProjectsDirectoryView({
           <div className="min-w-0 flex items-center gap-1 md:gap-2.5">
             <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
             <div className="min-w-0 flex items-baseline gap-2 md:gap-2.5">
-              <h1 className="orbit-view-title max-md:truncate">All projects</h1>
+              <h1 className="orbit-view-title max-md:truncate">Projects</h1>
               {ranked.length > 0 && (
                 <span className="text-[15px] font-medium text-[var(--text-tertiary)] tabular-nums">{ranked.length}</span>
               )}
@@ -80,8 +102,9 @@ export function ReportProjectsDirectoryView({
         <label className="mt-3 relative flex items-center">
           <span className="sr-only">Search projects</span>
           <Search
-            className="absolute left-3 w-4 h-4 text-[var(--text-tertiary)] pointer-events-none"
-            strokeWidth={1.5}
+            className="absolute left-3 text-[var(--text-tertiary)] pointer-events-none"
+            style={{ width: "var(--icon-md)", height: "var(--icon-md)" }}
+            strokeWidth={1.75}
             aria-hidden
           />
           <input
@@ -107,10 +130,35 @@ export function ReportProjectsDirectoryView({
               aria-label="Clear search"
               className="absolute right-1.5 w-7 h-7 max-md:w-9 max-md:h-9 inline-flex items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <X style={ICON_SM} strokeWidth={1.75} />
             </button>
           )}
         </label>
+        {showTeamFilter && (
+          <div
+            role="radiogroup"
+            aria-label="Filter by team"
+            className="mt-2.5 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] -mx-1 px-1"
+          >
+            {[
+              { key: ALL, name: "All", color: null as string | null },
+              ...filterTeams.map((t) => ({ key: t.id, name: t.name, color: t.color as string | null })),
+              ...(hasShared ? [{ key: SHARED, name: "Shared", color: null as string | null }] : []),
+            ].map((o) => (
+              <button
+                key={o.key}
+                type="button"
+                role="radio"
+                aria-checked={effectiveFilter === o.key}
+                onClick={() => setTeamFilter(o.key)}
+                className="o2-chip shrink-0"
+              >
+                {o.color && <TeamDot color={o.color} />}
+                {o.name}
+              </button>
+            ))}
+          </div>
+        )}
       </StickyBlurHeader>
 
       <div className="max-w-[860px] mx-auto px-3 sm:px-6 pb-16">
@@ -121,13 +169,16 @@ export function ReportProjectsDirectoryView({
             No projects yet. Add one from a report&apos;s project pill, or in Settings, Reports.
           </p>
         ) : shown.length === 0 ? (
-          <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">No projects match “{query.trim()}”.</p>
+          <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">
+            {query.trim() ? `No projects match "${query.trim()}".` : "No projects in this team yet."}
+          </p>
         ) : (
           <ul className="space-y-1.5" aria-label="Report projects">
             {shown.map((p) => (
               <ProjectCard
                 key={p.id}
                 project={p}
+                team={p.teamId ? teamsById.get(p.teamId) : undefined}
                 activity={activity.get(p.id)}
                 pinned={isPinned(p.id)}
                 onOpen={() => onOpenProject(p.id)}
@@ -143,12 +194,14 @@ export function ReportProjectsDirectoryView({
 
 function ProjectCard({
   project,
+  team,
   activity,
   pinned,
   onOpen,
   onTogglePin,
 }: {
   project: ReportProject;
+  team: ReportTeam | undefined;
   activity: ProjectActivity | undefined;
   pinned: boolean;
   onOpen: () => void;
@@ -156,6 +209,11 @@ function ProjectCard({
 }) {
   const last = relativeTime(activity?.lastActivityAt ?? null);
   const total = activity?.total ?? 0;
+  const open = [
+    { type: "bug" as const, n: activity?.openBugs ?? 0 },
+    { type: "feature" as const, n: activity?.openFeatures ?? 0 },
+    { type: "task" as const, n: activity?.openWork ?? 0 },
+  ].filter((o) => o.n > 0);
   return (
     <li className="relative flex items-center gap-2 rounded-[var(--radius-row)] bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] transition-colors duration-150">
       <button
@@ -176,18 +234,27 @@ function ProjectCard({
           <span className="flex items-center gap-2 min-w-0">
             <span className="orbit-task-title text-[var(--text-primary)] truncate">{project.name}</span>
             <VisibilityBadge project={project} />
+            {team && (
+              <Badge tone="neutral" className="shrink-0 max-w-[140px]" title={`${team.name} team`}>
+                <TeamDot color={team.color} />
+                <span className="truncate">{team.name}</span>
+              </Badge>
+            )}
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 orbit-meta text-[var(--text-tertiary)] tabular-nums">
-            <span className="inline-flex items-center gap-1" title="Open bug reports">
-              <Bug className="w-3 h-3" strokeWidth={1.75} style={{ color: paletteVar("red") }} aria-hidden />
-              {activity?.openBugs ?? 0} open
-            </span>
-            <span className="inline-flex items-center gap-1" title="Open feature requests">
-              <Lightbulb className="w-3 h-3" strokeWidth={1.75} style={{ color: paletteVar("yellow") }} aria-hidden />
-              {activity?.openFeatures ?? 0} open
-            </span>
+            {open.length === 0 && <span>Nothing open</span>}
+            {open.map(({ type, n }) => {
+              const meta = TYPE_META[type];
+              const TypeIcon = meta.icon;
+              return (
+                <span key={type} className="inline-flex items-center gap-1" title={`Open ${meta.many.toLowerCase()}`}>
+                  <TypeIcon style={{ ...ICON_SM, color: paletteVar(meta.tint) }} strokeWidth={1.75} aria-hidden />
+                  {n} {meta.shortMany === meta.short ? meta.short.toLowerCase() : (n === 1 ? meta.short : meta.shortMany).toLowerCase()}
+                </span>
+              );
+            })}
             <span>
-              {total} {total === 1 ? "report" : "reports"}
+              {total} {total === 1 ? "item" : "items"}
             </span>
             {last && <span>Active {last}</span>}
           </span>
