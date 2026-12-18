@@ -8,23 +8,37 @@ export interface DockIconProps {
 }
 
 const FADE: Transition = { duration: 0.2, ease: "easeOut" };
-const CARD_SPRING: Transition = { type: "spring", stiffness: 420, damping: 24 };
+const SWEEP = [0.22, 1, 0.36, 1] as const;
 const INSTANT: Transition = { duration: 0 };
+
+interface DockMotion {
+  track: (rest: number, ...steps: [number, ...number[]]) => number | (number | null)[];
+  timing: (focus: Transition, reset?: Transition) => Transition;
+}
 
 interface DockSvgProps extends DockIconProps {
   name: "board" | "lamp" | "rocket";
-  spring?: Transition;
-  children: (id: string, lit: boolean, transition: Transition) => ReactNode;
+  children: (id: string, lit: boolean, motion: DockMotion) => ReactNode;
 }
 
 // WebKit can interpolate group opacity reliably. Each layer keeps its own
 // static paint servers, even when a slide reverses partway through a fade.
-function DockSvg({ name, active, className, spring = INDICATOR_SPRING, children }: DockSvgProps) {
+function DockSvg({ name, active, className, children }: DockSvgProps) {
   const prefix = `orbit-dock-${name}-${useId()}`;
   const reduced = useReducedMotion();
 
+  // A null first frame picks up the current pose if a slide reverses mid-flight.
+  // Reduced motion gets only the final scalar, with no delays or keyframes.
+  const choreography: DockMotion = {
+    track: (rest, ...steps) => {
+      if (!active) return rest;
+      return reduced ? steps.at(-1)! : [null, ...steps];
+    },
+    timing: (focus, reset = INDICATOR_SPRING) => reduced ? INSTANT : active ? focus : reset,
+  };
+
   return (
-    <svg viewBox="0 0 32 32" className={className} aria-hidden="true" focusable="false">
+    <svg viewBox="0 0 32 32" overflow="visible" className={className} aria-hidden="true" focusable="false">
       {[false, true].map((lit) => (
         <motion.g
           key={String(lit)}
@@ -32,7 +46,7 @@ function DockSvg({ name, active, className, spring = INDICATOR_SPRING, children 
           animate={{ opacity: active === lit ? 1 : 0 }}
           transition={reduced ? INSTANT : FADE}
         >
-          {children(`${prefix}-${lit ? "color" : "slate"}`, lit, reduced ? INSTANT : spring)}
+          {children(`${prefix}-${lit ? "color" : "slate"}`, lit, choreography)}
         </motion.g>
       ))}
     </svg>
@@ -66,8 +80,8 @@ function Satin({ id, colors, direction = "down" }: SatinProps) {
 
 export function BoardDockIcon({ active, className }: DockIconProps) {
   return (
-    <DockSvg name="board" active={active} className={className} spring={CARD_SPRING}>
-      {(id, lit, transition) => (
+    <DockSvg name="board" active={active} className={className}>
+      {(id, lit, { track, timing }) => (
         <>
           <defs>
             <Satin id={`${id}-face`} direction="left-down" colors={lit ? ["#54D7FF", "#2E8FFF", "#2650EB"] : SLATE} />
@@ -90,18 +104,43 @@ export function BoardDockIcon({ active, className }: DockIconProps) {
           <circle cx="16" cy="4.6" r="1.1" fill="#303449" />
 
           <rect x="12.8" y="11.2" width="6.4" height="15" rx="1.3" fill={lit ? "#174CB0" : "#484954"} opacity=".8" />
-          {[5.3, 20.9].map((x) => (
-            <g key={x}>
+          {[5.3, 20.9].map((x, index) => (
+            <motion.g
+              key={x}
+              initial={false}
+              animate={{ y: index === 0 ? track(0, 2.2, -0.35, 0) : track(0, -1.4, 0.65, 0) }}
+              transition={timing({
+                delay: index * 0.07,
+                duration: 0.45,
+                times: [0, 0.32, 0.73, 1],
+                ease: ["easeOut", "easeInOut", "easeOut"],
+              })}
+            >
               <rect x={x} y="11.9" width="5.8" height="7" rx="1" fill="#151931" opacity=".26" />
               <rect x={x} y="11.2" width="5.8" height="7" rx="1" fill={`url(#${id}-card)`} />
-            </g>
+            </motion.g>
           ))}
           <motion.g
             initial={false}
-            animate={{ y: active ? -1.2 : 0, rotate: active ? -6 : -2 }}
-            transition={transition}
+            animate={{
+              x: track(0, -0.7, 0.4, 0),
+              y: track(0, -2.4, -1, -1.2),
+              rotate: track(-2, -8, -5, -5.5),
+              scale: track(1, 1.05, 1.015, 1.02),
+            }}
+            transition={timing({
+              delay: 0.035,
+              duration: 0.5,
+              times: [0, 0.38, 0.76, 1],
+              ease: ["easeOut", "easeInOut", "easeOut"],
+            })}
           >
-            <rect x="12.8" y="16.3" width="7.1" height="10" rx="1.2" fill="#10152F" opacity=".5" filter={`url(#${id}-shadow)`} />
+            <motion.rect
+              x="12.8" y="16.3" width="7.1" height="10" rx="1.2" fill="#10152F" filter={`url(#${id}-shadow)`}
+              initial={false}
+              animate={{ y: track(0, 1.2, 0), opacity: track(0.5, 0.32, 0.5) }}
+              transition={timing({ delay: 0.035, duration: 0.5, times: [0, 0.38, 1], ease: "easeOut" }, FADE)}
+            />
             <rect x="12.45" y="15.2" width="7.1" height="10" rx="1.2" fill={`url(#${id}-lift)`} />
             <path d="M12.8 18v-1.4q0-1.1 1.1-1.1h4.3" stroke="#FFF" strokeOpacity=".6" strokeWidth=".6" fill="none" />
           </motion.g>
@@ -114,7 +153,7 @@ export function BoardDockIcon({ active, className }: DockIconProps) {
 export function MyWorkDockIcon({ active, className }: DockIconProps) {
   return (
     <DockSvg name="lamp" active={active} className={className}>
-      {(id, lit, transition) => (
+      {(id, lit, { track, timing }) => (
         <>
           <defs>
             <Satin id={`${id}-arm`} direction="right" colors={lit ? ["#DF761F", "#FFBE54", "#C66120"] : SLATE} />
@@ -126,10 +165,17 @@ export function MyWorkDockIcon({ active, className }: DockIconProps) {
               <stop offset="1" stopColor={lit ? "#CB5721" : "#5C5C67"} />
             </linearGradient>
             {lit && (
-              <linearGradient id={`${id}-beam`} gradientUnits="userSpaceOnUse" x1="11" y1="14" x2="5" y2="25">
-                <stop stopColor="#FFCA56" stopOpacity=".75" />
-                <stop offset="1" stopColor="#FFB42C" stopOpacity="0" />
-              </linearGradient>
+              <>
+                <linearGradient id={`${id}-beam`} x2="0" y2="1">
+                  <stop stopColor="#FFCA56" stopOpacity=".75" />
+                  <stop offset=".5" stopColor="#FFC24C" stopOpacity=".36" />
+                  <stop offset="1" stopColor="#FFB42C" stopOpacity="0" />
+                </linearGradient>
+                <radialGradient id={`${id}-pool`}>
+                  <stop stopColor="#FFCB5B" stopOpacity=".52" />
+                  <stop offset="1" stopColor="#FFB42C" stopOpacity="0" />
+                </radialGradient>
+              </>
             )}
           </defs>
 
@@ -138,29 +184,50 @@ export function MyWorkDockIcon({ active, className }: DockIconProps) {
           <path d="M14 29Q14 26 18 26H26Q30 26 30 29V29.3Q30 30.5 28.7 30.5H15.3Q14 30.5 14 29.3Z" fill={`url(#${id}-base)`} />
           <path d="M15 27.8Q15.7 26.5 18 26.5H26" fill="none" stroke="#FFF" strokeOpacity=".45" strokeWidth=".65" />
 
+          {lit && (
+            <motion.ellipse
+              cx="7" cy="26.5" rx="8" ry="3" fill={`url(#${id}-pool)`}
+              initial={false}
+              animate={{ opacity: active ? 1 : 0, scale: active ? 1 : 0.6 }}
+              transition={timing({ delay: 0.16, duration: 0.32, ease: SWEEP }, FADE)}
+            />
+          )}
           <motion.g
             initial={false}
             style={{ transformBox: "view-box", originX: "17.5px", originY: "5px" }}
-            animate={{ rotate: active ? -4 : 0 }}
-            transition={transition}
+            animate={{ rotate: track(0, 1.5, -4.5, -3.5) }}
+            transition={timing({ duration: 0.46, times: [0, 0.18, 0.66, 1], ease: ["easeOut", SWEEP, "easeInOut"] })}
           >
-            {lit && (
-              <motion.path
-                d="M5 10.5 18.1 18.8 14 31 -3 22Z"
-                fill={`url(#${id}-beam)`}
-                initial={false}
-                style={{ originY: 0 }}
-                animate={{ scaleY: active ? 1 : 0.7 }}
-                transition={transition}
-              />
-            )}
             <g transform="translate(17.5 5) rotate(33)">
+              {/* Keep the beam in shade coordinates, anchored at the rim as the head dips. */}
+              {lit && (
+                <motion.path
+                  d="M-7.5 11.5H8L11.2 23.7 -7.9 25.4Z"
+                  fill={`url(#${id}-beam)`}
+                  initial={false}
+                  style={{ transformBox: "view-box", originX: "0px", originY: "11.5px" }}
+                  animate={{ scaleY: active ? 1 : 0, scaleX: active ? 1 : 0.76, opacity: active ? 1 : 0 }}
+                  transition={timing({ delay: 0.06, duration: 0.42, ease: SWEEP }, FADE)}
+                />
+              )}
               <rect x="-1.5" y="-4.3" width="3" height="2.6" rx="1" fill={`url(#${id}-base)`} />
               <rect x="-3.4" y="-3.4" width="6.8" height="7" rx="1.6" fill={`url(#${id}-shade)`} />
               <path d="M-8 11.5C-8 5.8-4.6 1.7 0 1.7S8 5.8 8 11.5Z" fill={`url(#${id}-shade)`} />
               <ellipse cy="11.5" rx="8" ry="3" fill={lit ? "#D77D20" : "#686973"} />
               <ellipse cy="11.5" rx="7.25" ry="2.45" fill={lit ? "#FFDA73" : "#494A54"} />
-              {lit && <ellipse cy="11.4" rx="4.2" ry="2.3" fill="#FFF5A1" />}
+              {lit && (
+                <motion.ellipse
+                  cy="11.4" rx="4.2" ry="2.3" fill="#FFF5A1"
+                  initial={false}
+                  animate={{ scale: track(0.65, 1.12, 1), opacity: active ? 1 : 0 }}
+                  transition={timing({
+                    duration: 0.28,
+                    times: [0, 0.42, 1],
+                    ease: "easeOut",
+                    opacity: { duration: 0.1 },
+                  }, FADE)}
+                />
+              )}
               <path d="M-3 9.8Q0 9.2 3 9.8A3 3 0 0 1-3 9.8" fill={lit ? "#FFFBE0" : "#A3A4AD"} />
             </g>
           </motion.g>
@@ -173,7 +240,7 @@ export function MyWorkDockIcon({ active, className }: DockIconProps) {
 export function ProjectsDockIcon({ active, className }: DockIconProps) {
   return (
     <DockSvg name="rocket" active={active} className={className}>
-      {(id, lit, transition) => (
+      {(id, lit, { track, timing }) => (
         <>
           <defs>
             <linearGradient id={`${id}-hull`}>
@@ -197,12 +264,35 @@ export function ProjectsDockIcon({ active, className }: DockIconProps) {
           <motion.g
             style={{ transformBox: "view-box" }}
             initial={false}
-            animate={active ? { x: 1.2, y: -1.2, scale: 1.03 } : { x: 0, y: 0, scale: 1 }}
-            transition={transition}
+            animate={{
+              x: track(0, -0.6, 2.3, 1.4),
+              y: track(0, 0.6, -2.3, -1.4),
+              scale: track(1, 0.96, 1.05, 1.03),
+            }}
+            transition={timing({
+              duration: 0.55,
+              times: [0, 0.145, 0.62, 1],
+              ease: ["easeInOut", SWEEP, "easeInOut"],
+            })}
           >
             <g transform="translate(16 16) rotate(45)">
               {lit && (
-                <motion.g initial={false} style={{ originY: 0 }} animate={{ scale: active ? 1 : 0.4 }} transition={transition}>
+                <motion.g
+                  initial={false}
+                  style={{ transformBox: "view-box", originX: "0px", originY: "12px" }}
+                  animate={{
+                    scaleY: track(0.2, 1.35, 0.92, 1.06, 1),
+                    scaleX: track(0.5, 1.15, 0.95, 1),
+                    opacity: track(0, 1, 0.85, 1),
+                  }}
+                  transition={timing({
+                    delay: 0.055,
+                    duration: 0.48,
+                    ease: "easeInOut",
+                    times: [0, 0.28, 0.62, 1],
+                    scaleY: { duration: 0.48, times: [0, 0.28, 0.58, 0.78, 1], ease: "easeInOut" },
+                  }, FADE)}
+                >
                   <circle cy="15.8" r="5.5" fill={`url(#${id}-glow)`} opacity=".75" />
                   <path d="M0 12C4 12 3.1 16.4 0 20.2C-3.1 16.4-4 12 0 12" fill="#C28AFF" />
                   <path d="M0 12.7C2.2 12.7 1.8 15 0 17C-1.8 15-2.2 12.7 0 12.7" fill="#F5DFFF" />
