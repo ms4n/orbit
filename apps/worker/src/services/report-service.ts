@@ -381,6 +381,18 @@ export class ReportService {
         }
       }
       teamId = team.id;
+    } else if (!viewer.isSuperAdmin) {
+      // Once teams exist, default a member's new project to their own team so it
+      // doesn't become an unassigned project hidden from regular members.
+      const allTeams = await this.#listAllTeams();
+      if (allTeams.length > 0) {
+        const email = viewer.email?.trim().toLowerCase() ?? null;
+        const ownTeam = email ? allTeams.find((t) => t.members.includes(email)) : undefined;
+        if (!ownTeam) {
+          throw new HttpError(403, "You need to belong to a team to create a project.");
+        }
+        teamId = ownTeam.id;
+      }
     }
     const now = new Date().toISOString();
     const project: ReportProject = {
@@ -428,6 +440,12 @@ export class ReportService {
     let teamId: string | null | undefined = undefined;
     if (input.teamId !== undefined) {
       if (input.teamId === null) {
+        if (!viewer.isSuperAdmin) {
+          const allTeams = await this.#listAllTeams();
+          if (allTeams.length > 0) {
+            throw new HttpError(403, "Only super admins can unlink a project from its team.");
+          }
+        }
         teamId = null;
       } else {
         const visibleTeams = await this.listTeams(viewer);

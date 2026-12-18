@@ -506,4 +506,96 @@ describe("assistant task and report tools", { skip }, () => {
     const agenda = results[1]!.output as { overdue: unknown[]; scheduledToday: unknown[] };
     assert.equal(agenda.overdue.length, 0);
   });
+
+  test("super-admin multi-team agent tools: name/'me' resolution, list_report_users, and bulk_update_report_projects", async () => {
+    const db = new AccountDb(DB, `acct-superadmin-${run}`);
+    const superEnv = {
+      ...env,
+      ALLOWED_EMAILS: `${OWNER}, yash@example.test, dev@example.test, priya@example.test`,
+    };
+    const svc = new ReportService(superEnv as never);
+    // Clean any leftover projects/teams from earlier tests in this run
+    const p1 = await svc.createProject({ name: `Legacy A ${run}`, isPublic: true });
+    const p2 = await svc.createProject({ name: `Legacy B ${run}`, isPublic: true });
+    let seen: ToolLoopInput | null = null;
+    const results: ToolResult[] = [];
+    const script: ToolCall[] = [
+      { name: "list_report_users", args: {} },
+      {
+        name: "manage_report_team",
+        args: {
+          action: "create",
+          name: `Engineering ${run}`,
+          boardMode: "engineering",
+          isPublic: false,
+          members: ["me", "yash", "dev"],
+        },
+      },
+      {
+        name: "bulk_update_report_projects",
+        args: {
+          projects: [p1.name, p2.name],
+          team: `Engineering ${run}`,
+          isPublic: false,
+        },
+      },
+      { name: "list_teams", args: {} },
+    ];
+    const chat: ChatProvider = {
+      id: "fake",
+      model: "fake-1",
+      async runToolLoop(input) {
+        seen = input;
+        for (const c of script) results.push(await input.execute(c));
+        return { reply: "created engineering and assigned 2 projects" };
+      },
+    };
+    await runAssistant(db, chat, {
+      text: "create engineering with me, yash and dev and move legacy projects into it",
+      today: TODAY,
+      timezone: TZ,
+      reports: { env: superEnv as never, userEmail: OWNER, isSuperAdmin: true },
+    });
+    const input = seen as unknown as ToolLoopInput;
+    const names = input.tools.map((t) => t.name);
+    for (const n of ["list_report_users", "bulk_update_report_projects", "manage_report_team", "manage_report_project"]) {
+      assert.ok(names.includes(n), `missing tool ${n}`);
+    }
+    assert.match(input.system, /super admin: full workspace access/);
+    assert.match(input.system, /unassigned report projects/);
+    assert.ok(results.every((r) => r.ok), JSON.stringify(results));
+
+    const createdTeam = results[1]!.output as { id: string; members: string[]; boardMode: string; isPublic: boolean };
+    assert.deepEqual([...createdTeam.members].sort(), ["dev@example.test", OWNER.toLowerCase(), "yash@example.test"].sort());
+    assert.equal(createdTeam.boardMode, "engineering");
+    assert.equal(createdTeam.isPublic, false);
+
+    const bulkOut = results[2]!.output as { updatedCount: number; updatedProjects: Array<{ teamId: string | null; isPublic: boolean }> };
+    assert.equal(bulkOut.updatedCount, 2);
+    assert.ok(bulkOut.updatedProjects.every((p) => p.teamId === createdTeam.id && p.isPublic === false));
+
+    // Non-admin member cannot bulk-publish projects or manage teams
+    const memberResults: ToolResult[] = [];
+    await runAssistant(db, {
+      id: "fake",
+      model: "fake-1",
+      async runToolLoop(mi) {
+        memberResults.push(await mi.execute({ name: "manage_report_team", args: { action: "create", name: "Rogue" } }));
+        memberResults.push(
+          await mi.execute({
+            name: "bulk_update_report_projects",
+            args: { projects: [p1.name], isPublic: true },
+          })
+        );
+        return { reply: "blocked" };
+      },
+    }, {
+      text: "make rogue team",
+      today: TODAY,
+      timezone: TZ,
+      reports: { env: superEnv as never, userEmail: "priya@example.test", isSuperAdmin: false },
+    });
+    assert.equal(memberResults[0]!.ok, false);
+    assert.equal(memberResults[1]!.ok, false);
+  });
 });

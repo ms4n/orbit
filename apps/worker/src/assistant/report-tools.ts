@@ -170,7 +170,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
   {
     name: "bulk_update_reports",
     description:
-      "Apply the same change (status, priority, type, teams, project, projects, owners, needsInfo, or target) to multiple work items or reports in one call.",
+      "Apply the same change (status, priority, type, teams, project, projects, owners, needsInfo, target, or public visibility) to multiple work items or reports in one call.",
     parameters: {
       type: "object",
       required: ["refs"],
@@ -183,9 +183,13 @@ export const REPORT_TOOLS: ToolSpec[] = [
         project: { type: ["string", "null"] },
         projects: { type: "array", items: { type: "string" } },
         teams: { type: "array", items: { type: "string" } },
-        owners: { type: "array", items: { type: "string" } },
+        owners: { type: "array", items: { type: "string" }, description: "Emails, names, or \"me\"" },
         needsInfo: { type: "boolean" },
         target: { type: ["string", "null"] },
+        public: {
+          type: "boolean",
+          description: "true publishes matched items on the public board; false hides them. Only set true when explicitly asked.",
+        },
       },
     },
   },
@@ -291,18 +295,23 @@ export const REPORT_TOOLS: ToolSpec[] = [
   },
   {
     name: "list_teams",
-    description: "List all teams visible to the user (with slug, boardMode, isPublic, and members).",
+    description: "List all teams visible to the user (with slug, boardMode, isPublic, members, membership flag, projectCount, and publicBoardUrl).",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+  },
+  {
+    name: "list_report_users",
+    description: "List onboarded Orbit users with their names, emails, and which visible teams each belongs to (plus the caller's own role and teams).",
     parameters: { type: "object", additionalProperties: false, properties: {} },
   },
   {
     name: "list_report_projects",
-    description: "List all report/product projects visible to the user (with owning team and public status).",
+    description: "List all report/product projects visible to the user (with owning team, unassigned flag, and public status).",
     parameters: { type: "object", additionalProperties: false, properties: {} },
   },
   {
     name: "manage_report_project",
     description:
-      "Create, rename, recolor, link/unlink to a team, publish/unpublish, or delete a report project. Changing isPublic is super-admin only.",
+      "Create, rename, recolor, link/unlink to a team, publish/unpublish, or delete a report project. Changing isPublic or unlinking from a team is super-admin only.",
     parameters: {
       type: "object",
       required: ["action"],
@@ -311,7 +320,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
         action: { type: "string", enum: ["create", "update", "delete"] },
         project: { type: "string", description: "Existing report project name or id (for update or delete)" },
         name: { type: "string", description: "Project name (for create or rename)" },
-        team: { type: ["string", "null"], description: "Owning team name, slug, or id, or null for shared/unassigned" },
+        team: { type: ["string", "null"], description: "Owning team name, slug, or id, or null for unassigned (super-admin only when teams exist)" },
         color: { type: "string", description: "Optional hex color like #FF6B00" },
         isPublic: {
           type: "boolean",
@@ -321,9 +330,41 @@ export const REPORT_TOOLS: ToolSpec[] = [
     },
   },
   {
+    name: "bulk_update_report_projects",
+    description:
+      "Assign multiple or all unassigned report projects to a team and/or toggle their public/private visibility in one call. Use this when linking many projects to a team (e.g. assigning all unassigned projects to Engineering) or bulk-changing project visibility.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        projects: {
+          type: "array",
+          items: { type: "string" },
+          description: "Specific project names or ids to update (omit when using unassignedOnly or fromTeam)",
+        },
+        unassignedOnly: {
+          type: "boolean",
+          description: "When true, target every visible project that currently has no team (teamId = null)",
+        },
+        fromTeam: {
+          type: "string",
+          description: "Target every visible project currently owned by this team (name, slug, or id)",
+        },
+        team: {
+          type: ["string", "null"],
+          description: "Assign matched projects to this team (name, slug, or id), or null to unassign (super-admin only)",
+        },
+        isPublic: {
+          type: "boolean",
+          description: "Set public/private status on all matched projects (super-admin only)",
+        },
+      },
+    },
+  },
+  {
     name: "manage_report_team",
     description:
-      "Create, update (rename, slug, boardMode, isPublic, color, members, addMembers, removeMembers), or delete a team workspace. Super-admin only.",
+      "Create, update (rename, slug, boardMode, isPublic, color, members, addMembers, removeMembers), or delete a team workspace. Super-admin only. Accepts emails, user names, or \"me\" in member arrays.",
     parameters: {
       type: "object",
       required: ["action"],
@@ -334,15 +375,15 @@ export const REPORT_TOOLS: ToolSpec[] = [
         name: { type: "string", description: "Team name (for create or rename)" },
         slug: { type: "string", description: "Optional URL slug (lowercase letters, numbers, hyphens)" },
         boardMode: { type: "string", enum: [...TEAM_BOARD_MODES], description: "engineering, general (default), or all" },
-        isPublic: { type: "boolean", description: "When true, non-hidden team items are visible cross-team and on /board" },
+        isPublic: { type: "boolean", description: "When true, non-hidden team items are visible cross-team (read & comment only) and on /board?team=<slug>" },
         color: { type: "string", description: "Optional hex color" },
         members: {
           type: "array",
           items: { type: "string" },
-          description: "Orbit user emails on the team (replaces member list on update)",
+          description: "Orbit user emails, names, or \"me\" (replaces member list on update)",
         },
-        addMembers: { type: "array", items: { type: "string" }, description: "Emails to add to existing members on update" },
-        removeMembers: { type: "array", items: { type: "string" }, description: "Emails to remove from existing members on update" },
+        addMembers: { type: "array", items: { type: "string" }, description: "Emails, names, or \"me\" to add to existing members on update" },
+        removeMembers: { type: "array", items: { type: "string" }, description: "Emails, names, or \"me\" to remove from existing members on update" },
       },
     },
   },
@@ -456,6 +497,59 @@ export function createReportToolExecutor(
   const strArray = (v: unknown) =>
     Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : undefined;
 
+  /** Resolves emails, names, email local-parts, or "me" to canonical lowercase Orbit emails. */
+  const resolvePeopleRefs = (raw: string[] | undefined): { emails?: string[]; error?: string } => {
+    if (!raw) return { emails: undefined };
+    const known = svc.users();
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      const needle = item.trim().toLowerCase();
+      if (!needle) continue;
+      let resolved: string | null = null;
+      if (needle === "me" || needle === "myself" || needle === "self") {
+        if (!resolvedEmail) return { error: 'Cannot resolve "me" without a signed-in user email.' };
+        resolved = resolvedEmail;
+      } else if (needle.includes("@")) {
+        resolved = needle;
+      } else {
+        const exact = known.filter((u) => {
+          const emailLower = u.email.toLowerCase();
+          const local = emailLower.split("@")[0] ?? "";
+          const nameLower = u.name?.trim().toLowerCase() ?? "";
+          const firstWord = nameLower.split(/\s+/)[0] ?? "";
+          return nameLower === needle || firstWord === needle || local === needle;
+        });
+        if (exact.length === 1) {
+          resolved = exact[0]!.email.toLowerCase();
+        } else if (exact.length > 1) {
+          return { error: `Ambiguous person "${item}". Matches: ${exact.map((u) => u.email).join(", ")}.` };
+        } else {
+          const prefix = known.filter((u) => {
+            const emailLower = u.email.toLowerCase();
+            const local = emailLower.split("@")[0] ?? "";
+            const nameLower = u.name?.trim().toLowerCase() ?? "";
+            return local.startsWith(needle) || nameLower.startsWith(needle);
+          });
+          if (prefix.length === 1) {
+            resolved = prefix[0]!.email.toLowerCase();
+          } else if (prefix.length > 1) {
+            return { error: `Ambiguous person "${item}". Matches: ${prefix.map((u) => u.email).join(", ")}.` };
+          } else {
+            return {
+              error: `Unknown person "${item}". Known Orbit users: ${known.map((u) => (u.name ? `${u.name} <${u.email}>` : u.email)).join(", ") || "none"}.`,
+            };
+          }
+        }
+      }
+      if (resolved && !seen.has(resolved)) {
+        seen.add(resolved);
+        out.push(resolved);
+      }
+    }
+    return { emails: out };
+  };
+
   const execute: ToolExecutor = async ({ name, args }) => {
     try {
       switch (name) {
@@ -547,6 +641,8 @@ export function createReportToolExecutor(
         }
         case "create_report": {
           const isPublic = typeof args.public === "boolean" ? args.public : false;
+          const ownersRes = resolvePeopleRefs(strArray(args.owners));
+          if (ownersRes.error) return fail(ownersRes.error);
           const parsed = createReportSchema.safeParse({
             type: args.type,
             title: str(args.title),
@@ -555,7 +651,7 @@ export function createReportToolExecutor(
             project: str(args.project) ?? null,
             projects: strArray(args.projects),
             teams: strArray(args.teams),
-            owners: strArray(args.owners),
+            owners: ownersRes.emails,
             priority: str(args.priority) ?? null,
             reporter: str(args.reporter) ?? null,
             needsInfo: typeof args.needsInfo === "boolean" ? args.needsInfo : undefined,
@@ -590,7 +686,11 @@ export function createReportToolExecutor(
             const pin = str(args.pinnedPage);
             patch.pinnedPageId = !pin || pin.toLowerCase() === "overview" ? null : pin;
           }
-          if (Array.isArray(args.owners)) patch.owners = args.owners.map((e) => String(e).trim());
+          if (Array.isArray(args.owners)) {
+            const ownersRes = resolvePeopleRefs(args.owners.map((e) => String(e).trim()));
+            if (ownersRes.error) return fail(ownersRes.error);
+            patch.owners = ownersRes.emails ?? [];
+          }
           if (typeof args.public === "boolean") patch.hiddenFromPublic = !args.public;
           else if (typeof args.private === "boolean") patch.hiddenFromPublic = args.private;
           if (Object.keys(patch).length === 0) return fail("Nothing to change");
@@ -611,9 +711,14 @@ export function createReportToolExecutor(
           if (args.project !== undefined) patch.project = args.project === null ? null : str(args.project);
           if (Array.isArray(args.projects)) patch.projects = strArray(args.projects);
           if (Array.isArray(args.teams)) patch.teams = strArray(args.teams);
-          if (Array.isArray(args.owners)) patch.owners = args.owners.map((e) => String(e).trim());
+          if (Array.isArray(args.owners)) {
+            const ownersRes = resolvePeopleRefs(args.owners.map((e) => String(e).trim()));
+            if (ownersRes.error) return fail(ownersRes.error);
+            patch.owners = ownersRes.emails ?? [];
+          }
           if (typeof args.needsInfo === "boolean") patch.needsInfo = args.needsInfo;
           if (args.target !== undefined) patch.target = args.target === null ? null : str(args.target) ?? null;
+          if (typeof args.public === "boolean") patch.hiddenFromPublic = !args.public;
           if (Object.keys(patch).length === 0) return fail("Nothing to change");
           const parsed = updateReportSchema.safeParse(patch);
           if (!parsed.success) return zodFail(parsed.error.issues);
@@ -786,7 +891,7 @@ export function createReportToolExecutor(
           return { ok: true, output: { reportNumber: report.number, deletedTab: page.title } };
         }
         case "list_teams": {
-          const list = await listTeams(true);
+          const [list, projs] = await Promise.all([listTeams(true), listProjects(true)]);
           return {
             ok: true,
             output: list.map((t) => ({
@@ -795,9 +900,35 @@ export function createReportToolExecutor(
               slug: t.slug,
               boardMode: t.boardMode,
               isPublic: t.isPublic,
+              isMember: resolvedEmail ? t.members.includes(resolvedEmail) : false,
               color: t.color,
               members: t.members,
+              projectCount: projs.filter((p) => p.teamId === t.id).length,
+              publicBoardUrl: t.isPublic ? `/board?team=${t.slug}` : null,
             })),
+          };
+        }
+        case "list_report_users": {
+          const tms = await listTeams(true);
+          const users = svc.users();
+          const callerTeams = resolvedEmail ? tms.filter((t) => t.members.includes(resolvedEmail)) : [];
+          return {
+            ok: true,
+            output: {
+              caller: {
+                email: resolvedEmail,
+                isSuperAdmin,
+                teams: callerTeams.map((t) => ({ id: t.id, name: t.name, slug: t.slug })),
+              },
+              users: users.map((u) => {
+                const emailLower = u.email.toLowerCase();
+                return {
+                  email: u.email,
+                  name: u.name ?? null,
+                  teams: tms.filter((t) => t.members.includes(emailLower)).map((t) => t.name),
+                };
+              }),
+            },
           };
         }
         case "list_report_projects": {
@@ -812,6 +943,7 @@ export function createReportToolExecutor(
               isPublic: p.isPublic,
               teamId: p.teamId ?? null,
               teamName: p.teamId ? (teamNameById.get(p.teamId) ?? null) : null,
+              unassigned: p.teamId == null,
             })),
           };
         }
@@ -876,17 +1008,89 @@ export function createReportToolExecutor(
           }
           return fail("action must be create, update, or delete");
         }
+        case "bulk_update_report_projects": {
+          const explicitRefs = strArray(args.projects);
+          const unassignedOnly = args.unassignedOnly === true;
+          const fromTeamRef = str(args.fromTeam);
+          if (!explicitRefs?.length && !unassignedOnly && !fromTeamRef) {
+            return fail("Provide projects, unassignedOnly: true, or fromTeam.");
+          }
+          const hasTeamPatch = args.team !== undefined;
+          const hasPublicPatch = typeof args.isPublic === "boolean";
+          if (!hasTeamPatch && !hasPublicPatch) return fail("Provide team and/or isPublic to update.");
+          if (hasPublicPatch && !viewer.isSuperAdmin) {
+            return fail("Only super admins can publish or unpublish report projects.");
+          }
+          const [allProjs, allTeams] = await Promise.all([listProjects(true), listTeams(true)]);
+          let targets: ReportProject[] = [];
+          const missing: string[] = [];
+          if (explicitRefs?.length) {
+            for (const ref of explicitRefs) {
+              const found = allProjs.find((p) => p.id === ref || p.name.toLowerCase() === ref.toLowerCase());
+              if (found) {
+                if (!targets.some((t) => t.id === found.id)) targets.push(found);
+              } else {
+                missing.push(ref);
+              }
+            }
+          } else if (unassignedOnly) {
+            targets = allProjs.filter((p) => p.teamId == null);
+          } else if (fromTeamRef) {
+            const needle = fromTeamRef.toLowerCase();
+            const fromTeam = allTeams.find(
+              (t) => t.id === fromTeamRef || t.slug.toLowerCase() === needle || t.name.toLowerCase() === needle
+            );
+            if (!fromTeam) return fail(`No team named "${fromTeamRef}".`);
+            targets = allProjs.filter((p) => p.teamId === fromTeam.id);
+          }
+          if (targets.length === 0) {
+            return missing.length > 0
+              ? fail(`Unknown project(s): ${missing.join(", ")}.`)
+              : { ok: true, output: { updatedCount: 0, updatedProjects: [], failed: [] } };
+          }
+          const parsed = updateReportProjectSchema.safeParse({
+            ...(hasTeamPatch ? { teamId: args.team === null ? null : str(args.team) } : {}),
+            ...(hasPublicPatch ? { isPublic: args.isPublic } : {}),
+          });
+          if (!parsed.success) return zodFail(parsed.error.issues);
+          const updatedProjects: Array<{ id: string; name: string; teamId: string | null; isPublic: boolean }> = [];
+          const failed: Array<{ project: string; error: string }> = missing.map((m) => ({
+            project: m,
+            error: "Project not found",
+          }));
+          for (const p of targets) {
+            try {
+              const updated = await svc.updateProject(p.id, parsed.data, viewer);
+              updatedProjects.push({
+                id: updated.id,
+                name: updated.name,
+                teamId: updated.teamId ?? null,
+                isPublic: updated.isPublic,
+              });
+              actions.push({ type: "report_project_changed", reportId: "", number: 0, title: updated.name });
+            } catch (err) {
+              failed.push({ project: p.name, error: err instanceof Error ? err.message : "Failed" });
+            }
+          }
+          await listProjects(true);
+          return {
+            ok: updatedProjects.length > 0,
+            output: { updatedCount: updatedProjects.length, updatedProjects, failed },
+          };
+        }
         case "manage_report_team": {
           if (!viewer.isSuperAdmin) return fail("Only super admins can create, edit or delete teams.");
           const action = str(args.action);
           if (action === "create") {
+            const membersRes = Array.isArray(args.members) ? resolvePeopleRefs(strArray(args.members)) : { emails: undefined };
+            if (membersRes.error) return fail(membersRes.error);
             const parsed = createReportTeamSchema.safeParse({
               name: str(args.name),
               ...(args.slug !== undefined ? { slug: str(args.slug) } : {}),
               ...(args.boardMode !== undefined ? { boardMode: str(args.boardMode) } : {}),
               ...(typeof args.isPublic === "boolean" ? { isPublic: args.isPublic } : {}),
               ...(args.color !== undefined ? { color: str(args.color) } : {}),
-              ...(Array.isArray(args.members) ? { members: strArray(args.members) } : {}),
+              ...(membersRes.emails !== undefined ? { members: membersRes.emails } : {}),
             });
             if (!parsed.success) return zodFail(parsed.error.issues);
             const created = await svc.createTeam(parsed.data);
@@ -905,11 +1109,17 @@ export function createReportToolExecutor(
           if (action === "update") {
             let membersPatch: string[] | undefined;
             if (Array.isArray(args.members)) {
-              membersPatch = strArray(args.members) ?? [];
+              const res = resolvePeopleRefs(strArray(args.members) ?? []);
+              if (res.error) return fail(res.error);
+              membersPatch = res.emails ?? [];
             } else if (Array.isArray(args.addMembers) || Array.isArray(args.removeMembers)) {
+              const addRes = resolvePeopleRefs(strArray(args.addMembers) ?? []);
+              if (addRes.error) return fail(addRes.error);
+              const rmRes = resolvePeopleRefs(strArray(args.removeMembers) ?? []);
+              if (rmRes.error) return fail(rmRes.error);
               const set = new Set(match.members.map((m) => m.toLowerCase()));
-              for (const e of strArray(args.addMembers) ?? []) set.add(e.toLowerCase());
-              for (const e of strArray(args.removeMembers) ?? []) set.delete(e.toLowerCase());
+              for (const e of addRes.emails ?? []) set.add(e.toLowerCase());
+              for (const e of rmRes.emails ?? []) set.delete(e.toLowerCase());
               membersPatch = [...set].sort();
             }
             const parsed = updateReportTeamSchema.safeParse({
