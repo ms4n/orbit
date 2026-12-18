@@ -187,3 +187,35 @@
     transition: opacity 200ms ease;
   }
 }
+
+/* ---- The box's mic button --------------------------------------------- */
+/*
+ * Off it is a plain tertiary icon (Tailwind classes in VoiceDock). On, it takes
+ * Orbit's voice green: a soft tint, a deeper green icon in light mode and the
+ * orb's own green in dark, and a thin ring that swells with your voice.
+ */
+.voice-mic {
+  --mic-on: #4A7F0E;
+}
+[data-theme="dark"] .voice-mic {
+  --mic-on: #97CD45;
+}
+.voice-mic[data-on] {
+  color: var(--mic-on);
+  background-color: rgba(151, 205, 69, 0.18);
+}
+@media (hover: hover) {
+  .voice-mic[data-on]:hover {
+    background-color: rgba(151, 205, 69, 0.26);
+  }
+}
+.voice-mic[data-on]:active {
+  background-color: rgba(151, 205, 69, 0.3);
+}
+.voice-mic-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 1.5px rgba(151, 205, 69, 0.6);
+  pointer-events: none;
+}

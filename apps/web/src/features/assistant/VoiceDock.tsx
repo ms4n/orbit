@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, useMotionValueEvent, useSpring, useTransform } from "motion/react";
+import { AnimatePresence, motion, useMotionValueEvent, useReducedMotion, useSpring, useTransform } from "motion/react";
 import { haptic } from "../../lib/haptics";
 import { overrideThemeColor } from "../../lib/themeColor";
 import { ArrowUp, Loader2, Mic, Paperclip, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
 import { ImageStrip, MAX_IMAGES, dragHasFiles, filesFromTransfer, pasteIsOnlyFiles, useImageDraft } from "../../components/ImageAttachments";
 import { reportsApi } from "../../lib/reportsApi";
-import { sendCommand, sendVoice, type AssistantResult } from "./api";
+import { sendCommand, sendVoice, type AssistantAttachment, type AssistantResult } from "./api";
 import { classifyMicError, micSettingsSteps, requestMic, type MicProblem } from "./micPermission";
 import { OrbitOrb } from "./OrbitOrb";
 import { useLiveTranscriber } from "./useLiveTranscriber";
@@ -14,18 +14,23 @@ import { useRecorder } from "./useRecorder";
 import { deleteClip, listClips, saveClip, type SavedClip } from "./voiceBackup";
 
 type Phase = "idle" | "listening" | "thinking";
-/** How the current recording started: held (release sends) or hands-free (tap sends). */
-type Mode = "hold" | "handsfree";
+/**
+ * How the current recording started: held (release sends, no box), or in the
+ * typing box ("compose"), where the words stream into the text as you speak.
+ */
+type Mode = "hold" | "compose";
 type Bubble = { kind: "reply" | "error" | "hint"; text: string; transcript?: string } | null;
 
 const SPRING = { type: "spring", stiffness: 520, damping: 34, mass: 0.7 } as const;
 /** Press longer than this and it is a hold, not a tap. */
 const HOLD_MS = 180;
-/** Two taps closer than this are a double tap. */
-const DOUBLE_TAP_MS = 300;
-/** Holding V longer than this sends on release; a quick press toggles instead. */
+/** Holding V longer than this sends on release; a quick press leaves the mic on in the box. */
 const KEY_HOLD_MS = 350;
 const LISTEN_COLOR = "#97CD45";
+/** A recording stops by itself at this length (see useRecorder). */
+const MAX_SECONDS = 60;
+/** In the box, the time shows from here on, so the one-minute stop isn't a surprise. */
+const LIMIT_WARN_SECONDS = 50;
 /** The typing box: one line at rest, grows to this many before it scrolls. */
 const TYPE_LINE_PX = 20;
 const TYPE_MAX_LINES = 8;
@@ -66,6 +71,37 @@ function captionTail(text: string, max = 96): string {
 
 const clipLength = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
+const words = (s: string) => s.trim().split(/\s+/).filter(Boolean);
+
+/** Live words joined onto what was already in the box, with one space between. */
+function joinDictation(base: string, live: string): string {
+  if (!live) return base;
+  if (!base || /\s$/.test(base)) return base + live;
+  return `${base} ${live}`;
+}
+
+/**
+ * The live transcript after the words the box already holds. `seen` is the
+ * live text at the user's last edit inside it; the words are counted rather
+ * than matched, since the transcriber revises case and punctuation as it goes.
+ */
+const liveAfter = (live: string, seen: string) => words(live).slice(words(seen).length).join(" ");
+
+/** Phones and tablets: focusing the box there opens the on-screen keyboard over half the screen. */
+const isTouch = () => typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true;
+
+const toAttachments = (files: { url: string; name: string; contentType?: string }[]): AssistantAttachment[] | undefined =>
+  files.length
+    ? files.map(({ url, name, contentType }) => ({ url, name, contentType: contentType || "application/octet-stream" }))
+    : undefined;
+
+/**
+ * Speaking into the box. `base` is the text before the live words (the
+ * user's own typing included), `seen` the live text already in `base`, and
+ * `heard` the latest live text, kept for when the transcriber is cleared.
+ */
+type Dictation = { on: boolean; base: string; seen: string; heard: string };
+
 /** A report the next command is about (the one open on screen). */
 export interface AttachedReport {
   id: string;
@@ -100,10 +136,12 @@ interface VoiceDockProps {
 
 /**
  * Orbit's voice control: one green orb.
- * - Hold the orb (or V) to talk, release to send. It grows while held.
- * - Double-tap the orb (or tap V) for hands-free; tap again to send.
- * - Tap once (or press /) to type instead.
- * While listening or working, the screen's frame turns green.
+ * - Tap the orb (or V) to open the box with the mic on: your words stream into
+ *   the text as you speak, and you can type, paste or attach files meanwhile.
+ *   Tap the orb again (or send, or Enter) to send; the mic button stops it.
+ * - Hold the orb to talk without the box, release to send. It grows while held.
+ * - Press / to type with the mic off.
+ * While listening or working, the bottom of the screen glows green.
  */
 export function VoiceDock({
   ref,
@@ -116,7 +154,7 @@ export function VoiceDock({
   hidden,
   shortcutsEnabled = true,
 }: VoiceDockProps) {
-  const recorder = useRecorder();
+  const recorder = useRecorder(MAX_SECONDS);
   const { liveText, start: startLive, finish: finishLive, cancel: cancelLive } = useLiveTranscriber();
   const [phase, setPhase] = useState<Phase>("idle");
   const [mode, setMode] = useState<Mode>("hold");
@@ -126,6 +164,10 @@ export function VoiceDock({
   /** Why the mic couldn't open, when the user can do something about it. */
   const [micProblem, setMicProblem] = useState<MicProblem | null>(null);
   const [unsent, setUnsent] = useState<Unsent | null>(null);
+  /** The mic is being opened (the browser may be asking for it). */
+  const [opening, setOpening] = useState(false);
+  /** The mic was stopped in the box and its last words are being written in. */
+  const [committing, setCommitting] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [multiline, setMultiline] = useState(false);
   /** The report taken off with the chip's x, for the next command only. */
@@ -136,16 +178,22 @@ export function VoiceDock({
   const abortRef = useRef<AbortController | null>(null);
   const bubbleTimer = useRef<number | null>(null);
   const holdTimer = useRef<number | null>(null);
-  const tapTimer = useRef<number | null>(null);
-  const lastTap = useRef(0);
   const startPromise = useRef<Promise<boolean> | null>(null);
   const keyDownAt = useRef(0);
-  /** True from release until the recording is handed to run(), so it can't be sent twice. */
+  /** True from stopping the mic until its words are handled, so it can't be stopped or sent twice. */
   const finishing = useRef(false);
   /** Bumped by cancel, so a send still being prepared knows to stop. */
   const generation = useRef(0);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const liveTextRef = useRef(liveText);
+  liveTextRef.current = liveText;
+  const dictation = useRef<Dictation>({ on: false, base: "", seen: "", heard: "" });
+  /** The caret to put back after live words land while the user edits earlier text. */
+  const keepSelection = useRef<[number, number] | null>(null);
+  const reduceMotion = useReducedMotion();
 
   // The orb swells a little with your voice.
   const voiceScale = useTransform(recorder.level, (v) => 1 + v * 0.08);
@@ -172,6 +220,9 @@ export function VoiceDock({
     stiffness: 180,
     damping: 22,
   });
+  // The box's mic button breathes with it too.
+  const micRingScale = useTransform(glowLevel, (v) => 1 + v * 0.22);
+  const micRingOpacity = useTransform(glowLevel, (v) => 0.45 + v * 0.55);
 
   const showBubble = useCallback((b: Bubble, ms = 6000) => {
     if (bubbleTimer.current) window.clearTimeout(bubbleTimer.current);
@@ -190,19 +241,66 @@ export function VoiceDock({
     onError: (message) => showBubble({ kind: "error", text: message }, 6000),
   });
   const { text, setText } = draft;
+  /** The draft as it is now, for the steps that run after an await. */
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const textRef = useRef(text);
+  textRef.current = text;
   const fileInputRef = useRef<HTMLInputElement>(null);
   /** The file picker is open: the field's blur then doesn't close the box. */
   const picking = useRef(false);
   const [dragOver, setDragOver] = useState(false);
+
+  /** Focuses the box. Unless `always`, not on touch screens, so speaking doesn't bring up the keyboard. */
+  const focusInput = useCallback((always = false) => {
+    if (!always && isTouch()) return;
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+
   const addImages = useCallback(
     (files: File[]) => {
       if (files.length === 0) return;
-      draft.addFiles(files);
+      draftRef.current.addFiles(files);
       setTyping(true);
-      requestAnimationFrame(() => inputRef.current?.focus());
+      // While listening on a phone, the keyboard stays down: the words keep streaming in.
+      focusInput(!dictation.current.on);
     },
-    [draft]
+    [focusInput]
   );
+
+  // Speaking into the box: the live words follow what was there, and the
+  // user's own edits (typed while it listens) are kept.
+  useEffect(() => {
+    const d = dictation.current;
+    if (!d.on) return;
+    if (liveText) d.heard = liveText;
+    const next = joinDictation(d.base, liveAfter(liveText, d.seen));
+    if (next === textRef.current) return;
+    const el = inputRef.current;
+    // Editing earlier text while words arrive: the caret stays where it is.
+    if (el && document.activeElement === el && el.selectionEnd < el.value.length) {
+      keepSelection.current = [el.selectionStart, el.selectionEnd];
+    }
+    setText(next);
+  }, [liveText, setText]);
+
+  /** The user changed the box: in the middle of dictation, rebase the live words on their edit. */
+  const onTextChange = (value: string) => {
+    const d = dictation.current;
+    if (d.on) {
+      const live = liveAfter(liveTextRef.current, d.seen);
+      if (value.endsWith(live)) {
+        // Edited before the live words: those still follow.
+        d.base = value.slice(0, value.length - live.length);
+      } else {
+        // Edited the live words themselves (or typed after them): keep the edit as is,
+        // and only words spoken from now on are added after it.
+        d.base = value;
+        d.seen = liveTextRef.current;
+      }
+    }
+    setText(value);
+  };
 
   /** Offers the next saved recording that hasn't been sent, if any. */
   const offerNextUnsent = useCallback((reason = "An earlier recording didn't send.") => {
@@ -259,37 +357,93 @@ export function VoiceDock({
 
   const startListening = useCallback(
     (how: Mode) => {
-      if (phaseRef.current !== "idle" || startPromise.current) return;
+      if (phaseRef.current !== "idle" || startPromise.current || finishing.current) return;
       haptic("medium");
       setMode(how);
-      setTyping(false);
+      modeRef.current = how;
       setUnsent((cur) => (cur ? { ...cur, open: false } : cur));
       showBubble(null);
       setMicProblem(null);
+      const gen = generation.current;
+      if (how === "compose") {
+        // The words go after whatever is in the box already.
+        dictation.current = { on: true, base: textRef.current, seen: "", heard: "" };
+        setTyping(true);
+        focusInput();
+      }
+      // Called straight from the tap, so iOS and installed apps let the mic open.
       const stream = recorder.start();
       // Words are transcribed while you speak; if this can't connect, the recording is uploaded instead.
       startLive(stream);
+      setOpening(true);
       const p = stream
         .then(() => {
+          // Cancelled while the mic was opening.
+          if (gen !== generation.current) {
+            recorder.cancel();
+            return false;
+          }
           setPhase("listening");
           return true;
         })
         .catch(async (err) => {
+          dictation.current.on = false;
           cancelLive();
           const problem = await classifyMicError(err);
           if (problem === "missing") showBubble({ kind: "error", text: "no microphone found on this device" }, 6000);
           else if (problem === "busy") showBubble({ kind: "error", text: "another app is using the microphone" }, 6000);
+          // The box stays open, so you can still type while the card explains.
           else setMicProblem(problem);
           return false;
         })
         .finally(() => {
           startPromise.current = null;
+          setOpening(false);
         });
       startPromise.current = p;
     },
-    [cancelLive, recorder, showBubble, startLive]
+    [cancelLive, focusInput, recorder, showBubble, startLive]
   );
 
+  /**
+   * Saves a recording on this device, then sends it (as text when it was
+   * transcribed live). It stays saved until it goes through, so a bad
+   * connection can't lose it.
+   */
+  const sendRecording = useCallback(
+    async (audio: Blob, seconds: number, transcript: Promise<string | null> | null, gen: number): Promise<Outcome> => {
+      setPhase("thinking");
+      const clip: SavedClip = {
+        id: crypto.randomUUID(),
+        blob: audio,
+        seconds: Math.max(1, seconds),
+        createdAt: Date.now(),
+        reportId: attachedRef.current?.id,
+      };
+      await saveClip(clip).catch(() => {});
+      setUnsent(null);
+      const text = await transcript;
+      if (gen !== generation.current) {
+        // Cancelled while the last words were coming in.
+        void deleteClip(clip.id).catch(() => {});
+        return "cancelled";
+      }
+      if (text) {
+        clip.transcript = text;
+        await saveClip(clip).catch(() => {});
+      }
+      if (!navigator.onLine) {
+        cancelLive();
+        setPhase("idle");
+        setUnsent({ clip, reason: "You're offline.", open: true });
+        return "error";
+      }
+      return run(sendClip(clip), clip);
+    },
+    [cancelLive, run]
+  );
+
+  /** Releasing a hold: sends what was said. */
   const finishListening = useCallback(async () => {
     if (finishing.current) return;
     finishing.current = true;
@@ -308,38 +462,149 @@ export function VoiceDock({
         showBubble({ kind: "error", text: "didn't catch that, hold a little longer" }, 4000);
         return;
       }
-      setPhase("thinking");
-      // Keep a copy on this device first, so a bad connection can't lose it.
-      const clip: SavedClip = {
-        id: crypto.randomUUID(),
-        blob: audio,
-        seconds: Math.max(1, seconds),
-        createdAt: Date.now(),
-        reportId: attachedRef.current?.id,
-      };
-      await saveClip(clip).catch(() => {});
-      setUnsent(null);
-      const text = await transcript;
-      if (gen !== generation.current) {
-        // Cancelled while the last words were coming in.
-        void deleteClip(clip.id).catch(() => {});
-        return;
-      }
-      if (text) {
-        clip.transcript = text;
-        await saveClip(clip).catch(() => {});
-      }
-      if (!navigator.onLine) {
-        cancelLive();
-        setPhase("idle");
-        setUnsent({ clip, reason: "You're offline.", open: true });
-        return;
-      }
-      await run(sendClip(clip), clip);
+      await sendRecording(audio, seconds, transcript, gen);
     } finally {
       finishing.current = false;
     }
-  }, [cancelLive, finishLive, recorder, run, showBubble]);
+  }, [cancelLive, finishLive, recorder, sendRecording, showBubble]);
+
+  /**
+   * Stops the mic in the box without sending: the last words are written in
+   * and the box stays open to edit. If live transcription dropped, the
+   * recording is transcribed instead, so nothing said is lost.
+   */
+  const stopVoice = useCallback(
+    async ({ focus = true, closeIfEmpty = false, hint }: { focus?: boolean; closeIfEmpty?: boolean; hint?: string } = {}) => {
+      if (finishing.current) return;
+      finishing.current = true;
+      haptic("light");
+      const gen = generation.current;
+      try {
+        if (startPromise.current && !(await startPromise.current)) return;
+        const seconds = recorder.elapsed;
+        const final = finishLive();
+        const audio = await recorder.stop();
+        setPhase("idle");
+        setCommitting(true);
+        let spoken = await final;
+        if (gen !== generation.current) return;
+        const d = dictation.current;
+        // Live transcription failed: transcribe the recording (skipped for a silent blip).
+        if (spoken === null && audio && (seconds >= 1 || d.heard.trim())) {
+          try {
+            spoken = await reportsApi.transcribe(audio);
+          } catch (err) {
+            showBubble({ kind: "error", text: `Couldn't transcribe all of that. ${failureReason(err)} What was heard is in the box.` }, 8000);
+          }
+          if (gen !== generation.current) return;
+        }
+        d.on = false;
+        const merged = joinDictation(d.base, liveAfter(spoken ?? d.heard, d.seen));
+        cancelLive();
+        setText(merged);
+        if (closeIfEmpty && !merged.trim() && draftRef.current.images.length === 0) setTyping(false);
+        else if (focus) focusInput(true);
+        if (hint) showBubble({ kind: "hint", text: hint }, 5000);
+      } finally {
+        finishing.current = false;
+        setCommitting(false);
+      }
+    },
+    [cancelLive, finishLive, focusInput, recorder, setText, showBubble]
+  );
+
+  /**
+   * Sends the typed command with its files. The draft stays until the
+   * command worked: a failure or a cancel brings the box back exactly as it
+   * was, with the same report attached, ready to retry.
+   */
+  const submitText = useCallback(async () => {
+    const d = draftRef.current;
+    const value = d.text.trim();
+    const images = d.ready;
+    if ((!value && images.length === 0) || d.uploading || phaseRef.current !== "idle" || finishing.current) return;
+    setTyping(false);
+    const reportId = attachedRef.current?.id;
+    const outcome = await run((signal) => sendCommand(value, signal, undefined, undefined, reportId, toAttachments(images)));
+    if (outcome === "ok") {
+      draftRef.current.clear();
+      return;
+    }
+    setTyping(true);
+    focusInput(true);
+  }, [focusInput, run]);
+
+  /**
+   * Sends the box while the mic is on: the spoken words, what was typed
+   * around them and the files, as one command. A failure or cancel brings
+   * the box back with all of it, ready to retry.
+   */
+  const sendCompose = useCallback(async () => {
+    if (phaseRef.current !== "listening" && !startPromise.current) return submitText();
+    if (finishing.current) return;
+    if (draftRef.current.uploading) {
+      showBubble({ kind: "hint", text: "Waiting for your files to upload." }, 4000);
+      return;
+    }
+    finishing.current = true;
+    haptic("light");
+    const gen = generation.current;
+    try {
+      if (startPromise.current && !(await startPromise.current)) return;
+      const seconds = recorder.elapsed;
+      const final = finishLive();
+      const audio = await recorder.stop();
+      setTyping(false);
+      setPhase("thinking");
+      const spoken = await final;
+      const d = dictation.current;
+      d.on = false;
+      if (gen !== generation.current) {
+        // Stopped while the last words came in: everything goes back in the box.
+        setText(joinDictation(d.base, liveAfter(spoken ?? d.heard, d.seen)));
+        setTyping(true);
+        return;
+      }
+      const images = draftRef.current.ready;
+      const attachments = toAttachments(images);
+      const reportId = attachedRef.current?.id;
+      let outcome: Outcome;
+      if (spoken !== null || !audio) {
+        const value = joinDictation(d.base, liveAfter(spoken ?? d.heard, d.seen)).trim();
+        if (!value && images.length === 0) {
+          cancelLive();
+          setPhase("idle");
+          setText(d.base);
+          showBubble({ kind: "hint", text: "didn't catch that" }, 4000);
+          return;
+        }
+        setText(value);
+        outcome = await run((signal) => sendCommand(value, signal, undefined, undefined, reportId, attachments));
+      } else if (images.length > 0 || d.base.trim()) {
+        // Live transcription dropped, with typed text or files: transcribe the recording and send it all together.
+        setText(joinDictation(d.base, liveAfter(d.heard, d.seen)));
+        outcome = await run(async (signal) => {
+          const heard = await reportsApi.transcribe(audio, signal);
+          const value = joinDictation(d.base, liveAfter(heard, d.seen)).trim();
+          setText(value);
+          return sendCommand(value, signal, undefined, undefined, reportId, attachments);
+        });
+      } else {
+        // Only spoken, and live transcription dropped: the saved-recording path, safe offline.
+        setText(d.base);
+        if ((await sendRecording(audio, seconds, null, gen)) === "ok") draftRef.current.clear();
+        return;
+      }
+      if (outcome === "ok") {
+        draftRef.current.clear();
+        return;
+      }
+      setTyping(true);
+      focusInput(true);
+    } finally {
+      finishing.current = false;
+    }
+  }, [cancelLive, finishLive, focusInput, recorder, run, sendRecording, setText, showBubble, submitText]);
 
   const retryUnsent = useCallback(() => {
     if (!unsent || phaseRef.current !== "idle") return;
@@ -373,6 +638,7 @@ export function VoiceDock({
   const cancel = useCallback(() => {
     haptic("light");
     generation.current++;
+    dictation.current.on = false;
     if (phaseRef.current === "listening" || startPromise.current) recorder.cancel();
     cancelLive();
     abortRef.current?.abort();
@@ -380,12 +646,43 @@ export function VoiceDock({
     setPhase("idle");
   }, [cancelLive, recorder]);
 
+  /** Tapping the orb while the box listens: sends, or closes it if nothing was said, typed or attached. */
+  const orbTapWhileListening = () => {
+    const d = draftRef.current;
+    const something = liveTextRef.current.trim() || d.text.trim() || d.images.length > 0 || recorder.elapsed >= 1;
+    if (!something) {
+      cancel();
+      setText(dictation.current.base);
+      setTyping(false);
+      return;
+    }
+    if (d.uploading) {
+      void stopVoice({ focus: false, hint: "Waiting for your files to upload. Send once they're in." });
+      return;
+    }
+    void sendCompose();
+  };
+
+  // The recorder stops itself at one minute and drops that audio: stop a moment
+  // before, so nothing is lost, and never stay "listening" once the mic is gone.
+  useEffect(() => {
+    if (phase !== "listening" || finishing.current) return;
+    const ended = !recorder.recording;
+    if (!ended && recorder.elapsed < MAX_SECONDS - 1) return;
+    if (mode === "hold") void finishListening();
+    else
+      void stopVoice({
+        focus: false,
+        hint: ended ? "The mic stopped. Tap the mic to keep talking." : "That's a minute. Tap the mic to keep talking.",
+      });
+  }, [finishListening, mode, phase, recorder.elapsed, recorder.recording, stopVoice]);
+
   const openTyping = useCallback(() => {
     setTyping(true);
     showBubble(null);
     setMicProblem(null);
-    requestAnimationFrame(() => inputRef.current?.focus());
-  }, [showBubble]);
+    focusInput(true);
+  }, [focusInput, showBubble]);
 
   useImperativeHandle(
     ref,
@@ -406,11 +703,17 @@ export function VoiceDock({
   useLayoutEffect(() => {
     const el = inputRef.current;
     if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < TYPE_LINE_PX;
     el.style.height = "auto";
     const max = TYPE_LINE_PX * TYPE_MAX_LINES + TYPE_PAD_Y_PX;
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
     setMultiline(el.scrollHeight - TYPE_PAD_Y_PX > TYPE_LINE_PX * 1.5);
+    const sel = keepSelection.current;
+    keepSelection.current = null;
+    if (sel && document.activeElement === el) el.setSelectionRange(sel[0], sel[1]);
+    // New words show at the bottom, unless the user scrolled up in the box to read.
+    else if (dictation.current.on && (document.activeElement !== el || atBottom)) el.scrollTop = el.scrollHeight;
   }, [text, typing]);
 
   /** From the "Allow microphone" button: a real tap, so the browser can prompt. */
@@ -418,7 +721,8 @@ export function VoiceDock({
     const problem = await requestMic();
     if (!problem) {
       setMicProblem(null);
-      showBubble({ kind: "hint", text: "Mic is on. Hold the orb to talk, or double tap for hands-free." }, 5000);
+      // Straight to listening, in the box.
+      startListening("compose");
     } else if (problem === "missing") {
       setMicProblem(null);
       showBubble({ kind: "error", text: "no microphone found on this device" }, 6000);
@@ -428,31 +732,21 @@ export function VoiceDock({
     } else {
       setMicProblem(problem);
     }
-  }, [showBubble]);
+  }, [showBubble, startListening]);
 
-  const canSend = (text.trim().length > 0 || draft.ready.length > 0) && !draft.uploading;
-
-  /**
-   * Sends the typed command with its files. The draft stays until the
-   * command worked: a failure or a cancel brings the box back exactly as it
-   * was, with the same report attached, ready to retry.
-   */
-  const submitText = useCallback(async () => {
-    const value = text.trim();
-    const images = draft.ready;
-    if ((!value && images.length === 0) || draft.uploading || phase !== "idle") return;
-    setTyping(false);
-    const reportId = attached?.id;
-    const outcome = await run((signal) =>
-      sendCommand(value, signal, undefined, undefined, reportId, images.length ? images.map(({ url, name, contentType }) => ({ url, name, contentType: contentType || "application/octet-stream" })) : undefined)
-    );
-    if (outcome === "ok") {
-      draft.clear();
-      return;
-    }
-    setTyping(true);
-    requestAnimationFrame(() => inputRef.current?.focus());
-  }, [attached, draft, phase, run, text]);
+  /** The mic is on (or opening) in the box. */
+  const voiceInBox = mode === "compose" && (phase === "listening" || opening);
+  const canSend =
+    !draft.uploading && !committing && (text.trim().length > 0 || draft.ready.length > 0 || voiceInBox);
+  const send = () => {
+    if (phaseRef.current === "listening" || startPromise.current) void sendCompose();
+    else void submitText();
+  };
+  const toggleMic = () => {
+    if (committing) return;
+    if (voiceInBox) void stopVoice();
+    else startListening("compose");
+  };
 
   // ---- Orb gestures ------------------------------------------------------
 
@@ -464,19 +758,19 @@ export function VoiceDock({
   const onPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    if (phase === "thinking") return;
-    // Hands-free: any tap sends.
-    if (phase === "listening" && mode === "handsfree") {
-      void finishListening();
+    if (phase === "thinking" || committing) return;
+    // Listening in the box: a tap sends (or closes it, if nothing was said yet).
+    if (phase === "listening" && mode === "compose") {
+      orbTapWhileListening();
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
     setPressed(true);
     clearTimers();
+    // Holding talks without the box, so only from rest; with the box open, a press turns its mic on.
+    if (typing || startPromise.current) return;
     holdTimer.current = window.setTimeout(() => {
       holdTimer.current = null;
-      if (tapTimer.current) window.clearTimeout(tapTimer.current);
-      lastTap.current = 0;
       startListening("hold");
     }, HOLD_MS);
   };
@@ -484,25 +778,15 @@ export function VoiceDock({
   const onPointerUp = () => {
     if (!pressed) return;
     setPressed(false);
-    if (holdTimer.current) {
-      // Short press: a tap. Two quick taps go hands-free; one opens typing.
+    if (holdTimer.current || (typing && phaseRef.current === "idle")) {
+      // A tap: the box opens with the mic on, right away. Started inside this
+      // gesture, so iOS Safari and installed apps let the mic open.
       clearTimers();
-      const now = Date.now();
-      if (now - lastTap.current < DOUBLE_TAP_MS) {
-        lastTap.current = 0;
-        if (tapTimer.current) window.clearTimeout(tapTimer.current);
-        startListening("handsfree");
-      } else {
-        lastTap.current = now;
-        tapTimer.current = window.setTimeout(() => {
-          tapTimer.current = null;
-          openTyping();
-        }, DOUBLE_TAP_MS);
-      }
+      startListening("compose");
       return;
     }
     // End of a hold: send.
-    if (mode === "hold") void finishListening();
+    if (mode === "hold" && (phaseRef.current === "listening" || startPromise.current)) void finishListening();
   };
 
   const onPointerCancel = () => {
@@ -511,7 +795,7 @@ export function VoiceDock({
     if (mode === "hold" && (phaseRef.current === "listening" || startPromise.current)) cancel();
   };
 
-  // ---- Keyboard: hold V to talk, tap V for hands-free, / to type, Esc --------
+  // ---- Keyboard: V to talk in the box (hold to send on release), / to type, Esc --------
 
   useEffect(() => {
     const isTyping = (el: EventTarget | null) =>
@@ -521,19 +805,42 @@ export function VoiceDock({
     const onKeyDown = (e: KeyboardEvent) => {
       if (hidden) return;
       const typingNow = isTyping(e.target);
-      const active = phaseRef.current === "listening" || !!startPromise.current;
+      const listening = phaseRef.current === "listening" || !!startPromise.current;
+      const isV = e.key.toLowerCase() === "v";
 
-      if (active) {
+      if (listening) {
+        // V held down: its repeats would type into the box.
+        if (isV && keyDownAt.current) {
+          e.preventDefault();
+          return;
+        }
+        if (modeRef.current === "hold") {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            cancel();
+          } else if (e.key === "Enter" || (!typingNow && !e.repeat && isV)) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            void finishListening();
+          }
+          return;
+        }
+        // In the box its own keys apply (Enter sends, Esc stops the mic) and letters type as usual.
+        if (e.target === inputRef.current) return;
+        // Enter on one of the dock's own buttons (the mic, send) presses that button.
+        const onDockButton = e.target instanceof HTMLElement && !!e.target.closest("[data-voice-dock] button");
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopImmediatePropagation();
-          cancel();
-        } else if (e.key === "Enter" || (!typingNow && !e.repeat && e.key.toLowerCase() === "v")) {
+          void stopVoice({ closeIfEmpty: true });
+        } else if (!typingNow && !e.repeat && ((e.key === "Enter" && !onDockButton) || isV)) {
           e.preventDefault();
           e.stopImmediatePropagation();
-          void finishListening();
-        } else if (e.key.toLowerCase() === "v") {
+          void sendCompose();
+        } else if (!typingNow && e.key === "/") {
           e.preventDefault();
+          inputRef.current?.focus();
         }
         return;
       }
@@ -543,11 +850,11 @@ export function VoiceDock({
         return;
       }
       if (!shortcutsEnabled || typingNow || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key.toLowerCase() === "v" && !e.repeat && phaseRef.current === "idle") {
+      if (isV && !e.repeat && phaseRef.current === "idle") {
         e.preventDefault();
         e.stopImmediatePropagation();
         keyDownAt.current = Date.now();
-        startListening("handsfree");
+        startListening("compose");
       } else if (e.key === "/") {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -559,9 +866,9 @@ export function VoiceDock({
       if (e.key.toLowerCase() !== "v" || !keyDownAt.current) return;
       const held = Date.now() - keyDownAt.current;
       keyDownAt.current = 0;
-      // Held V: release sends. A quick press stays hands-free until V again.
+      // Held V: release sends. A quick press leaves the mic on in the box.
       if (held >= KEY_HOLD_MS && (phaseRef.current === "listening" || startPromise.current)) {
-        void finishListening();
+        void sendCompose();
       }
     };
 
@@ -571,7 +878,7 @@ export function VoiceDock({
       window.removeEventListener("keydown", onKeyDown, { capture: true });
       window.removeEventListener("keyup", onKeyUp, { capture: true });
     };
-  }, [cancel, finishListening, hidden, openTyping, shortcutsEnabled, startListening]);
+  }, [cancel, finishListening, hidden, openTyping, sendCompose, shortcutsEnabled, startListening, stopVoice]);
 
   // ---- Green status bar while active (phones, installed app) -----------------
 
@@ -586,15 +893,22 @@ export function VoiceDock({
   const mins = Math.floor(recorder.elapsed / 60);
   const secs = String(recorder.elapsed % 60).padStart(2, "0");
   const held = phase === "listening" && mode === "hold";
-  // Holding swells the orb a touch; hands-free keeps it at rest so it never outgrows the tab bar.
+  // Holding swells the orb a touch; in the box it stays at rest so it never outgrows the tab bar.
   const orbScale = pressed || held ? 1.08 : 1;
 
   /** Inside a modal sheet the dock has to live in it, or the sheet's scrim and focus trap block it. */
   const wrap = (node: React.ReactNode) => (container ? createPortal(node, container) : node);
 
+  const composeListening = phase === "listening" && mode === "compose";
+  // In the box the mic button and the orb already show it's listening: the
+  // time only shows near the one-minute stop.
   const status =
     phase === "listening"
-      ? `${mins}:${secs} · ${mode === "hold" ? "release to send" : "tap to send"}`
+      ? mode === "hold"
+        ? `${mins}:${secs} · release to send`
+        : recorder.elapsed >= LIMIT_WARN_SECONDS
+          ? `${mins}:${secs} · stops at 1:00`
+          : null
       : phase === "thinking"
         ? "working on it"
         : null;
@@ -648,7 +962,7 @@ export function VoiceDock({
             transition={SPRING}
           >
             <AnimatePresence>
-              {bubble && (!typing || bubble.kind === "error") && (
+              {bubble && (!typing || bubble.kind !== "reply") && (
                 <motion.button
                   type="button"
                   key={bubble.text}
@@ -675,7 +989,7 @@ export function VoiceDock({
 
             {/* The mic couldn't open: ask for it from a tap, or say where to turn it back on. */}
             <AnimatePresence>
-              {micProblem && phase === "idle" && !typing && (
+              {micProblem && phase === "idle" && (
                 <motion.div
                   key="mic"
                   role="alert"
@@ -702,7 +1016,7 @@ export function VoiceDock({
                       </p>
                       <p className="mt-0.5 text-[12.5px] leading-[17px] text-[var(--text-secondary)]">
                         {micProblem === "ask"
-                          ? "Orbit only listens while you hold the orb, or after a double tap."
+                          ? "Orbit only listens after you tap the orb or the mic, or while you hold the orb."
                           : micProblem === "denied"
                             ? micSettingsSteps()
                             : "Open Orbit over https to talk to it. You can still type."}
@@ -841,14 +1155,17 @@ export function VoiceDock({
               )}
             </AnimatePresence>
 
-            {/* Typing: a slim field above the orb (tap the orb once, or press /). Grows with longer text. */}
+            {/*
+              The box: a slim field above the orb. A tap on the orb opens it with the mic on
+              (words stream into the text), / opens it to type. Grows with longer text.
+            */}
             <AnimatePresence>
-              {typing && phase === "idle" && (
+              {typing && phase !== "thinking" && (
                 <motion.form
                   key="type"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    void submitText();
+                    send();
                   }}
                   // Files dropped on the box (screenshots, PDFs, logs) attach to the command.
                   onDragOver={(e) => {
@@ -867,7 +1184,7 @@ export function VoiceDock({
                     e.preventDefault();
                     addImages(files);
                   }}
-                  className={`pointer-events-auto surface-z3 ${multiline || draft.images.length > 0 ? "rounded-[18px] max-md:rounded-[22px]" : "rounded-full"} min-h-11 max-md:min-h-12 py-1.5 w-[min(380px,calc(100vw-32px))] flex flex-col gap-1 pl-1.5 pr-1.5 transition-shadow ${dragOver ? "ring-2 ring-[var(--accent-primary)]" : ""}`}
+                  className={`pointer-events-auto surface-z3 ${multiline || draft.images.length > 0 ? "rounded-[18px] max-md:rounded-[22px]" : "rounded-full"} min-h-11 max-md:min-h-12 py-1.5 w-[min(400px,calc(100vw-32px))] max-md:w-full flex flex-col gap-1 pl-1.5 pr-1.5 transition-shadow ${dragOver ? "ring-2 ring-[var(--accent-primary)]" : ""}`}
                   initial={{ opacity: 0, y: 8, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 6, scale: 0.97 }}
@@ -875,7 +1192,7 @@ export function VoiceDock({
                 >
                   {/* Files ride along in one sideways row at the top; no row at all without them. */}
                   <ImageStrip images={draft.images} onRemove={draft.remove} className="pl-1.5 pr-1 pt-0.5" />
-                  <div className="flex items-end gap-1">
+                  <div className="flex items-end gap-1 max-md:gap-0.5">
                     <button
                       type="button"
                       data-haptic
@@ -896,7 +1213,7 @@ export function VoiceDock({
                       ref={inputRef}
                       rows={1}
                       value={text}
-                      onChange={(e) => setText(e.target.value)}
+                      onChange={(e) => onTextChange(e.target.value)}
                       onFocus={() => {
                         picking.current = false;
                       }}
@@ -911,29 +1228,62 @@ export function VoiceDock({
                         // Enter sends, Shift+Enter adds a line (not while an IME is composing).
                         if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                           e.preventDefault();
-                          submitText();
+                          send();
                           return;
                         }
                         if (e.key === "Escape") {
                           e.preventDefault();
+                          // Listening: Esc stops the mic and keeps the text. Otherwise it closes the box.
+                          if (voiceInBox) {
+                            void stopVoice({ closeIfEmpty: true });
+                            return;
+                          }
                           setTyping(false);
                           e.currentTarget.blur();
                         }
                       }}
                       onBlur={() => {
-                        // Anything typed or attached keeps the box open; the file picker doesn't close it either.
-                        if (picking.current || draft.hasContent) return;
+                        // Anything typed or attached keeps the box open, and so does the mic being on
+                        // (tapping away while you speak) or the file picker.
+                        if (picking.current || draftRef.current.hasContent || dictation.current.on || finishing.current || startPromise.current) return;
                         setTyping(false);
                       }}
-                      placeholder={placeholder ?? "tell orbit what to do"}
+                      placeholder={voiceInBox ? "listening…" : (placeholder ?? "tell orbit what to do")}
                       aria-label="Type a command"
                       enterKeyHint="send"
                       // 16px on phones: iOS Safari zooms the page into any focused field under 16px.
                       // The hint is smaller (13.5px, 13px on desktop) and stays on one line with an
                       // ellipsis. The 20px line and py-1.5 stay as is: the grow-with-text math above
                       // is measured in them; on phones mb-0.5 centres the 32px field on the 36px buttons.
-                      className="flex-1 min-w-0 py-1.5 pl-0.5 max-md:mb-0.5 resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:text-[13.5px] md:placeholder:text-[13px] placeholder:leading-5 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none"
+                      className="flex-1 min-w-0 py-1.5 pl-0.5 max-md:pl-1 max-md:mb-0.5 resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:text-[13.5px] md:placeholder:text-[13px] placeholder:leading-5 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none"
                     />
+                    {/* The mic: on, it streams your words into the box; off, it keeps them to edit. */}
+                    <button
+                      type="button"
+                      data-haptic
+                      data-on={voiceInBox || undefined}
+                      aria-pressed={voiceInBox}
+                      aria-busy={committing || undefined}
+                      aria-label={committing ? "Writing in your last words" : voiceInBox ? "Stop voice input" : "Speak"}
+                      title={voiceInBox ? "Stop listening (Esc). Keeps the text" : "Speak. Words go in the box"}
+                      // Keeps the field focused, so the box doesn't close and the keyboard doesn't jump.
+                      onPointerDown={(e) => e.preventDefault()}
+                      onClick={toggleMic}
+                      className={`voice-mic relative w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center cursor-pointer touch-manipulation transition-colors ${voiceInBox ? "" : "text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"}`}
+                    >
+                      {voiceInBox && !committing && (
+                        <motion.span
+                          aria-hidden="true"
+                          className="voice-mic-ring"
+                          style={reduceMotion ? undefined : { scale: micRingScale, opacity: micRingOpacity }}
+                        />
+                      )}
+                      {committing ? (
+                        <Loader2 className="w-4 h-4 animate-spin" strokeWidth={2} />
+                      ) : (
+                        <Mic className="relative w-4 h-4 max-md:w-[18px] max-md:h-[18px]" strokeWidth={voiceInBox ? 1.9 : 1.6} />
+                      )}
+                    </button>
                     <button
                       type="submit"
                       data-haptic
@@ -953,9 +1303,9 @@ export function VoiceDock({
               )}
             </AnimatePresence>
 
-            {/* What's been heard so far, newest words last. */}
+            {/* What's been heard so far, newest words last (a hold only: in the box the words are in the text). */}
             <AnimatePresence>
-              {phase !== "idle" && liveText && !typing && (
+              {phase !== "idle" && liveText && mode === "hold" && !typing && (
                 <motion.p
                   key="live"
                   aria-live="polite"
@@ -971,7 +1321,7 @@ export function VoiceDock({
               )}
             </AnimatePresence>
 
-            {/* Status: timer and what will send it, or "working on it". */}
+            {/* Status: timer and what will send it, the one-minute stop coming up, or "working on it". */}
             <AnimatePresence>
               {status && (
                 <motion.div
@@ -986,12 +1336,14 @@ export function VoiceDock({
                   {status}
                   <button
                     type="button"
-                    onClick={cancel}
-                    aria-label="Cancel"
-                    title="Cancel (Esc)"
+                    data-haptic
+                    onClick={composeListening ? () => void stopVoice() : cancel}
+                    onPointerDown={(e) => e.preventDefault()}
+                    aria-label={composeListening ? "Stop listening" : "Cancel"}
+                    title={composeListening ? "Stop listening (Esc). Keeps the text" : "Cancel (Esc)"}
                     className="w-6 h-6 max-md:w-8 max-md:h-8 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation"
                   >
-                    {phase === "thinking" ? (
+                    {phase === "thinking" || composeListening ? (
                       <Square className="w-2.5 h-2.5" strokeWidth={2.25} />
                     ) : (
                       <X className="w-3.5 h-3.5" strokeWidth={2} />
@@ -1009,20 +1361,22 @@ export function VoiceDock({
                   ? mode === "hold"
                     ? "Listening. Release to send"
                     : "Listening. Tap to send"
-                  : "Hold to talk to Orbit. Double-tap for hands-free, tap to type"
+                  : typing
+                    ? "Talk to Orbit"
+                    : "Talk to Orbit. Tap to speak or type, hold to talk and release to send"
               }
-              title="Hold to talk · double-tap hands-free · tap to type (V)"
+              title={phase === "listening" && mode === "compose" ? "Tap to send" : "Tap to speak or type · hold to talk (V)"}
               data-haptic
               onPointerDown={onPointerDown}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerCancel}
               onContextMenu={(e) => e.preventDefault()}
               onKeyDown={(e) => {
-                // Keyboard users: Enter or Space toggles hands-free.
+                // Keyboard users: Enter or Space opens the box with the mic on, and again sends.
                 if (e.key !== "Enter" && e.key !== " ") return;
                 e.preventDefault();
-                if (phase === "listening") void finishListening();
-                else if (phase === "idle") startListening("handsfree");
+                if (phase === "listening") void (mode === "hold" ? finishListening() : sendCompose());
+                else if (phase === "idle") startListening("compose");
               }}
               animate={{ scale: orbScale }}
               transition={SPRING}
