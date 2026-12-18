@@ -607,6 +607,37 @@ export function App() {
     setSelectedReportId(r.id);
   };
 
+  const openQuickCapture = useCallback(() => setQuickCaptureOpen(true), []);
+  const openCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
+  const openViewBuilder = useCallback(() => setViewBuilderOpen(true), []);
+  const openSettings = useCallback(() => {
+    setSettingsInitialTab(undefined);
+    setSettingsOpen(true);
+  }, []);
+  const openTeamSetup = useCallback(() => {
+    setSettingsInitialTab("reports");
+    setSettingsOpen(true);
+  }, []);
+  const openUnassignedProjects = useCallback(() => {
+    setProjectsDirectoryTeam("shared");
+    setRoute({ kind: "report-projects" });
+    setSelectedTaskId(null);
+    setSelectedReportId(null);
+    setMultiSelectedIds(new Set());
+  }, []);
+  const openHelp = useCallback(() => setHelpOpen(true), []);
+  const toggleSelectedReport = useCallback(
+    (id: string) => setSelectedReportId((cur) => (cur === id ? null : id)),
+    []
+  );
+  const moveReport = useCallback(
+    (id: string, patch: { status?: Report["status"]; sortOrder: string }) =>
+      reportsData.updateReport.mutate({ id, data: patch }),
+    [reportsData.updateReport]
+  );
+  // Signs out of the account on screen; the next signed-in account (if any) takes over.
+  const logout = useCallback(() => void signOut(), [signOut]);
+
   if (bootstrapQuery.error instanceof UnauthorizedError) return <SignInScreen />;
   if (bootstrapQuery.isLoading) {
     return (
@@ -784,38 +815,6 @@ export function App() {
           onDeletePage={(taskId, pageId) => deleteTaskPage.mutate({ taskId, pageId })}
         />
     ) : null;
-
-  const openQuickCapture = useCallback(() => setQuickCaptureOpen(true), []);
-  const openCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
-  const openViewBuilder = useCallback(() => setViewBuilderOpen(true), []);
-  const openSettings = useCallback(() => {
-    setSettingsInitialTab(undefined);
-    setSettingsOpen(true);
-  }, []);
-  const openTeamSetup = useCallback(() => {
-    setSettingsInitialTab("reports");
-    setSettingsOpen(true);
-  }, []);
-  const openUnassignedProjects = useCallback(() => {
-    setProjectsDirectoryTeam("shared");
-    setRoute({ kind: "report-projects" });
-    setSelectedTaskId(null);
-    setSelectedReportId(null);
-    setMultiSelectedIds(new Set());
-  }, []);
-  const openHelp = useCallback(() => setHelpOpen(true), []);
-  const toggleSelectedReport = useCallback(
-    (id: string) => setSelectedReportId((cur) => (cur === id ? null : id)),
-    []
-  );
-  const moveReport = useCallback(
-    (id: string, patch: { status?: Report["status"]; sortOrder: string }) =>
-      reportsData.updateReport.mutate({ id, data: patch }),
-    [reportsData.updateReport]
-  );
-
-  // Signs out of the account on screen; the next signed-in account (if any) takes over.
-  const logout = useCallback(() => void signOut(), [signOut]);
 
   return (
     <SidebarContext.Provider value={sidebar}>
