@@ -1,8 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { animate, motion, useMotionValue } from "motion/react";
-import { CheckCircle2, Columns3, Folder, type IconComponent } from "./ui/Icon";
+import { BoardDockIcon, MyWorkDockIcon, ProjectsDockIcon, type DockIconProps } from "./MobileDockIcons";
 import { isPersonalTaskRoute, type ActiveRoute } from "./Sidebar";
-import { paletteVar, type PaletteKey } from "../lib/colors";
 import { INDICATOR_SPRING } from "../lib/motion";
 import { haptic } from "../lib/haptics";
 
@@ -17,10 +16,10 @@ type TabKey = "board" | "my-work" | "report-projects";
  * Orbit 2.0's dock: exactly three tabs and the orb. The public board is not a
  * tab: it sits in the team menu. Personal tasks live under My Work.
  */
-const TABS: Array<{ key: TabKey; label: string; icon: IconComponent; tint: PaletteKey }> = [
-  { key: "board", label: "Board", icon: Columns3, tint: "blue" },
-  { key: "my-work", label: "My Work", icon: CheckCircle2, tint: "orange" },
-  { key: "report-projects", label: "Projects", icon: Folder, tint: "purple" },
+const TABS: Array<{ key: TabKey; label: string; icon: ComponentType<DockIconProps> }> = [
+  { key: "board", label: "Board", icon: BoardDockIcon },
+  { key: "my-work", label: "My Work", icon: MyWorkDockIcon },
+  { key: "report-projects", label: "Projects", icon: ProjectsDockIcon },
 ];
 
 /** The tab a route belongs to (a task list is under My Work, a project under Projects). */
@@ -195,13 +194,9 @@ export function MobileNav({ route, onSelectRoute }: MobileNavProps) {
             }}
             whileTap={sliding ? undefined : { scale: 0.94 }}
             transition={INDICATOR_SPRING}
-            className="relative flex-1 min-w-0 h-full rounded-full flex flex-col items-center justify-center gap-[3px] cursor-pointer"
+            className="relative flex-1 min-w-0 h-full rounded-full flex flex-col items-center justify-center gap-[2px] cursor-pointer"
           >
-            <Icon
-              className="relative transition-colors duration-150"
-              strokeWidth={1.75}
-              style={{ width: "var(--icon-lg)", height: "var(--icon-lg)", color: shown ? paletteVar(tab.tint) : "var(--text-secondary)" }}
-            />
+            <Icon active={shown} className="relative w-6 h-6" />
             <span
               className="relative text-[10px] leading-[12px] font-medium tracking-[0.01em] transition-colors duration-150"
               style={{ color: shown ? "var(--text-primary)" : "var(--text-secondary)" }}
