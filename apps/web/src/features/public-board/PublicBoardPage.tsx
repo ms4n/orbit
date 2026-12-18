@@ -492,6 +492,33 @@ function PublicFilterButton({
       label="Filter"
       align="end"
       className="w-[300px] p-2"
+      footer={
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            data-haptic
+            className="o2-btn o2-btn-ghost disabled:opacity-40 disabled:cursor-default"
+            disabled={count === 0}
+            onClick={() => {
+              haptic("light");
+              onReset();
+            }}
+          >
+            Reset
+          </button>
+          <button
+            type="button"
+            data-haptic
+            className="o2-btn o2-btn-primary md:hidden"
+            onClick={() => {
+              haptic("light");
+              setOpen(false);
+            }}
+          >
+            Done
+          </button>
+        </div>
+      }
       trigger={(toggle) => (
         <button
           type="button"
@@ -587,23 +614,6 @@ function PublicFilterButton({
           <span className="orbit-meta tabular-nums text-[var(--text-tertiary)]">{needsInfoCount}</span>
           <Switch on={needsInfo} />
         </button>
-        <div className="flex items-center justify-between gap-2 px-1 pt-2">
-          <button
-            type="button"
-            data-haptic
-            className="o2-btn o2-btn-ghost disabled:opacity-40 disabled:cursor-default"
-            disabled={count === 0}
-            onClick={() => {
-              haptic("light");
-              onReset();
-            }}
-          >
-            Reset
-          </button>
-          <button type="button" data-haptic className="o2-btn o2-btn-primary md:hidden" onClick={() => setOpen(false)}>
-            Done
-          </button>
-        </div>
       </div>
     </AdaptiveMenu>
   );
