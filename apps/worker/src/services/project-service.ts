@@ -54,6 +54,12 @@ export class ProjectService {
     return rows.map(toProject);
   }
 
+  /** Active and archived projects (for unarchiving or deleting archived ones). */
+  async listAllProjects(): Promise<Project[]> {
+    const rows = await this.db.select(projects).orderBy(asc(projects.sortOrder));
+    return rows.map(toProject);
+  }
+
   async createProject(input: CreateProjectInput): Promise<Project> {
     const now = new Date().toISOString();
     const project: Project = {

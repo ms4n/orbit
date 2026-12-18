@@ -1,17 +1,28 @@
 import {
+  ALLOWED_FILTER_FIELDS,
+  ALLOWED_FILTER_OPS,
   bulkUpdateTasksSchema,
+  createCategorySchema,
   createLabelSchema,
+  createSavedViewSchema,
   formatRecurrenceLabel,
   isoDateSchema,
   recurrenceRuleSchema,
+  updateCategorySchema,
   type Category,
+  type FilterCondition,
+  type FilterField,
+  type FilterGroup,
+  type FilterOperator,
   type Project,
   type Task,
 } from "@orbit/shared";
 import type { AccountDb } from "../db/account-db";
+import { CategoryService } from "../services/category-service";
 import { ProjectService } from "../services/project-service";
 import { HttpError, TaskService } from "../services/task-service";
-import type { AssistantAction, TaskUndoFields, ToolExecutor, ToolResult, ToolSpec } from "./types";
+import { sortTasks, suggestAndSort } from "./categorize";
+import type { AssistantAction, ChatProvider, TaskUndoFields, ToolExecutor, ToolResult, ToolSpec } from "./types";
 
 /**
  * Task tools beyond the basics in tools.ts: reopen, restore, bulk changes,
@@ -126,16 +137,97 @@ export const EXTRA_TASK_TOOLS: ToolSpec[] = [
   },
   {
     name: "manage_project",
-    description: "Rename or archive a project, or add a section to it. Only when the user asks.",
+    description:
+      "Manage a personal task project: rename, recolor, archive, unarchive, delete, or add/rename/delete a section. Only for personal task projects (for bug/feature report projects use manage_report_project).",
     parameters: {
       type: "object",
       required: ["project"],
       additionalProperties: false,
       properties: {
-        project: { type: "string", description: "Existing project name" },
+        project: { type: "string", description: "Existing personal task project name or id" },
         rename: { type: "string" },
-        archive: { type: "boolean", description: "true archives it (its tasks stay; the app can unarchive)" },
-        addSection: { type: "string", description: "Name of a new section" },
+        color: { type: "string", description: "Hex color like #007AFF" },
+        archive: { type: "boolean", description: "true archives it; false unarchives an archived project" },
+        deleteProject: { type: "boolean", description: "true deletes the project (only when explicitly asked)" },
+        addSection: { type: "string", description: "Name of a new section to add" },
+        renameSection: {
+          type: "object",
+          additionalProperties: false,
+          required: ["from", "to"],
+          properties: {
+            from: { type: "string", description: "Existing section name" },
+            to: { type: "string", description: "New section name" },
+          },
+        },
+        deleteSection: { type: "string", description: "Existing section name to delete (its tasks stay in the project)" },
+      },
+    },
+  },
+  {
+    name: "manage_category",
+    description:
+      "Create, rename, recolor or delete a task category, or auto_sort to categorize all unsorted open tasks with AI.",
+    parameters: {
+      type: "object",
+      required: ["action"],
+      additionalProperties: false,
+      properties: {
+        action: { type: "string", enum: ["create", "update", "delete", "auto_sort"] },
+        category: { type: "string", description: "Existing category name or id (for update or delete)" },
+        name: { type: "string", description: "New category name (for create or rename)" },
+        color: { type: "string", description: "Optional hex color like #34C759" },
+      },
+    },
+  },
+  {
+    name: "manage_label",
+    description: "Create or delete a task label.",
+    parameters: {
+      type: "object",
+      required: ["action", "name"],
+      additionalProperties: false,
+      properties: {
+        action: { type: "string", enum: ["create", "delete"] },
+        name: { type: "string", description: "Label name" },
+        color: { type: "string", description: "Optional hex color (for create)" },
+      },
+    },
+  },
+  {
+    name: "manage_saved_view",
+    description:
+      "Create or delete a saved Smart View for tasks. Use dynamic date tokens $today, $tomorrow, $next7d for rolling date filters.",
+    parameters: {
+      type: "object",
+      required: ["action", "name"],
+      additionalProperties: false,
+      properties: {
+        action: { type: "string", enum: ["create", "delete"] },
+        name: { type: "string", description: "Smart view name (existing name/id for delete)" },
+        color: { type: "string", description: "Optional hex color" },
+        pinned: { type: "boolean", description: "Show in sidebar (default true)" },
+        logic: { type: "string", enum: ["AND", "OR"], description: "How conditions combine (default AND)" },
+        conditions: {
+          type: "array",
+          description: "Filter rules (for create)",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["field", "op"],
+            properties: {
+              field: {
+                type: "string",
+                enum: [...ALLOWED_FILTER_FIELDS, "projectName"],
+                description: "Task field (projectName is resolved to projectId automatically)",
+              },
+              op: { type: "string", enum: [...ALLOWED_FILTER_OPS] },
+              value: {
+                type: ["string", "number", "boolean", "null"],
+                description: "Target value (omit for is_empty/is_not_empty; dates accept YYYY-MM-DD, $today, $tomorrow, $next7d)",
+              },
+            },
+          },
+        },
       },
     },
   },
@@ -418,10 +510,18 @@ function addDaysIso(iso: string, days: number): string {
  */
 export function createExtraTaskToolExecutor(
   db: AccountDb,
-  ctx: { today: string; timezone?: string; projects: Project[]; categories: Category[]; actions: AssistantAction[] }
+  ctx: {
+    today: string;
+    timezone?: string;
+    projects: Project[];
+    categories: Category[];
+    actions: AssistantAction[];
+    chat?: ChatProvider;
+  }
 ) {
   const h = createTaskHelpers(db, ctx);
   const { taskSvc, projSvc } = h;
+  const catSvc = new CategoryService(db);
   const actions = ctx.actions;
 
   const execute: ToolExecutor = async ({ name, args }) => {
@@ -531,28 +631,201 @@ export function createExtraTaskToolExecutor(
         case "manage_project": {
           const ref = str(args.project);
           if (!ref) return fail("project is required");
-          const project = h.projectByName(ref);
+          const allProjects = await projSvc.listAllProjects();
+          const lower = ref.toLowerCase();
+          const project =
+            allProjects.find((p) => p.id === ref || p.name.toLowerCase() === lower) ??
+            allProjects.find((p) => p.name.toLowerCase().includes(lower) || lower.includes(p.name.toLowerCase()));
+          if (!project) return fail(`No personal task project named "${ref}".`);
+
+          if (args.deleteProject === true) {
+            await projSvc.deleteProject(project.id);
+            const idx = ctx.projects.findIndex((p) => p.id === project.id);
+            if (idx !== -1) ctx.projects.splice(idx, 1);
+            actions.push({ type: "project_deleted", title: project.name, projectId: project.id });
+            return { ok: true, output: { deleted: project.name } };
+          }
+
           const rename = str(args.rename);
-          const archive = args.archive === true;
+          const color = str(args.color);
+          const archiveArg = typeof args.archive === "boolean" ? args.archive : undefined;
           const addSection = str(args.addSection);
-          if (!rename && !archive && !addSection) return fail("Nothing to change");
+          const deleteSection = str(args.deleteSection);
+          const renameSection =
+            args.renameSection && typeof args.renameSection === "object"
+              ? {
+                  from: str((args.renameSection as Record<string, unknown>).from),
+                  to: str((args.renameSection as Record<string, unknown>).to),
+                }
+              : undefined;
+          if (!rename && !color && archiveArg === undefined && !addSection && !deleteSection && !(renameSection?.from && renameSection?.to)) {
+            return fail("Nothing to change");
+          }
+
           const out: Record<string, unknown> = { project: project.name };
-          if (rename || archive) {
+          if (rename || color || archiveArg !== undefined) {
             const updated = await projSvc.updateProject(project.id, {
               ...(rename ? { name: rename.slice(0, 80) } : {}),
-              ...(archive ? { archivedAt: new Date().toISOString() } : {}),
+              ...(color ? { color } : {}),
+              ...(archiveArg !== undefined ? { archivedAt: archiveArg ? new Date().toISOString() : null } : {}),
             });
-            Object.assign(project, updated);
-            if (archive) ctx.projects.splice(ctx.projects.indexOf(project), 1);
+            const existingIdx = ctx.projects.findIndex((p) => p.id === project.id);
+            if (archiveArg === true && existingIdx !== -1) ctx.projects.splice(existingIdx, 1);
+            else if (archiveArg === false && existingIdx === -1) ctx.projects.push(updated);
+            else if (existingIdx !== -1) Object.assign(ctx.projects[existingIdx]!, updated);
             out.project = updated.name;
-            out.archived = archive;
+            if (archiveArg !== undefined) out.archived = archiveArg;
+            if (color) out.color = updated.color;
           }
           if (addSection) {
             const section = await projSvc.createSection({ projectId: project.id, name: addSection.slice(0, 80) });
-            out.section = section.name;
+            out.sectionAdded = section.name;
           }
-          actions.push({ type: "project_updated", title: project.name, projectId: project.id, archived: archive || undefined });
+          if (renameSection?.from && renameSection?.to) {
+            const secs = await projSvc.listSections(project.id);
+            const match = secs.find((s) => s.id === renameSection.from || s.name.toLowerCase() === renameSection.from!.toLowerCase());
+            if (!match) return fail(`No section "${renameSection.from}" in "${project.name}".`);
+            const updated = await projSvc.updateSection(match.id, { name: renameSection.to.slice(0, 80) });
+            out.sectionRenamed = { from: match.name, to: updated.name };
+          }
+          if (deleteSection) {
+            const secs = await projSvc.listSections(project.id);
+            const match = secs.find((s) => s.id === deleteSection || s.name.toLowerCase() === deleteSection.toLowerCase());
+            if (!match) return fail(`No section "${deleteSection}" in "${project.name}".`);
+            await projSvc.deleteSection(match.id);
+            out.sectionDeleted = match.name;
+          }
+          actions.push({
+            type: "project_updated",
+            title: String(out.project),
+            projectId: project.id,
+            archived: archiveArg === true ? true : undefined,
+          });
           return { ok: true, output: out };
+        }
+        case "manage_category": {
+          const action = str(args.action);
+          if (action === "auto_sort") {
+            if (!ctx.chat) return fail("AI sorting isn't available in this context.");
+            const existing = await catSvc.list();
+            if (existing.length === 0) {
+              const res = await suggestAndSort(db, ctx.chat);
+              ctx.categories.splice(0, ctx.categories.length, ...res.categories);
+              actions.push({ type: "category_updated", title: "auto-sorted categories" });
+              return { ok: true, output: { createdCategories: res.categories.map((c) => c.name), sorted: res.sorted } };
+            }
+            const sorted = await sortTasks(db, ctx.chat);
+            actions.push({ type: "category_updated", title: "sorted tasks into categories" });
+            return { ok: true, output: { sorted } };
+          }
+          if (action === "create") {
+            const parsed = createCategorySchema.safeParse({ name: str(args.name), color: str(args.color) });
+            if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+            const created = await catSvc.create(parsed.data, ctx.categories);
+            actions.push({ type: "category_updated", title: created.name });
+            return { ok: true, output: { id: created.id, name: created.name, color: created.color } };
+          }
+          const ref = str(args.category);
+          if (!ref) return fail("category is required");
+          const all = await catSvc.list();
+          const match = all.find((c) => c.id === ref || c.name.toLowerCase() === ref.toLowerCase());
+          if (!match) return fail(`No category named "${ref}".`);
+          if (action === "update") {
+            const parsed = updateCategorySchema.safeParse({
+              ...(args.name !== undefined ? { name: str(args.name) } : {}),
+              ...(args.color !== undefined ? { color: str(args.color) } : {}),
+            });
+            if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+            if (!parsed.data.name && !parsed.data.color) return fail("Give name or color to update");
+            const updated = await catSvc.update(match.id, parsed.data);
+            const idx = ctx.categories.findIndex((c) => c.id === match.id);
+            if (idx !== -1) ctx.categories[idx] = updated;
+            actions.push({ type: "category_updated", title: updated.name });
+            return { ok: true, output: { id: updated.id, name: updated.name, color: updated.color } };
+          }
+          if (action === "delete") {
+            await catSvc.remove(match.id);
+            const idx = ctx.categories.findIndex((c) => c.id === match.id);
+            if (idx !== -1) ctx.categories.splice(idx, 1);
+            actions.push({ type: "category_updated", title: match.name });
+            return { ok: true, output: { deleted: match.name } };
+          }
+          return fail("action must be create, update, delete, or auto_sort");
+        }
+        case "manage_label": {
+          const action = str(args.action);
+          const labelName = str(args.name);
+          if (!labelName) return fail("name is required");
+          if (action === "create") {
+            const parsed = createLabelSchema.safeParse({ name: labelName, color: str(args.color) });
+            if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+            const created = await projSvc.createLabel(parsed.data);
+            actions.push({ type: "label_updated", title: created.name });
+            return { ok: true, output: { id: created.id, name: created.name, color: created.color } };
+          }
+          if (action === "delete") {
+            const all = await projSvc.listLabels();
+            const match = all.find((l) => l.id === labelName || l.name.toLowerCase() === labelName.toLowerCase());
+            if (!match) return fail(`No label named "${labelName}".`);
+            await projSvc.deleteLabel(match.id);
+            actions.push({ type: "label_updated", title: match.name });
+            return { ok: true, output: { deleted: match.name } };
+          }
+          return fail("action must be create or delete");
+        }
+        case "manage_saved_view": {
+          const action = str(args.action);
+          const viewName = str(args.name);
+          if (!viewName) return fail("name is required");
+          if (action === "delete") {
+            const all = await projSvc.listSavedViews();
+            const match = all.find((v) => v.id === viewName || v.name.toLowerCase() === viewName.toLowerCase());
+            if (!match) return fail(`No saved view named "${viewName}".`);
+            await projSvc.deleteSavedView(match.id);
+            actions.push({ type: "view_updated", title: match.name });
+            return { ok: true, output: { deleted: match.name } };
+          }
+          if (action === "create") {
+            const rawConds = Array.isArray(args.conditions) ? args.conditions : [];
+            const children: FilterCondition[] = [];
+            for (const raw of rawConds) {
+              if (!raw || typeof raw !== "object") continue;
+              const rec = raw as Record<string, unknown>;
+              let field = str(rec.field) as FilterField | "projectName" | undefined;
+              const op = str(rec.op) as FilterOperator | undefined;
+              let value = rec.value as string | number | boolean | null | undefined;
+              if (!field || !op) return fail("Each condition needs field and op");
+              if (field === "projectName") {
+                field = "projectId";
+                if (typeof value === "string" && value.trim()) {
+                  value = h.projectByName(value).id;
+                }
+              }
+              children.push({
+                kind: "condition",
+                field,
+                op,
+                ...(value !== undefined ? { value } : {}),
+              });
+            }
+            const filterAst: FilterGroup = {
+              kind: "group",
+              version: 1,
+              logic: args.logic === "OR" ? "OR" : "AND",
+              children,
+            };
+            const parsed = createSavedViewSchema.safeParse({
+              name: viewName,
+              color: str(args.color),
+              pinned: typeof args.pinned === "boolean" ? args.pinned : true,
+              filterAst,
+            });
+            if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+            const created = await projSvc.createSavedView(parsed.data);
+            actions.push({ type: "view_updated", title: created.name });
+            return { ok: true, output: { id: created.id, name: created.name } };
+          }
+          return fail("action must be create or delete");
         }
         case "get_activity": {
           const source = str(args.source);

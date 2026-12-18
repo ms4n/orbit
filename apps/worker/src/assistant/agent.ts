@@ -34,8 +34,12 @@ export interface AssistantRequest {
     userEmail: string;
     /** Optional display name for comment attribution. */
     userName?: string;
+    /** True when the signed-in user is the owner account (can publish report projects and manage teams). */
+    isOwner?: boolean;
     /** The report open on screen, if any: "this", "it" and "the bug" mean it. */
     reportId?: string;
+    /** The report project workspace open on screen, if any. */
+    reportProjectId?: string;
   };
 }
 
@@ -74,6 +78,7 @@ export async function runAssistant(
     projects,
     categories,
     actions,
+    chat,
   });
   const executeTask: ToolExecutor = (call) =>
     EXTRA_TASK_TOOL_NAMES.has(call.name) ? extraTools.execute(call) : executeBasic(call);
@@ -81,21 +86,31 @@ export async function runAssistant(
   let reportContext: Parameters<typeof buildSystemPrompt>[0]["reports"];
   if (req.reports) {
     const reportSvc = new ReportService(req.reports.env);
-    const [all, reportProjects] = await Promise.all([reportSvc.list(), reportSvc.listProjects()]);
+    const [all, reportProjects, reportTeams] = await Promise.all([
+      reportSvc.list(),
+      reportSvc.listProjects(),
+      reportSvc.listTeams(),
+    ]);
     const recent = [...all].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, RECENT_REPORTS);
     const open = req.reports.reportId ? all.find((r) => r.id === req.reports!.reportId) : undefined;
+    const activeProject = req.reports.reportProjectId
+      ? reportProjects.find((p) => p.id === req.reports!.reportProjectId)?.name
+      : undefined;
     reportContext = {
-      recent: recent.map((r) => compactReport(r, reportProjects)),
-      open: open ? fullReport(open, reportProjects) : undefined,
-      projects: reportProjects.map((p) => p.name),
+      recent: recent.map((r) => compactReport(r, reportProjects, reportTeams)),
+      open: open ? fullReport(open, reportProjects, undefined, reportTeams) : undefined,
+      projects: reportProjects.map((p) => `${p.name} (${p.isPublic ? "public" : "private"})`),
+      teams: reportTeams.map((t) => (t.members.length ? `${t.name} [${t.members.join(", ")}]` : t.name)),
       people: reportSvc.users().map((u) => (u.name ? `${u.name} <${u.email}>` : u.email)),
+      activeProject,
+      isOwner: Boolean(req.reports.isOwner),
     };
     const reportTools = createReportToolExecutor(
       req.reports.env,
       `assistant:${req.reports.userEmail}`,
       actions,
       undefined,
-      { name: req.reports.userName, email: req.reports.userEmail }
+      { name: req.reports.userName, email: req.reports.userEmail, isOwner: req.reports.isOwner }
     );
     execute = (call) => (REPORT_TOOL_NAMES.has(call.name) ? reportTools.execute(call) : executeTask(call));
   }
@@ -143,11 +158,19 @@ export async function runAssistant(
   };
 }
 
-/** Project names help speech-to-text spell them right. */
-export async function transcriptionKeywords(db: AccountDb): Promise<string[]> {
+/** Project, category, report project and team names help speech-to-text spell them right. */
+export async function transcriptionKeywords(db: AccountDb, reportEnv?: ReportToolEnv): Promise<string[]> {
   const [projects, categories] = await Promise.all([
     new ProjectService(db).listProjects(),
     new CategoryService(db).list(),
   ]);
-  return [...projects.map((p) => p.name), ...categories.map((c) => c.name)].slice(0, 50);
+  const extra: string[] = [];
+  if (reportEnv) {
+    try {
+      const reportSvc = new ReportService(reportEnv);
+      const [rProjects, rTeams] = await Promise.all([reportSvc.listProjects(), reportSvc.listTeams()]);
+      extra.push(...rProjects.map((p) => p.name), ...rTeams.map((t) => t.name));
+    } catch {}
+  }
+  return [...new Set([...extra, ...projects.map((p) => p.name), ...categories.map((c) => c.name)])].slice(0, 50);
 }
