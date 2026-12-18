@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useMotionValueEvent, useReducedMotion, useSpring, useTransform } from "motion/react";
 import { haptic } from "../../lib/haptics";
 import { overrideThemeColor } from "../../lib/themeColor";
-import { ArrowUp, Loader2, Mic, Paperclip, RotateCcw, Square, WifiOff, X } from "../../components/ui/Icon";
+import { ArrowUp, Loader2, Mic, Paperclip, RotateCcw, WifiOff, X } from "../../components/ui/Icon";
 import { ImageStrip, MAX_IMAGES, dragHasFiles, filesFromTransfer, pasteIsOnlyFiles, useImageDraft } from "../../components/ImageAttachments";
 import { reportsApi } from "../../lib/reportsApi";
 import { sendCommand, sendVoice, type AssistantAttachment, type AssistantResult } from "./api";
@@ -36,6 +36,12 @@ const TYPE_LINE_PX = 20;
 const TYPE_MAX_LINES = 8;
 /** The textarea's py-1.5, top and bottom: scrollHeight and its border-box height include it. */
 const TYPE_PAD_Y_PX = 12;
+/**
+ * The one-line pill's horizontal gaps that aren't buttons: gap-0.5 on each side
+ * of the field and gap-2.5 between the mic and send. Kept in step with the
+ * classes below, so the field's one-line width can be worked out in either layout.
+ */
+const PILL_GAPS_PX = 2 + 2 + 10;
 
 /** The typing box's draft (text and uploaded files), kept for this browser tab. */
 const TYPE_DRAFT_KEY = "orbit_dock_draft";
@@ -58,8 +64,8 @@ function failureReason(err: unknown): string {
  */
 const sendClip = (clip: SavedClip) => (signal: AbortSignal) =>
   clip.transcript
-    ? sendCommand(clip.transcript, signal, `live:${clip.id}`, clip.account, clip.reportId)
-    : sendVoice(clip.blob, signal, clip.id, clip.account, clip.reportId);
+    ? sendCommand(clip.transcript, signal, `live:${clip.id}`, clip.account, clip.reportId, undefined, clip.reportProjectId)
+    : sendVoice(clip.blob, signal, clip.id, clip.account, clip.reportId, clip.reportProjectId);
 
 /** The last words of a live transcript, so the newest text is what shows. */
 function captionTail(text: string, max = 96): string {
@@ -122,6 +128,8 @@ interface VoiceDockProps {
   onSettled?: (ok: boolean) => void;
   /** Sent with the next command as its context; the user can take it off with the chip's x. */
   attachedReport?: AttachedReport | null;
+  /** The report project workspace currently open on screen, if any. */
+  reportProjectId?: string | null;
   /** The chip's x was pressed. */
   onDetach?: () => void;
   /** The typing box's hint, when the screen suggests a better one (the Reports boards). */
@@ -148,6 +156,7 @@ export function VoiceDock({
   onApplied,
   onSettled,
   attachedReport,
+  reportProjectId,
   onDetach,
   placeholder,
   container,
@@ -169,12 +178,18 @@ export function VoiceDock({
   /** The mic was stopped in the box and its last words are being written in. */
   const [committing, setCommitting] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  /** The attach, mic and send buttons: their widths give the field's one-line width. */
+  const clipRef = useRef<HTMLButtonElement>(null);
+  const micRef = useRef<HTMLButtonElement>(null);
+  const sendRef = useRef<HTMLButtonElement>(null);
   const [multiline, setMultiline] = useState(false);
   /** The report taken off with the chip's x, for the next command only. */
   const [detachedId, setDetachedId] = useState<string | null>(null);
   const attached = attachedReport && attachedReport.id !== detachedId ? attachedReport : null;
   const attachedRef = useRef(attached);
   attachedRef.current = attached;
+  const reportProjectIdRef = useRef(reportProjectId ?? undefined);
+  reportProjectIdRef.current = reportProjectId ?? undefined;
   const abortRef = useRef<AbortController | null>(null);
   const bubbleTimer = useRef<number | null>(null);
   const holdTimer = useRef<number | null>(null);
@@ -220,9 +235,6 @@ export function VoiceDock({
     stiffness: 180,
     damping: 22,
   });
-  // The box's mic button breathes with it too.
-  const micRingScale = useTransform(glowLevel, (v) => 1 + v * 0.22);
-  const micRingOpacity = useTransform(glowLevel, (v) => 0.45 + v * 0.55);
 
   const showBubble = useCallback((b: Bubble, ms = 6000) => {
     if (bubbleTimer.current) window.clearTimeout(bubbleTimer.current);
@@ -419,6 +431,7 @@ export function VoiceDock({
         seconds: Math.max(1, seconds),
         createdAt: Date.now(),
         reportId: attachedRef.current?.id,
+        reportProjectId: reportProjectIdRef.current,
       };
       await saveClip(clip).catch(() => {});
       setUnsent(null);
@@ -525,7 +538,8 @@ export function VoiceDock({
     if ((!value && images.length === 0) || d.uploading || phaseRef.current !== "idle" || finishing.current) return;
     setTyping(false);
     const reportId = attachedRef.current?.id;
-    const outcome = await run((signal) => sendCommand(value, signal, undefined, undefined, reportId, toAttachments(images)));
+    const projectId = reportProjectIdRef.current;
+    const outcome = await run((signal) => sendCommand(value, signal, undefined, undefined, reportId, toAttachments(images), projectId));
     if (outcome === "ok") {
       draftRef.current.clear();
       return;
@@ -568,6 +582,7 @@ export function VoiceDock({
       const images = draftRef.current.ready;
       const attachments = toAttachments(images);
       const reportId = attachedRef.current?.id;
+      const projectId = reportProjectIdRef.current;
       let outcome: Outcome;
       if (spoken !== null || !audio) {
         const value = joinDictation(d.base, liveAfter(spoken ?? d.heard, d.seen)).trim();
@@ -579,7 +594,7 @@ export function VoiceDock({
           return;
         }
         setText(value);
-        outcome = await run((signal) => sendCommand(value, signal, undefined, undefined, reportId, attachments));
+        outcome = await run((signal) => sendCommand(value, signal, undefined, undefined, reportId, attachments, projectId));
       } else if (images.length > 0 || d.base.trim()) {
         // Live transcription dropped, with typed text or files: transcribe the recording and send it all together.
         setText(joinDictation(d.base, liveAfter(d.heard, d.seen)));
@@ -587,7 +602,7 @@ export function VoiceDock({
           const heard = await reportsApi.transcribe(audio, signal);
           const value = joinDictation(d.base, liveAfter(heard, d.seen)).trim();
           setText(value);
-          return sendCommand(value, signal, undefined, undefined, reportId, attachments);
+          return sendCommand(value, signal, undefined, undefined, reportId, attachments, projectId);
         });
       } else {
         // Only spoken, and live transcription dropped: the saved-recording path, safe offline.
@@ -699,22 +714,40 @@ export function VoiceDock({
     [openTyping]
   );
 
+  /** The box is the taller card: text on top, the buttons in a bar below it. */
+  const expanded = multiline || draft.images.length > 0;
+
   // Grow with the text: one line at rest, up to TYPE_MAX_LINES, then scroll.
   useLayoutEffect(() => {
     const el = inputRef.current;
     if (!el) return;
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < TYPE_LINE_PX;
     el.style.height = "auto";
+    // Whether the text needs more than one line is always measured at the
+    // one-line pill's field width, whichever layout shows now. The card's field
+    // is wider, so measuring it there would let a line that wraps in the pill
+    // fit in the card, flip back to the pill, wrap again, and so on. Measured
+    // one way, the layout can't bounce between the two.
+    const row = el.parentElement;
+    const buttons = (clipRef.current?.offsetWidth ?? 0) + (micRef.current?.offsetWidth ?? 0) + (sendRef.current?.offsetWidth ?? 0);
+    const pillWidth = row ? row.clientWidth - buttons - PILL_GAPS_PX : 0;
+    let wraps = el.scrollHeight - TYPE_PAD_Y_PX > TYPE_LINE_PX * 1.5;
+    if (pillWidth > 0 && Math.abs(pillWidth - el.offsetWidth) > 0.5) {
+      el.style.width = `${pillWidth}px`;
+      wraps = el.scrollHeight - TYPE_PAD_Y_PX > TYPE_LINE_PX * 1.5;
+      el.style.width = "";
+    }
+    setMultiline(wraps);
     const max = TYPE_LINE_PX * TYPE_MAX_LINES + TYPE_PAD_Y_PX;
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-    setMultiline(el.scrollHeight - TYPE_PAD_Y_PX > TYPE_LINE_PX * 1.5);
     const sel = keepSelection.current;
     keepSelection.current = null;
     if (sel && document.activeElement === el) el.setSelectionRange(sel[0], sel[1]);
     // New words show at the bottom, unless the user scrolled up in the box to read.
     else if (dictation.current.on && (document.activeElement !== el || atBottom)) el.scrollTop = el.scrollHeight;
-  }, [text, typing]);
+    // Re-run on a layout change too, so the height fits the field's new width.
+  }, [text, typing, expanded]);
 
   /** From the "Allow microphone" button: a real tap, so the browser can prompt. */
   const allowMic = useCallback(async () => {
@@ -901,7 +934,7 @@ export function VoiceDock({
 
   const composeListening = phase === "listening" && mode === "compose";
   // In the box the mic button and the orb already show it's listening: the
-  // time only shows near the one-minute stop.
+  // time only shows near the one-minute stop. Working on it has its own pill.
   const status =
     phase === "listening"
       ? mode === "hold"
@@ -909,9 +942,7 @@ export function VoiceDock({
         : recorder.elapsed >= LIMIT_WARN_SECONDS
           ? `${mins}:${secs} · stops at 1:00`
           : null
-      : phase === "thinking"
-        ? "working on it"
-        : null;
+      : null;
 
   return (
     <>
@@ -1157,7 +1188,9 @@ export function VoiceDock({
 
             {/*
               The box: a slim field above the orb. A tap on the orb opens it with the mic on
-              (words stream into the text), / opens it to type. Grows with longer text.
+              (words stream into the text), / opens it to type. One line is a pill with the
+              buttons in a row; longer text (or files) makes it a card, the text across the
+              full width and the buttons in a bar below.
             */}
             <AnimatePresence>
               {typing && phase !== "thinking" && (
@@ -1184,7 +1217,7 @@ export function VoiceDock({
                     e.preventDefault();
                     addImages(files);
                   }}
-                  className={`pointer-events-auto surface-z3 ${multiline || draft.images.length > 0 ? "rounded-[18px] max-md:rounded-[22px]" : "rounded-full"} min-h-11 max-md:min-h-12 py-1.5 w-[min(400px,calc(100vw-32px))] max-md:w-full flex flex-col gap-1 pl-1.5 pr-1.5 transition-shadow ${dragOver ? "ring-2 ring-[var(--accent-primary)]" : ""}`}
+                  className={`pointer-events-auto surface-z3 ${expanded ? "rounded-[20px] max-md:rounded-[22px]" : "rounded-full"} min-h-11 max-md:min-h-12 py-1.5 w-[min(400px,calc(100vw-32px))] max-md:w-full flex flex-col gap-1 px-1.5 transition-shadow ${dragOver ? "ring-2 ring-[var(--accent-primary)]" : ""}`}
                   initial={{ opacity: 0, y: 8, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 6, scale: 0.97 }}
@@ -1192,8 +1225,13 @@ export function VoiceDock({
                 >
                   {/* Files ride along in one sideways row at the top; no row at all without them. */}
                   <ImageStrip images={draft.images} onRemove={draft.remove} className="pl-1.5 pr-1 pt-0.5" />
-                  <div className="flex items-end gap-1 max-md:gap-0.5">
+                  {/*
+                    One grid, two arrangements (see .voice-compose in voice.css), so the field is
+                    never remounted and keeps its focus and caret when the box changes shape.
+                  */}
+                  <div className="voice-compose" data-expanded={expanded || undefined}>
                     <button
+                      ref={clipRef}
                       type="button"
                       data-haptic
                       aria-label="Attach files"
@@ -1205,7 +1243,7 @@ export function VoiceDock({
                         picking.current = true;
                         fileInputRef.current?.click();
                       }}
-                      className="w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation transition-colors"
+                      className="voice-compose-clip w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation transition-colors"
                     >
                       <Paperclip className="w-4 h-4 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.6} />
                     </button>
@@ -1253,12 +1291,16 @@ export function VoiceDock({
                       enterKeyHint="send"
                       // 16px on phones: iOS Safari zooms the page into any focused field under 16px.
                       // The hint is smaller (13.5px, 13px on desktop) and stays on one line with an
-                      // ellipsis. The 20px line and py-1.5 stay as is: the grow-with-text math above
-                      // is measured in them; on phones mb-0.5 centres the 32px field on the 36px buttons.
-                      className="flex-1 min-w-0 py-1.5 pl-0.5 max-md:pl-1 max-md:mb-0.5 resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:text-[13.5px] md:placeholder:text-[13px] placeholder:leading-5 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none"
+                      // ellipsis. The 20px line, py-1.5 and px-1.5 stay the same in both layouts: the
+                      // grow-with-text math above is measured in them. In the pill on phones, mb-0.5
+                      // centres the 32px field on the 36px buttons.
+                      className={`voice-compose-text min-w-0 py-1.5 px-1.5 ${expanded ? "" : "max-md:mb-0.5"} resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:text-[13.5px] md:placeholder:text-[13px] placeholder:leading-5 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none`}
                     />
+                    {/* Mic and send keep apart (10px in the pill, 12px in the card), so one is never hit for the other. */}
+                    <div className="voice-compose-actions">
                     {/* The mic: on, it streams your words into the box; off, it keeps them to edit. */}
                     <button
+                      ref={micRef}
                       type="button"
                       data-haptic
                       data-on={voiceInBox || undefined}
@@ -1271,11 +1313,12 @@ export function VoiceDock({
                       onClick={toggleMic}
                       className={`voice-mic relative w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center cursor-pointer touch-manipulation transition-colors ${voiceInBox ? "" : "text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"}`}
                     >
+                      {/* A soft green blob that slowly changes shape and swells a touch with your voice. */}
                       {voiceInBox && !committing && (
                         <motion.span
                           aria-hidden="true"
-                          className="voice-mic-ring"
-                          style={reduceMotion ? undefined : { scale: micRingScale, opacity: micRingOpacity }}
+                          className="voice-mic-blob"
+                          style={reduceMotion ? undefined : ({ "--mic-level": glowLevel } as unknown as React.CSSProperties)}
                         />
                       )}
                       {committing ? (
@@ -1285,6 +1328,7 @@ export function VoiceDock({
                       )}
                     </button>
                     <button
+                      ref={sendRef}
                       type="submit"
                       data-haptic
                       aria-label={draft.uploading ? "Uploading files" : "Send"}
@@ -1298,6 +1342,7 @@ export function VoiceDock({
                         <ArrowUp className="w-4 h-4" strokeWidth={2} />
                       )}
                     </button>
+                    </div>
                   </div>
                 </motion.form>
               )}
@@ -1321,7 +1366,7 @@ export function VoiceDock({
               )}
             </AnimatePresence>
 
-            {/* Status: timer and what will send it, the one-minute stop coming up, or "working on it". */}
+            {/* Status while listening: the timer and what will send it, or the one-minute stop coming up. */}
             <AnimatePresence>
               {status && (
                 <motion.div
@@ -1343,11 +1388,49 @@ export function VoiceDock({
                     title={composeListening ? "Stop listening (Esc). Keeps the text" : "Cancel (Esc)"}
                     className="w-6 h-6 max-md:w-8 max-md:h-8 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation"
                   >
-                    {phase === "thinking" || composeListening ? (
-                      <Square className="w-2.5 h-2.5" strokeWidth={2.25} />
+                    {composeListening ? (
+                      <span aria-hidden="true" className="block w-2 h-2 rounded-[2px] bg-current" />
                     ) : (
                       <X className="w-3.5 h-3.5" strokeWidth={2} />
                     )}
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/*
+              Working on it: a glass pill whose 1px edge catches a slow green sheen, three
+              small bars pulsing, and a round stop button. Esc stops it too.
+            */}
+            <AnimatePresence>
+              {phase === "thinking" && (
+                <motion.div
+                  key="thinking"
+                  className="voice-think surface-z3 pointer-events-auto rounded-full h-10 max-md:h-[42px] pl-3.5 pr-1.5 flex items-center gap-2.5"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 4 }}
+                  transition={SPRING}
+                  role="status"
+                >
+                  <span className="voice-think-bars" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span className="voice-think-text text-[13px] max-md:text-[13.5px] font-medium leading-[18px] tracking-[-0.01em]">
+                    Working on it
+                  </span>
+                  <button
+                    type="button"
+                    data-haptic
+                    onClick={cancel}
+                    onPointerDown={(e) => e.preventDefault()}
+                    aria-label="Stop"
+                    title="Stop (Esc)"
+                    className="voice-think-stop relative w-7 h-7 max-md:w-[30px] max-md:h-[30px] shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-primary)] active:scale-[0.94] transition-[transform,background-color] cursor-pointer touch-manipulation after:absolute after:-inset-[3px] after:content-['']"
+                  >
+                    <span aria-hidden="true" className="block w-2.5 h-2.5 rounded-[2.5px] bg-current" />
                   </button>
                 </motion.div>
               )}
