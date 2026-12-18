@@ -166,39 +166,102 @@ impl Orbit {
             );
         }
         let teams = self.report_teams();
-        if !teams.is_empty() {
-            nav = nav.child(
-                row()
-                    .pl(px(10.))
-                    .h(px(30.))
-                    .mt(px(13.))
-                    .flex_none()
-                    .child(
-                        meta("Teams", p)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.secondary),
-                    ),
-            );
-            nav = nav.child(self.nav_row(
+        let is_super_admin = self.viewer_is_super_admin();
+        let viewer_email = s(&self.data["user"], "email").to_lowercase();
+        let my_team_ids = crate::reports::my_teams(teams, &viewer_email);
+        let (primary_teams, public_others): (Vec<&serde_json::Value>, Vec<&serde_json::Value>) =
+            if is_super_admin {
+                (teams.iter().collect(), Vec::new())
+            } else {
+                let mut mine = Vec::new();
+                let mut pub_others = Vec::new();
+                for t in teams {
+                    let tid = s(t, "id");
+                    if my_team_ids.iter().any(|id| id == &tid) {
+                        mine.push(t);
+                    } else if t["isPublic"] == true {
+                        pub_others.push(t);
+                    }
+                }
+                (mine, pub_others)
+            };
+        let show_teams_heading = if is_super_admin {
+            teams.len() > 1
+        } else {
+            primary_teams.len() >= 2 || (primary_teams.len() == 1 && !public_others.is_empty())
+        };
+        let teams_heading = if !is_super_admin && !public_others.is_empty() {
+            "Your teams"
+        } else {
+            "Teams"
+        };
+
+        nav = nav.child(
+            self.nav_row(
                 "my-work".into(),
                 "My Work".into(),
                 icon("UserCheck", 16., p.blue).into_any_element(),
                 self.my_work_count(),
                 p,
                 cx,
+            )
+            .mt(px(13.)),
+        );
+        if show_teams_heading {
+            nav = nav.child(
+                row()
+                    .pl(px(10.))
+                    .h(px(30.))
+                    .mt(px(8.))
+                    .flex_none()
+                    .child(
+                        meta(teams_heading, p)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.secondary),
+                    ),
+            );
+        }
+        for team in primary_teams {
+            let tid = s(team, "id");
+            let slug = s(team, "slug");
+            let key = if slug.is_empty() { tid.clone() } else { slug };
+            let name = s(team, "name");
+            let tint = p.tint(&s(team, "color"));
+            let dot = div().size(px(10.)).rounded_full().bg(tint);
+            let count = self.active_team_count(&tid);
+            nav = nav.child(self.nav_row(
+                format!("team:{key}"),
+                name,
+                dot.into_any_element(),
+                count,
+                p,
+                cx,
             ));
-            for team in teams {
+        }
+        if !public_others.is_empty() {
+            nav = nav.child(
+                row()
+                    .pl(px(10.))
+                    .h(px(30.))
+                    .mt(px(8.))
+                    .flex_none()
+                    .child(
+                        meta("Public teams", p)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.secondary),
+                    ),
+            );
+            for team in public_others {
                 let tid = s(team, "id");
                 let slug = s(team, "slug");
                 let key = if slug.is_empty() { tid.clone() } else { slug };
                 let name = s(team, "name");
                 let tint = p.tint(&s(team, "color"));
-                let dot = div().size(px(10.)).rounded_full().bg(tint);
                 let count = self.active_team_count(&tid);
                 nav = nav.child(self.nav_row(
                     format!("team:{key}"),
                     name,
-                    dot.into_any_element(),
+                    icon("Globe", 14., tint).into_any_element(),
                     count,
                     p,
                     cx,
@@ -300,6 +363,28 @@ impl Orbit {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| user["email"].as_str().unwrap_or("Orbit"))
             .to_owned();
+        let my_team_names: Vec<String> = teams
+            .iter()
+            .filter(|t| my_team_ids.iter().any(|id| id == &s(t, "id")))
+            .map(|t| s(t, "name"))
+            .collect();
+        let profile_subtitle = if is_super_admin {
+            if my_team_names.is_empty() {
+                "Super admin".to_owned()
+            } else if my_team_names.len() <= 2 {
+                format!("Super admin · {}", my_team_names.join(", "))
+            } else {
+                format!("Super admin · {} +{}", my_team_names[0], my_team_names.len() - 1)
+            }
+        } else if !my_team_names.is_empty() {
+            if my_team_names.len() <= 2 {
+                my_team_names.join(", ")
+            } else {
+                format!("{} +{}", my_team_names[0], my_team_names.len() - 1)
+            }
+        } else {
+            s(user, "email")
+        };
         let theme = match self.prefs["theme"].as_str() {
             Some("light") => "Sun",
             Some("dark") => "Moon",
@@ -350,7 +435,7 @@ impl Orbit {
                                                 div().truncate().line_height(px(15.)).child(label),
                                             )
                                             .child(
-                                                meta(s(user, "email"), p)
+                                                meta(profile_subtitle, p)
                                                     .truncate()
                                                     .text_size(px(11.))
                                                     .line_height(px(14.))
