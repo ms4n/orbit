@@ -85,7 +85,7 @@ export const ReportProjectWorkspaceView = memo(function ReportProjectWorkspaceVi
         <StickyBlurHeader innerClassName="max-w-[1180px]" className="pb-1.5 md:pb-3 md:pt-4">
           <div className="o2-header-row">
             <AccountMenuButton onOpenMenu={board.onOpenMobileMenu} />
-            <h1 className="orbit-view-title truncate">Project</h1>
+            <h1 className="o2-header-title truncate pl-2">Project</h1>
           </div>
         </StickyBlurHeader>
         <div className="py-14 text-center space-y-3">
@@ -104,9 +104,10 @@ export const ReportProjectWorkspaceView = memo(function ReportProjectWorkspaceVi
 
   const team = project.teamId ? board.teams.find((t) => t.id === project.teamId) : undefined;
   const title = (
-    <div className="min-w-0 flex items-center gap-2 pl-1">
-      <span aria-hidden className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: cssColor(project.color) }} />
-      <h1 className="min-w-0 truncate text-[17px] md:text-[18px] font-semibold tracking-[-0.015em]">{project.name}</h1>
+    <div className="min-w-0 flex items-center gap-2 pl-2">
+      {/* Same 8px dot, gap and inset as the Board's team switcher, so the name never moves. */}
+      <span aria-hidden className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(project.color) }} />
+      <h1 className="min-w-0 truncate o2-header-title">{project.name}</h1>
       {team && (
         <span className="max-sm:hidden shrink-0 inline-flex items-center gap-1.5 orbit-meta text-[var(--text-tertiary)]" title={`Team: ${team.name}`}>
           <TeamDot color={team.color} className="w-1.5 h-1.5" />

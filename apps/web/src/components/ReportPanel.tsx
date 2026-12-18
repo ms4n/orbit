@@ -373,7 +373,7 @@ function TargetOptions({ value, onPick }: { value: string | null; onPick: (targe
                 submit();
               }
             }}
-            className="flex-1 min-w-0 bg-transparent text-[13px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+            className="flex-1 min-w-0 bg-transparent text-[13px] max-md:text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
           />
           {custom && text.trim() === custom && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" strokeWidth={1.75} />}
         </div>
@@ -423,7 +423,7 @@ function NewProjectRow({ onCreate }: { onCreate: (name: string) => Promise<void>
           maxLength={80}
           placeholder="New project"
           aria-label="New project name"
-          className="flex-1 min-w-0 bg-transparent text-[13px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+          className="flex-1 min-w-0 bg-transparent text-[13px] max-md:text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
         />
       </div>
       {error && <p className="px-2.5 pb-1 orbit-meta text-[var(--p1-urgent)]">{error}</p>}

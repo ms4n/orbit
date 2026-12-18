@@ -280,7 +280,8 @@ export function NewReportDialog({
   const label = type ? REPORT_TYPE_LABELS[type].one : "Report";
   return (
     <SpotlightDialog open={!!openType} onOpenChange={(next) => !next && onClose()} title={`New ${label.toLowerCase()}`}>
-      <div className="px-4 pt-4 pb-3 space-y-2 max-md:px-5 max-md:pt-5 max-md:space-y-3">
+      {/* Phones: the fields scroll and the footer stays pinned above the keyboard. */}
+      <div className="px-4 pt-4 pb-3 space-y-2 max-md:px-5 max-md:pt-1 max-md:space-y-3 max-md:min-h-0 max-md:overflow-y-auto max-md:overscroll-contain">
         {(options || teamPicker) && type && (
           <div className="flex flex-wrap items-center gap-2 pb-1">
             {options && (
@@ -360,7 +361,7 @@ export function NewReportDialog({
           }}
           rows={4}
           placeholder="Details in markdown (optional). You can add screenshots after saving."
-          className="w-full resize-none bg-transparent text-[13.5px] leading-[20px] max-md:text-[16px] max-md:leading-[23px] text-[var(--text-secondary)] placeholder:text-[var(--text-tertiary)] outline-none"
+          className="w-full resize-none bg-transparent text-[13.5px] leading-[20px] max-md:text-[14px] max-md:leading-[21px] text-[var(--text-secondary)] placeholder:text-[var(--text-tertiary)] outline-none"
         />
         {review && (
           <p aria-live="polite" className="orbit-meta text-[var(--text-tertiary)]">
@@ -402,7 +403,7 @@ export function NewReportDialog({
       </div>
 
       <div
-        className="flex items-center justify-between gap-3 px-4 py-2.5 max-md:px-4 max-md:py-3 orbit-meta text-[var(--text-secondary)]"
+        className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 max-md:px-4 max-md:py-3 orbit-meta text-[var(--text-secondary)]"
         style={{ borderTop: "1px solid var(--border-hairline)" }}
       >
         <div className="flex flex-1 items-center gap-3 max-md:gap-2 min-w-0">

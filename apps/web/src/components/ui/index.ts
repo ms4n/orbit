@@ -5,7 +5,7 @@ export { Badge, ProjectDot, Kbd, type BadgeProps, type BadgeTone } from "./Badge
 export { Input, Textarea, Select, FieldLabel } from "./Input";
 export { ProgressiveBlurBackdrop } from "./ProgressiveBlur";
 export { TaskSheet, StickyBlurHeader, SectionHeader, FloatingPanel } from "./Surface";
-export { SpotlightDialog, type SpotlightDialogProps } from "./SpotlightDialog";
+export { SpotlightDialog, SpotlightClose, type SpotlightDialogProps } from "./SpotlightDialog";
 export { Popover, PopoverTrigger, PopoverContent } from "./Popover";
 export { ProgressRing } from "./ProgressRing";
 export { BottomSheet } from "./BottomSheet";

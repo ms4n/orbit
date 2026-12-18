@@ -54,7 +54,7 @@ export interface PageTabsProps {
 }
 
 const notesField =
-  "w-full resize-none px-2 py-1.5 max-md:px-3 max-md:py-2 rounded-[7px] max-md:rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12.5px] leading-[18px] max-md:text-[16px] max-md:leading-[22px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none disabled:opacity-60";
+  "w-full resize-none px-2 py-1.5 max-md:px-3 max-md:py-2 rounded-[7px] max-md:rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12.5px] leading-[18px] max-md:text-[14px] max-md:leading-[20px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none disabled:opacity-60";
 
 /**
  * The add-a-tab state both layouts share: the name, optional notes, and a
@@ -142,9 +142,9 @@ function MoveRow({
 
 type SheetStep = { kind: "list" } | { kind: "tab"; id: string } | { kind: "add" };
 
-/** The phone sheet's text field (rename, new tab name): 16px so iOS doesn't zoom in. */
+/** The phone sheet's text field (rename, new tab name). */
 const sheetField =
-  "w-full h-10 px-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none disabled:opacity-60";
+  "w-full h-10 px-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none disabled:opacity-60";
 
 /**
  * Phones: a chip that opens a bottom sheet, one step at a time. The list
@@ -542,7 +542,7 @@ function PageTabRow({
                         setMenuFor(null);
                       }
                     }}
-                    className="w-full px-2 py-1.5 max-md:h-10 max-md:px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[13px] max-md:text-[16px] text-[var(--text-primary)] outline-none"
+                    className="w-full px-2 py-1.5 max-md:h-10 max-md:px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[13px] max-md:text-[14px] text-[var(--text-primary)] outline-none"
                   />
                 )}
                 {renderSettings?.(t, false)}
@@ -620,7 +620,7 @@ function PageTabRow({
               }
             }}
             onBlur={blurAdd}
-            className="h-7 max-md:h-9 w-[140px] max-md:w-[168px] px-2 max-md:px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+            className="h-7 max-md:h-9 w-[140px] max-md:w-[168px] px-2 max-md:px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[12px] max-md:text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
           />
         ) : (
           canAdd && (

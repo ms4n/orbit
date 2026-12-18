@@ -285,7 +285,7 @@ function CommentItem({
                 setEditing(null);
               }
             }}
-            className="w-full resize-y px-2.5 py-1.5 rounded-[10px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[13.5px] max-md:text-[16px] leading-5 text-[var(--text-primary)] outline-none disabled:opacity-60"
+            className="w-full resize-y px-2.5 py-1.5 rounded-[10px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[13.5px] max-md:text-[14px] leading-5 text-[var(--text-primary)] outline-none disabled:opacity-60"
           />
           <div className="flex justify-end gap-1.5">
             <button type="button" disabled={busy} onClick={() => setEditing(null)} className={quietAction}>
@@ -444,13 +444,13 @@ function CommentComposer({
               e.preventDefault();
               void submit();
             }}
-            // The text is 16px on phones, so iOS Safari never zooms into the field; the
-            // hint is smaller and stays on one line. Its 20px line and the padding keep it
-            // centred on the attach and Send buttons (36px on phones, 32px otherwise).
+            // 14px on phones like the body text (index.html stops iOS zooming into the field);
+            // the hint takes the same size and stays on one line. Its 20px line and the padding
+            // keep it centred on the attach and Send buttons (36px on phones, 32px otherwise).
             className={cn(
               "flex-1 min-w-0 px-0.5 resize-none bg-transparent leading-5 text-[var(--text-primary)] outline-none disabled:opacity-60",
-              "placeholder:text-[var(--text-tertiary)] placeholder:text-[13.5px] md:placeholder:text-[13px] placeholder:leading-5 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis",
-              compact ? "py-2 text-[16px]" : "py-1.5 text-[13.5px] max-md:text-[16px]"
+              "placeholder:text-[var(--text-tertiary)] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis",
+              compact ? "py-2 text-[14px]" : "py-1.5 text-[13.5px] max-md:text-[14px]"
             )}
           />
           <button

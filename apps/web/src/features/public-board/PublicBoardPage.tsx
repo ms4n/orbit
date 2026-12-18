@@ -229,7 +229,7 @@ export function PublicBoard({ embedded = false, leading }: { embedded?: boolean;
                     allLabel="All teams"
                   />
                 ) : (
-                  <h1 className="orbit-view-title truncate">In the Works</h1>
+                  <h1 className="o2-header-title truncate pl-2">In the Works</h1>
                 )}
               </div>
               <PublicFilterButton

@@ -71,7 +71,7 @@ export function ProjectMenu({
               onOpenChange(false);
             }
           }}
-          className="w-full px-2 py-1.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[13px] text-[var(--text-primary)] outline-none"
+          className="w-full px-2 py-1.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--border-strong)] text-[13px] max-md:text-[13.5px] text-[var(--text-primary)] outline-none"
         />
 
         <div>

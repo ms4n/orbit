@@ -1296,12 +1296,12 @@ export function VoiceDock({
                       placeholder={voiceInBox ? "listening…" : (placeholder ?? "tell orbit what to do")}
                       aria-label="Type a command"
                       enterKeyHint="send"
-                      // 16px on phones: iOS Safari zooms the page into any focused field under 16px.
-                      // The hint is smaller (13.5px, 13px on desktop) and stays on one line with an
-                      // ellipsis. The 20px line, py-1.5 and px-1.5 stay the same in both layouts: the
+                      // 14px like the body text (index.html stops iOS zooming into the field). The hint
+                      // takes the same size and stays on one line with an ellipsis. The 20px line,
+                      // py-1.5 and px-1.5 stay the same in both layouts: the
                       // grow-with-text math above is measured in them. In the pill on phones, mb-0.5
                       // centres the 32px field on the 36px buttons.
-                      className={`voice-compose-text min-w-0 py-1.5 px-1.5 ${expanded ? "" : "max-md:mb-0.5"} resize-none bg-transparent text-[14px] max-md:text-[16px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:text-[13.5px] md:placeholder:text-[13px] placeholder:leading-5 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none`}
+                      className={`voice-compose-text min-w-0 py-1.5 px-1.5 ${expanded ? "" : "max-md:mb-0.5"} resize-none bg-transparent text-[14px] leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis outline-none`}
                     />
                     {/* Mic and send keep apart (10px in the pill, 12px in the card), so one is never hit for the other. */}
                     <div className="voice-compose-actions">

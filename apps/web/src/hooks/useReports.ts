@@ -333,7 +333,11 @@ export function useReports(enabled = true) {
     mutationFn: ({ id, data }: { id: string; data: Parameters<typeof reportsApi.updateTeam>[1] }) =>
       serial(`team:${id}`, () => {
         const current = qc.getQueryData<ReportsPayload>(REPORTS_KEY)?.teams?.find((t) => t.id === id);
-        return reportsApi.updateTeam(id, current && data.members !== undefined ? { ...data, members: current.members } : data);
+        return reportsApi.updateTeam(id, {
+          ...data,
+          ...(current && data.members !== undefined ? { members: current.members } : {}),
+          ...(current && data.leads !== undefined ? { leads: current.leads } : {}),
+        });
       }),
     onMutate: async ({ id, data }) => ({
       prev: patchCache((d) => ({ ...d, teams: (d.teams ?? []).map((t) => (t.id === id ? { ...t, ...data } : t)) })),
