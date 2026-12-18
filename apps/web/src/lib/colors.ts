@@ -1,5 +1,5 @@
 /**
- * Orbit identification palette — Apple system colors.
+ * Orbit identification palette: Apple system colors.
  *
  * Projects persist `color` as a hex string (the light variant below). The UI
  * maps a stored hex back to its palette entry and paints it through the

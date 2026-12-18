@@ -1,8 +1,9 @@
 import type { BulkUpdateTasksInput } from "@orbit/shared";
 import { api } from "../../lib/api";
-import type { AssistantAction, TaskUndoFields } from "./api";
+import { isWorkspaceAction, type AssistantAction, type TaskUndoFields } from "./api";
 
-type TaskAction = Exclude<AssistantAction, { reportId: string }>;
+/** Task changes: everything but reports, teams and report projects. */
+type TaskAction = Exclude<AssistantAction, { reportId: string } | { id: string }>;
 
 /** One step back for one action, or null when the app can't undo it. */
 function undoStep(a: TaskAction): (() => Promise<unknown>) | null {
@@ -79,7 +80,7 @@ function label(a: TaskAction): string {
  */
 export function assistantUndo(actions: AssistantAction[]): { label: string; undo: () => Promise<void> } | null {
   const steps = actions
-    .filter((a): a is TaskAction => !("reportId" in a))
+    .filter((a): a is TaskAction => !isWorkspaceAction(a))
     .map((a) => ({ a, step: undoStep(a) }))
     .filter((x): x is { a: TaskAction; step: () => Promise<unknown> } => x.step !== null);
   if (steps.length === 0) return null;

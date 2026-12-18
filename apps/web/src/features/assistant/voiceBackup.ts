@@ -25,6 +25,8 @@ export interface SavedClip {
   account?: string;
   /** The report it was recorded about (attached in the dock), so a retry keeps it. */
   reportId?: string;
+  /** The team workspace on screen when it was recorded (Orbit 2.0). */
+  activeTeam?: string;
 }
 
 const DB_NAME = "orbit-voice";

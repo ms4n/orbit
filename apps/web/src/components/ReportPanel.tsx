@@ -20,6 +20,7 @@ import {
 } from "@orbit/shared";
 import { REPORTS_KEY } from "../hooks/useReports";
 import { NotesEditor } from "./editor/NotesEditor";
+import { MarkdownView } from "./editor/MarkdownView";
 import { Button, FloatingPanel, Popover, PopoverContent, PopoverTrigger, ProgressiveBlurBackdrop, cn } from "./ui";
 import {
   CalendarDays,
@@ -32,6 +33,7 @@ import {
   GlobeOff,
   HelpCircle,
   Link,
+  Lock,
   Pencil,
   Pin,
   PinOff,
@@ -81,6 +83,11 @@ interface ReportPanelProps {
   onAskAI?: (report: Report) => void;
   /** Switches to this tab once the report has it (after the assistant adds or edits one); bump seq to repeat. */
   focusPage?: { reportId: string; pageId: string; seq: number } | null;
+  /**
+   * A cross-team public item (not in the viewer's team, not theirs): it can be
+   * read and commented on, never edited or deleted. The server enforces it too.
+   */
+  readOnly?: boolean;
   onClose: () => void;
 }
 
@@ -109,7 +116,7 @@ export function PublicToggle({ on, onToggle, title, label }: { on: boolean; onTo
       onClick={onToggle}
       className={cn(pillToggle, on && pillOn)}
     >
-      <Globe className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+      <Globe className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
       <span>{on ? "Public" : "Private"}</span>
     </button>
   );
@@ -126,7 +133,7 @@ function PublicIconToggle({ on, onToggle, blocked }: { on: boolean; onToggle: ()
       <Popover>
         <PopoverTrigger asChild>
           <Button variant="ghost" size="touch" aria-disabled aria-label="Private" title={blocked} className="opacity-40">
-            <GlobeOff className="w-5 h-5" strokeWidth={1.5} />
+            <GlobeOff className="w-[18px] h-[18px]" strokeWidth={1.75} />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" collisionPadding={16} className="max-w-[240px] orbit-meta text-[var(--text-secondary)]">
@@ -148,7 +155,7 @@ function PublicIconToggle({ on, onToggle, blocked }: { on: boolean; onToggle: ()
       onClick={onToggle}
       className={on ? "!text-[var(--accent-primary)] bg-[var(--accent-soft)]" : undefined}
     >
-      {on ? <Globe className="w-5 h-5" strokeWidth={1.5} /> : <GlobeOff className="w-5 h-5" strokeWidth={1.5} />}
+      {on ? <Globe className="w-[18px] h-[18px]" strokeWidth={1.75} /> : <GlobeOff className="w-[18px] h-[18px]" strokeWidth={1.75} />}
     </Button>
   );
 }
@@ -179,7 +186,7 @@ function Picker({
       <PopoverTrigger asChild>
         <button type="button" data-haptic aria-label={label} title={title ?? label} className={pill}>
           {trigger}
-          <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
+          <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
         </button>
       </PopoverTrigger>
       <PopoverContent className="p-1.5 max-w-[calc(100vw-2rem)]" align="start" collisionPadding={16}>
@@ -247,12 +254,12 @@ function TabSettings({
     <div className="space-y-0.5">
       {!pinned && (
         <button type="button" className={row} onClick={() => void run(() => onPin(isPage ? tab.id : null))}>
-          <Pin className={icon} strokeWidth={1.5} /> Pin as readme
+          <Pin className={icon} strokeWidth={1.75} /> Pin as readme
         </button>
       )}
       {pinned && isPage && (
         <button type="button" className={row} onClick={() => void run(() => onPin(null))}>
-          <PinOff className={icon} strokeWidth={1.5} /> Unpin
+          <PinOff className={icon} strokeWidth={1.75} /> Unpin
         </button>
       )}
       {isPage &&
@@ -270,9 +277,9 @@ function TabSettings({
                 onClick={() => void run(() => onSetPublic(tab.id, !tab.isPublic))}
               >
                 {tab.isPublic ? (
-                  <Globe className={cn(icon, "text-[var(--accent-primary)]")} strokeWidth={1.5} />
+                  <Globe className={cn(icon, "text-[var(--accent-primary)]")} strokeWidth={1.75} />
                 ) : (
-                  <GlobeOff className={icon} strokeWidth={1.5} />
+                  <GlobeOff className={icon} strokeWidth={1.75} />
                 )}
                 <span className="flex-1">{tab.isPublic ? "Public on In the Works" : "Private"}</span>
               </button>
@@ -301,10 +308,10 @@ function TabSettings({
 function TabMarks({ tab, pinnedId, shown, children }: { tab: Tab; pinnedId: string | null; shown: boolean; children: ReactNode }) {
   return (
     <>
-      {tab.id === pinnedId && <Pin className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="Pinned" />}
+      {tab.id === pinnedId && <Pin className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="Pinned" />}
       {children}
       {shown && tab.isPublic && (
-        <Globe className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="On In the Works" />
+        <Globe className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="On In the Works" />
       )}
     </>
   );
@@ -324,7 +331,7 @@ function NeedsInfoToggle({ on, onToggle }: { on: boolean; onToggle: () => void }
       className={cn(pillToggle, on && "!border-transparent")}
       style={on ? NEEDS_INFO_STYLE : undefined}
     >
-      <HelpCircle className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+      <HelpCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
       <span>Needs info</span>
     </button>
   );
@@ -347,12 +354,12 @@ function TargetOptions({ value, onPick }: { value: string | null; onPick: (targe
       {presets.map((t) => (
         <button key={t} type="button" className={option} onClick={() => onPick(t)}>
           <span className="flex-1">{t}</span>
-          {t === value && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+          {t === value && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={1.75} />}
         </button>
       ))}
       <div className="mt-1 pt-1 border-t border-[var(--border-hairline)]">
         <div className="flex items-center gap-2 h-8 px-2.5 max-md:h-[42px] max-md:px-3 max-md:gap-2.5">
-          <Pencil className="w-3.5 h-3.5 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.5} />
+          <Pencil className="w-3.5 h-3.5 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.75} />
           <input
             value={text}
             maxLength={TARGET_MAX}
@@ -368,7 +375,7 @@ function TargetOptions({ value, onPick }: { value: string | null; onPick: (targe
             }}
             className="flex-1 min-w-0 bg-transparent text-[13px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
           />
-          {custom && text.trim() === custom && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" strokeWidth={2} />}
+          {custom && text.trim() === custom && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" strokeWidth={1.75} />}
         </div>
       </div>
       {value && (
@@ -487,7 +494,7 @@ function SaveIndicator({
           {state === "saving" && <span className="truncate">Saving…</span>}
           {state === "saved" && (
             <>
-              <Check className="w-3 h-3 shrink-0" strokeWidth={2} />
+              <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
               <span className="truncate">Saved</span>
             </>
           )}
@@ -521,7 +528,7 @@ function TidyLine({ note, onUndo }: { note: TidyNote | undefined; onUndo: () => 
   if (!note) return null;
   return (
     <p aria-live="polite" className="flex items-center gap-1.5 orbit-meta text-[var(--text-tertiary)]">
-      <Sparkles className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+      <Sparkles className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
       {note.kind === "tidied" ? (
         <>
           Tidied by AI ·
@@ -559,6 +566,7 @@ export function ReportPanel({
   onTogglePin,
   onAskAI,
   focusPage,
+  readOnly = false,
   onClose,
 }: ReportPanelProps) {
   const [title, setTitle] = useState(report.title);
@@ -650,6 +658,7 @@ export function ReportPanel({
   const actionSize = sheet ? "touch" : "icon";
   const actionIcon = sheet ? "w-5 h-5" : "w-4 h-4";
   const update = (data: UpdateReportInput) => {
+    if (readOnly) return;
     haptic("light");
     onUpdate(report.id, data);
   };
@@ -769,6 +778,15 @@ export function ReportPanel({
                 <span className="truncate">{REPORT_TYPE_LABELS[report.type].one}</span>
               </>
             )}
+            {readOnly && (
+              <span
+                className="shrink-0 inline-flex items-center gap-1 h-[var(--ctrl-chip-h)] max-md:h-6 px-2 rounded-full bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-secondary)] whitespace-nowrap"
+                title="This item belongs to another team's public workspace. You can read it and comment, but not edit it."
+              >
+                <Lock style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} aria-hidden />
+                Read-only · Public team
+              </span>
+            )}
             <SaveIndicator busy={saveBusy} failed={failedEdits} onRetry={retrySaves} touch={sheet} />
           </div>
           <div className={cn("shrink-0 flex items-center", sheet ? "gap-0" : "gap-1")}>
@@ -780,17 +798,17 @@ export function ReportPanel({
                 aria-label="Ask AI about this report"
                 title="Ask AI: update or add to this report"
               >
-                <Sparkles className={actionIcon} strokeWidth={1.5} />
+                <Sparkles className={actionIcon} strokeWidth={1.75} />
               </Button>
             )}
             <Button variant="ghost" size={actionSize} onClick={copy} aria-label="Copy as markdown" title="Copy as markdown">
-              {copied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Copy className={actionIcon} strokeWidth={1.5} />}
+              {copied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Copy className={actionIcon} strokeWidth={1.75} />}
             </Button>
             {sheet ? (
               // Phones: a link to copy only while there is one; the globe toggle beside Delete says why not.
               onInTheWorks && (
                 <Button variant="ghost" size={actionSize} onClick={copyLink} aria-label="Copy public link" title="Copy public link">
-                  {linkCopied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Link className={actionIcon} strokeWidth={1.5} />}
+                  {linkCopied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Link className={actionIcon} strokeWidth={1.75} />}
                 </Button>
               )
             ) : (
@@ -808,7 +826,7 @@ export function ReportPanel({
               }
             >
               <Button variant="ghost" size={actionSize} onClick={copyLink} disabled={!onInTheWorks} aria-label="Copy public link">
-                {linkCopied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Globe className={actionIcon} strokeWidth={1.5} />}
+                {linkCopied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Globe className={actionIcon} strokeWidth={1.75} />}
               </Button>
             </span>
             )}
@@ -826,10 +844,10 @@ export function ReportPanel({
               {madeTask ? (
                 <CheckCircle2 className={cn(actionIcon, "text-[var(--status-success)]")} strokeWidth={1.75} />
               ) : (
-                <Plus className={actionIcon} strokeWidth={1.5} />
+                <Plus className={actionIcon} strokeWidth={1.75} />
               )}
             </Button>
-            {sheet && (
+            {sheet && !readOnly && (
               <PublicIconToggle
                 on={onInTheWorks}
                 onToggle={() => update({ hiddenFromPublic: !report.hiddenFromPublic })}
@@ -844,7 +862,7 @@ export function ReportPanel({
                 }
               />
             )}
-            {confirmDelete ? (
+            {readOnly ? null : confirmDelete ? (
               <Button
                 variant="danger"
                 size="sm"
@@ -859,7 +877,7 @@ export function ReportPanel({
               </Button>
             ) : (
               <Button variant="danger" size={actionSize} onClick={() => setConfirmDelete(true)} aria-label="Delete report" title="Delete">
-                <Trash2 className={actionIcon} strokeWidth={1.5} />
+                <Trash2 className={actionIcon} strokeWidth={1.75} />
               </Button>
             )}
             {onTogglePin && (
@@ -872,11 +890,11 @@ export function ReportPanel({
                 title={pinned ? "Pinned: only the X closes it. Click to unpin." : "Pin open, so Escape or a click outside won't close it"}
                 className={pinned ? "!text-[var(--accent-primary)] bg-[var(--accent-soft)]" : undefined}
               >
-                {pinned ? <PinOff className={actionIcon} strokeWidth={1.5} /> : <Pin className={actionIcon} strokeWidth={1.5} />}
+                {pinned ? <PinOff className={actionIcon} strokeWidth={1.75} /> : <Pin className={actionIcon} strokeWidth={1.75} />}
               </Button>
             )}
             <Button variant="ghost" size={actionSize} onClick={onClose} aria-label="Close">
-              <X className={actionIcon} strokeWidth={1.5} />
+              <X className={actionIcon} strokeWidth={1.75} />
             </Button>
           </div>
         </div>
@@ -893,7 +911,10 @@ export function ReportPanel({
         <textarea
           value={title}
           rows={1}
+          readOnly={readOnly}
+          aria-readonly={readOnly || undefined}
           onChange={(e) => {
+            if (readOnly) return;
             forgetTidy(tidyKey.report(report.id));
             setTitle(e.target.value);
             draft.current.title = e.target.value;
@@ -932,12 +953,14 @@ export function ReportPanel({
                 type="button"
                 role="radio"
                 aria-checked={on}
+                disabled={readOnly}
                 onClick={() => !on && update({ status: s })}
                 className={cn(
                   "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-9 px-2.5 max-md:px-3.5 rounded-full text-[12.5px] max-md:text-[13.5px] font-medium leading-none cursor-pointer touch-manipulation max-md:active:scale-[0.97] transition-[color,background-color,transform] duration-150 select-none",
                   on
                     ? "bg-[var(--text-primary)] text-[var(--bg-canvas)]"
-                    : "bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    : "bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                  readOnly && "cursor-default disabled:opacity-60 disabled:hover:text-[var(--text-secondary)]"
                 )}
               >
                 {REPORT_STATUS_LABELS[s]}
@@ -947,8 +970,11 @@ export function ReportPanel({
         </div>
         )}
 
-        {/* Project, priority, owners */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* Project, priority, owners. Read-only: the fieldset disables every picker at once. */}
+        <fieldset
+          disabled={readOnly}
+          className={cn("m-0 p-0 border-0 min-w-0 flex flex-wrap items-center gap-1.5", readOnly && "[&_button]:cursor-default [&_button]:opacity-80")}
+        >
           {sheet && (
             <Picker label="Stage" width={190} trigger={<span className="text-[var(--text-primary)]">{REPORT_STATUS_LABELS[report.status]}</span>}>
               {(close) =>
@@ -965,7 +991,7 @@ export function ReportPanel({
                     }}
                   >
                     <span className="flex-1">{REPORT_STATUS_LABELS[st]}</span>
-                    {st === report.status && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                    {st === report.status && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={1.75} />}
                   </button>
                 ))
               }
@@ -979,7 +1005,7 @@ export function ReportPanel({
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: project ? cssColor(project.color) : "var(--border-strong)" }} />
                 <span className="max-w-[140px] truncate">{project?.name ?? "No project"}</span>
                 {reportProjects.length > 1 && <span className="tabular-nums text-[var(--text-tertiary)]">+{reportProjects.length - 1}</span>}
-                {anyPublic && <Globe className="w-3 h-3 opacity-70" strokeWidth={1.75} aria-label="Public" />}
+                {anyPublic && <Globe className="w-3.5 h-3.5 opacity-70" strokeWidth={1.75} aria-label="Public" />}
               </>
             }
           >
@@ -999,8 +1025,8 @@ export function ReportPanel({
                     >
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(p.color) }} />
                       <span className="flex-1 truncate">{p.name}</span>
-                      {p.isPublic && <Globe className="w-3 h-3 text-[var(--text-tertiary)]" strokeWidth={1.75} />}
-                      {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                      {p.isPublic && <Globe className="w-3.5 h-3.5 text-[var(--text-tertiary)]" strokeWidth={1.75} />}
+                      {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={1.75} />}
                     </button>
                   );
                 })}
@@ -1022,7 +1048,7 @@ export function ReportPanel({
               trigger={
                 reportTeams.length > 0 ? (
                   <>
-                    <Users className="w-3 h-3 shrink-0" strokeWidth={1.75} style={{ color: cssColor(reportTeams[0]!.color) }} />
+                    <Users className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} style={{ color: cssColor(reportTeams[0]!.color) }} />
                     {/* Phones: the team's colour and a count, so a tagged report adds no row of chips. */}
                     {!sheet && <span className="max-w-[140px] truncate text-[var(--text-primary)]">{reportTeams[0]!.name}</span>}
                     {(reportTeams.length > 1 || sheet) && (
@@ -1033,7 +1059,7 @@ export function ReportPanel({
                   </>
                 ) : (
                   <>
-                    <Users className="w-3 h-3 shrink-0" strokeWidth={1.75} style={{ color: "var(--text-tertiary)" }} />
+                    <Users className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} style={{ color: "var(--text-tertiary)" }} />
                     {/* Phones: an unset picker is just its icon, so the chips fit two rows. */}
                     {!sheet && <span>Team</span>}
                   </>
@@ -1054,7 +1080,7 @@ export function ReportPanel({
                     >
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(t.color) }} />
                       <span className="flex-1 truncate">{t.name}</span>
-                      {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                      {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={1.75} />}
                     </button>
                   );
                 })
@@ -1067,7 +1093,7 @@ export function ReportPanel({
             width={170}
             trigger={
               <>
-                <Flag className="w-3 h-3 shrink-0" strokeWidth={1.75} style={{ color: report.priority ? PRIORITY_COLOR[report.priority] : undefined }} />
+                <Flag className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} style={{ color: report.priority ? PRIORITY_COLOR[report.priority] : undefined }} />
                 {/* Phones: an unset picker is just its icon, so the chips fit two rows. */}
                 {(report.priority || !sheet) && <span className="capitalize">{report.priority ?? "No priority"}</span>}
               </>
@@ -1086,7 +1112,7 @@ export function ReportPanel({
                 >
                   <Flag className="w-3.5 h-3.5" strokeWidth={1.75} style={{ color: p ? PRIORITY_COLOR[p] : "var(--text-tertiary)" }} />
                   <span className="flex-1 capitalize">{p ?? "No priority"}</span>
-                  {p === report.priority && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                  {p === report.priority && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={1.75} />}
                 </button>
               ))
             }
@@ -1132,7 +1158,7 @@ export function ReportPanel({
                       <span className="block truncate">{u.name || u.email.split("@")[0]}</span>
                       <span className="block truncate orbit-meta text-[var(--text-tertiary)]">{u.email}</span>
                     </span>
-                    {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={2} />}
+                    {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={1.75} />}
                   </button>
                 );
               })
@@ -1146,7 +1172,7 @@ export function ReportPanel({
             trigger={
               <>
                 <CalendarDays
-                  className="w-3 h-3 shrink-0"
+                  className="w-3.5 h-3.5 shrink-0"
                   strokeWidth={1.75}
                   style={{ color: report.target ? undefined : "var(--text-tertiary)" }}
                 />
@@ -1171,7 +1197,7 @@ export function ReportPanel({
 
           <NeedsInfoToggle on={!!report.needsInfo} onToggle={() => update({ needsInfo: !report.needsInfo })} />
 
-          {!sheet && anyPublic && (
+          {!sheet && anyPublic && !readOnly && (
             <PublicToggle
               on={!report.hiddenFromPublic}
               onToggle={() => update({ hiddenFromPublic: !report.hiddenFromPublic })}
@@ -1179,7 +1205,7 @@ export function ReportPanel({
               title={`${report.hiddenFromPublic ? "Hidden from In the Works" : "Shown on In the Works"}. Owners and emails always stay private.`}
             />
           )}
-        </div>
+        </fieldset>
 
 
         {meta && <p className="orbit-meta text-[var(--text-tertiary)]">{meta}</p>}
@@ -1192,6 +1218,7 @@ export function ReportPanel({
             <div className="min-w-0 flex-1">
               <PageTabs
                 dropdown={sheet}
+                readOnly={readOnly}
                 tabs={orderTabs(pages, pinnedId)}
                 mainId={OVERVIEW}
                 active={tab}
@@ -1243,8 +1270,14 @@ export function ReportPanel({
           </div>
           {/* The notes stay mounted while comments show, so nothing typed is dropped and the caret comes back. */}
           <div hidden={sheet && pane === "comments"} className="space-y-2">
-            <TidyLine note={tidyNote} onUndo={undoTidy} />
-            {page ? (
+            {!readOnly && <TidyLine note={tidyNote} onUndo={undoTidy} />}
+            {readOnly ? (
+              (page ? page.body : report.body).trim() ? (
+                <MarkdownView key={`${report.id}:${page?.id ?? "overview"}`} markdown={page ? page.body : report.body} users={users} />
+              ) : (
+                <p className="orbit-meta text-[var(--text-tertiary)]">Nothing written here yet.</p>
+              )
+            ) : page ? (
               <NotesEditor
                 key={`${report.id}:${page.id}`}
                 value={page.body}

@@ -3,6 +3,7 @@ import { Command } from "cmdk";
 import {
   Bug,
   Calendar,
+  Columns3,
   CheckCircle2,
   Circle,
   Clock,
@@ -12,6 +13,7 @@ import {
   Inbox,
   Layers,
   Lightbulb,
+  ListChecks,
   Loader2,
   Moon,
   Plus,
@@ -39,7 +41,9 @@ import {
 import { api } from "../lib/api";
 import { reportsApi } from "../lib/reportsApi";
 import { Badge, Kbd, ProjectDot, SpotlightDialog, type BadgeTone } from "./ui";
-import type { ActiveRoute } from "./Sidebar";
+import type { ActiveRoute, TeamNavItem } from "./Sidebar";
+import { TYPE_META } from "./reportTypeMeta";
+import { TeamDot } from "./TeamSwitcher";
 import { cssColor, paletteVar, type PaletteKey } from "../lib/colors";
 import {
   STRONG_MATCH,
@@ -73,21 +77,23 @@ const SEMANTIC_BACKOFF_MS = 60_000;
 /** Fewer strong local report hits than this and semantic search runs by itself. */
 const SEMANTIC_STRONG_ENOUGH = 3;
 
-const LIMITS = { projects: 6, reports: 8, tasks: 8, nav: 8, actions: 6 } as const;
+const LIMITS = { projects: 6, reports: 8, tasks: 8, nav: 8, actions: 7, teams: 6 } as const;
 
 const STATUS_TONE: Record<ReportStatus, BadgeTone> = { new: "accent", in_progress: "waiting", done: "success" };
-const TYPE_ICON: Record<ReportType, { icon: IconComponent; tint: PaletteKey }> = {
-  bug: { icon: Bug, tint: "red" },
-  feature: { icon: Lightbulb, tint: "yellow" },
-};
+const TYPE_ICON: Record<ReportType, { icon: IconComponent; tint: PaletteKey }> = TYPE_META;
 
 interface CommandPaletteProps {
   open: boolean;
   tasks: Task[];
   projects: Project[];
   savedViews: SavedView[];
-  /** Every report (bugs and features), for #number, title, body and tab search. */
+  /** Every item (bugs, features and work items), for #number, title, body and tab search. */
   reports: Report[];
+  /** Visible team workspaces, for "Switch to <Team>". */
+  teams?: TeamNavItem[];
+  /** The board's workspace now (a team key or "all"). */
+  activeTeam?: string;
+  onSwitchTeam?: (key: string) => void;
   /** Report projects, best first (the sidebar's ranking). */
   reportProjects: ReportProject[];
   reportActivity: ReadonlyMap<string, ProjectActivity>;
@@ -131,8 +137,8 @@ const NAV: NavEntry[] = [
   { key: "upcoming", label: "Upcoming", keywords: "scheduled later calendar future", icon: Calendar, tint: "red", route: { kind: "upcoming" } },
   { key: "waiting", label: "Waiting", keywords: "blocked waiting on others", icon: Clock, tint: "purple", route: { kind: "waiting" } },
   { key: "all", label: "All Tasks", keywords: "all everything tasks", icon: Layers, tint: "indigo", route: { kind: "all" } },
-  { key: "bugs", label: "Bug Reports", keywords: "bugs issues feedback board", icon: Bug, tint: "red", route: { kind: "reports", type: "bug" } },
-  { key: "features", label: "Feature Requests", keywords: "features ideas requests feedback board", icon: Lightbulb, tint: "yellow", route: { kind: "reports", type: "feature" } },
+  { key: "board", label: "Team Board", keywords: "kanban board team workspace bugs features work items", icon: Columns3, tint: "blue", route: { kind: "board" } },
+  { key: "my-work", label: "My Work", keywords: "assigned to me mine work items", icon: CheckCircle2, tint: "orange", route: { kind: "my-work" } },
   { key: "roadmap", label: "Roadmap", keywords: "in the works public board", icon: Globe, tint: "teal", route: { kind: "roadmap" } },
   { key: "projects", label: "All Projects", keywords: "report projects directory", icon: Folder, route: { kind: "report-projects" } },
   { key: "trash", label: "Trash", keywords: "deleted bin restore", icon: Trash2, route: { kind: "trash" } },
@@ -145,6 +151,9 @@ export function CommandPalette({
   projects,
   savedViews,
   reports,
+  teams = [],
+  activeTeam,
+  onSwitchTeam,
   reportProjects,
   reportActivity,
   theme,
@@ -276,7 +285,7 @@ export function CommandPalette({
       key: "new-task",
       label: "New Task",
       keywords: "add create capture todo",
-      icon: <Plus className="w-4 h-4 shrink-0 text-[var(--accent-primary)]" strokeWidth={1.5} />,
+      icon: <Plus className="w-4 h-4 shrink-0 text-[var(--accent-primary)]" strokeWidth={1.75} />,
       kbd: "N",
       onSelect: () => run(onQuickCapture),
     },
@@ -284,21 +293,28 @@ export function CommandPalette({
       key: "new-bug",
       label: "New Bug Report",
       keywords: "file report bug broken issue",
-      icon: <Bug className="w-4 h-4 shrink-0" strokeWidth={1.5} style={{ color: paletteVar("red") }} />,
+      icon: <Bug className="w-4 h-4 shrink-0" strokeWidth={1.75} style={{ color: paletteVar("red") }} />,
       onSelect: () => run(() => onNewReport("bug")),
     },
     {
       key: "new-feature",
       label: "New Feature Request",
       keywords: "request feature idea",
-      icon: <Lightbulb className="w-4 h-4 shrink-0" strokeWidth={1.5} style={{ color: paletteVar("yellow") }} />,
+      icon: <Lightbulb className="w-4 h-4 shrink-0" strokeWidth={1.75} style={{ color: paletteVar("yellow") }} />,
       onSelect: () => run(() => onNewReport("feature")),
+    },
+    {
+      key: "new-work",
+      label: "New Work Item",
+      keywords: "add create work item task todo team",
+      icon: <ListChecks className="w-4 h-4 shrink-0" strokeWidth={1.75} style={{ color: paletteVar("blue") }} />,
+      onSelect: () => run(() => onNewReport("task")),
     },
     {
       key: "new-view",
       label: "Create Custom Smart View",
       keywords: "smart views filter saved new",
-      icon: <Filter className={ICON_CLASS} strokeWidth={1.5} />,
+      icon: <Filter className={ICON_CLASS} strokeWidth={1.75} />,
       onSelect: () => run(onOpenViewBuilder),
     },
     {
@@ -307,9 +323,9 @@ export function CommandPalette({
       keywords: "theme appearance dark light mode",
       icon:
         theme === "light" ? (
-          <Moon className={ICON_CLASS} strokeWidth={1.5} />
+          <Moon className={ICON_CLASS} strokeWidth={1.75} />
         ) : (
-          <Sun className={ICON_CLASS} strokeWidth={1.5} />
+          <Sun className={ICON_CLASS} strokeWidth={1.75} />
         ),
       onSelect: () => run(onToggleTheme),
     },
@@ -317,7 +333,7 @@ export function CommandPalette({
       key: "settings",
       label: "Settings, MCP Tokens & Export",
       keywords: "preferences settings mcp tokens export account",
-      icon: <Settings className={ICON_CLASS} strokeWidth={1.5} />,
+      icon: <Settings className={ICON_CLASS} strokeWidth={1.75} />,
       onSelect: () => run(onOpenSettings),
     },
   ];
@@ -338,6 +354,27 @@ export function CommandPalette({
   );
   const bugHits = reportHits.filter((h) => h.item.type === "bug").slice(0, LIMITS.reports);
   const featureHits = reportHits.filter((h) => h.item.type === "feature").slice(0, LIMITS.reports);
+  const workHits = reportHits.filter((h) => h.item.type === "task").slice(0, LIMITS.reports);
+
+  // ---- Team switching: "Switch to <Team>" ------------------------------------
+  const teamIndex = useMemo(
+    () =>
+      open && onSwitchTeam
+        ? [
+            ...teams.map((t) => ({ item: t as TeamNavItem | null, doc: prepareDoc({ fields: [{ text: t.name }, { text: "switch team workspace board", weight: 0.4 }] }) })),
+            { item: null, doc: prepareDoc({ fields: [{ text: "All teams" }, { text: "switch team workspace board every", weight: 0.4 }] }) },
+          ]
+        : [],
+    [open, teams, onSwitchTeam]
+  );
+  const teamHits = useMemo(
+    () =>
+      searching
+        ? rank(teamIndex, LIMITS.teams)
+        : teamIndex.slice(0, LIMITS.teams).map(({ item }) => ({ item, score: 0 })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [searching, teamIndex, parsed]
+  );
   const taskHits = useMemo(
     () => (searching ? rank(taskIndex, LIMITS.tasks) : taskIndex.slice(0, LIMITS.tasks).map(({ item }) => ({ item, score: 0 }))),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -398,7 +435,7 @@ export function CommandPalette({
   }, [semanticWanted, manualSemantic, trimmed]);
 
   const semanticForQuery = semantic && semantic.query === trimmed ? semantic : null;
-  const shownReportIds = new Set([...bugHits, ...featureHits].map((h) => h.item.id));
+  const shownReportIds = new Set([...bugHits, ...featureHits, ...workHits].map((h) => h.item.id));
   const reportById = useMemo(() => new Map(reports.map((r) => [r.id, r])), [reports]);
   const semanticHits = (semanticForQuery?.status === "done" ? semanticForQuery.matches : [])
     .filter((m) => !shownReportIds.has(m.report.id))
@@ -418,7 +455,7 @@ export function CommandPalette({
         onSelect={() => run(() => onOpenReport(r))}
         className={ITEM_CLASS}
       >
-        <Icon className="w-4 h-4 shrink-0" strokeWidth={1.5} style={{ color: paletteVar(tint) }} />
+        <Icon className="w-4 h-4 shrink-0" strokeWidth={1.75} style={{ color: paletteVar(tint) }} />
         <span className="shrink-0 tabular-nums text-[12.5px] text-[var(--text-tertiary)]">#{r.number}</span>
         <span className="flex-1 min-w-0 truncate">{r.title}</span>
         {project && (
@@ -432,7 +469,7 @@ export function CommandPalette({
         )}
         {badge && (
           <Badge tone="neutral" className="shrink-0" title={badge === "semantic" ? "Close in meaning" : "Similar wording"}>
-            <Sparkles className="w-3 h-3" strokeWidth={1.75} aria-hidden />
+            <Sparkles className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden />
             {badge === "semantic" ? "Semantic" : "Similar"}
           </Badge>
         )}
@@ -500,7 +537,7 @@ export function CommandPalette({
                 <ProjectDot color={p.color} className="w-2.5 h-2.5" />
               </span>
               <span className="flex-1 min-w-0 truncate">{p.name}</span>
-              {p.isPublic && <Globe className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.5} aria-label="Public" />}
+              {p.isPublic && <Globe className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="Public" />}
               {open > 0 && <span className="shrink-0 orbit-meta text-[var(--text-tertiary)] tabular-nums">{open} open</span>}
             </Command.Item>
           ),
@@ -523,6 +560,37 @@ export function CommandPalette({
       entries: featureHits.map(({ item, score }) => ({ key: item.id, score, node: reportRow(item) })),
     });
   }
+  if (workHits.length > 0) {
+    groups.push({
+      key: "work",
+      heading: "Work Items",
+      entries: workHits.map(({ item, score }) => ({ key: item.id, score, node: reportRow(item) })),
+    });
+  }
+  if (teamHits.length > 0 && onSwitchTeam) {
+    groups.push({
+      key: "teams",
+      heading: "Teams",
+      entries: teamHits.map(({ item: t, score }) => {
+        const key = t ? t.key : "all";
+        const current = activeTeam === key;
+        return {
+          key: `team:${key}`,
+          score,
+          node: (
+            <Command.Item key={`team:${key}`} value={`team:${key}`} onSelect={() => run(() => onSwitchTeam(key))} className={ITEM_CLASS}>
+              <span className="w-4 h-4 shrink-0 flex items-center justify-center">
+                {t ? <TeamDot color={t.color} /> : <Layers className={ICON_CLASS} strokeWidth={1.75} />}
+              </span>
+              <span className="flex-1 min-w-0 truncate">Switch to {t ? t.name : "All teams"}</span>
+              {t && !t.mine && t.isPublic && <Badge tone="neutral" className="shrink-0">Public</Badge>}
+              {current && <span className="shrink-0 orbit-meta text-[var(--text-tertiary)]">Current</span>}
+            </Command.Item>
+          ),
+        };
+      }),
+    });
+  }
 
   const remoteRows = searching ? remoteResults : [];
   if (taskHits.length > 0 || remoteRows.length > 0) {
@@ -541,7 +609,7 @@ export function CommandPalette({
               className={`${ITEM_CLASS} justify-between`}
             >
               <span className="flex items-center gap-3 min-w-0">
-                <Circle className={ICON_CLASS} strokeWidth={1.5} />
+                <Circle className={ICON_CLASS} strokeWidth={1.75} />
                 <span className="truncate">{t.title}</span>
               </span>
               {t.status === "waiting" && <Badge tone="waiting">Waiting</Badge>}
@@ -559,7 +627,7 @@ export function CommandPalette({
               className={`${ITEM_CLASS} justify-between !text-[var(--text-secondary)]`}
             >
               <span className="flex items-center gap-3 min-w-0">
-                <CheckCircle2 className={ICON_CLASS} strokeWidth={1.5} />
+                <CheckCircle2 className={ICON_CLASS} strokeWidth={1.75} />
                 <span className="truncate">{t.title}</span>
               </span>
               <Badge tone="success">Completed</Badge>
@@ -589,7 +657,7 @@ export function CommandPalette({
               >
                 <nav.icon
                   className={ICON_CLASS}
-                  strokeWidth={1.5}
+                  strokeWidth={1.75}
                   style={nav.tint ? { color: paletteVar(nav.tint) } : undefined}
                 />
                 {nav.label}
@@ -609,7 +677,7 @@ export function CommandPalette({
                 onSelect={() => run(() => onSelectRoute({ kind: "saved-view", viewId: v.id }))}
                 className={ITEM_CLASS}
               >
-                <Filter className="w-4 h-4 shrink-0" style={{ color: cssColor(v.color) }} strokeWidth={1.5} />
+                <Filter className="w-4 h-4 shrink-0" style={{ color: cssColor(v.color) }} strokeWidth={1.75} />
                 <span className="flex-1 min-w-0 truncate">{v.name}</span>
                 <span className="shrink-0 orbit-meta text-[var(--text-tertiary)]">Smart View</span>
               </Command.Item>
@@ -640,8 +708,8 @@ export function CommandPalette({
   }
 
   // With a query, the group holding the best hit comes first (an exact #18 tops everything).
-  const DEFAULT_ORDER = ["actions", "nav", "projects", "bugs", "features", "tasks"];
-  const QUERY_ORDER = ["projects", "bugs", "features", "tasks", "nav", "actions"];
+  const DEFAULT_ORDER = ["actions", "teams", "nav", "projects", "bugs", "features", "work", "tasks"];
+  const QUERY_ORDER = ["projects", "bugs", "features", "work", "tasks", "teams", "nav", "actions"];
   const ordered = searching
     ? [...groups].sort(
         (a, b) => best(b.entries) - best(a.entries) || QUERY_ORDER.indexOf(a.key) - QUERY_ORDER.indexOf(b.key)
@@ -661,14 +729,14 @@ export function CommandPalette({
           className="flex items-center gap-3 px-[18px] py-3"
           style={{ borderBottom: "1px solid var(--border-hairline)" }}
         >
-          <Search className="w-4 h-4 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.5} />
+          <Search className="w-4 h-4 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.75} />
           <Command.Input
             value={query}
             onValueChange={(v) => {
               setQuery(v);
               setManualFor(null);
             }}
-            placeholder="Search projects, reports, #number, tasks, views..."
+            placeholder="Search teams, projects, work, #number, tasks..."
             className="w-full bg-transparent text-[14.5px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
           />
           {semanticLoading ? (
@@ -712,7 +780,7 @@ export function CommandPalette({
                 onSelect={() => setManualFor(trimmed)}
                 className={`${ITEM_CLASS} !text-[var(--text-secondary)]`}
               >
-                <Sparkles className={ICON_CLASS} strokeWidth={1.5} />
+                <Sparkles className={ICON_CLASS} strokeWidth={1.75} />
                 <span className="flex-1 min-w-0 truncate">Search semantically for “{trimmed}”</span>
               </Command.Item>
             </Command.Group>

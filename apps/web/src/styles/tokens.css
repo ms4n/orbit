@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* ==========================================================================
-   ORBIT DESIGN SYSTEM — "Airy, Pre-Liquid Glass macOS" (Sonoma / Sequoia)
+   ORBIT DESIGN SYSTEM: "Airy, Pre-Liquid Glass macOS" (Sonoma / Sequoia)
    Flat-first task surfaces, translucent atmospheric chrome, subtle inner
    top specular highlights, and 3-stop 120fps progressive edge blurs.
    ========================================================================== */
@@ -22,9 +22,22 @@
   --radius-row: 9px;
   --radius-sheet: 12px;
   --radius-modal: 16px;
+
+  /* Orbit 2.0 icon and control scale. Headers, buttons, chips, the dock and
+     sheets use only these: icons at 14 / 16 / 18px with one stroke weight,
+     controls at 28 (chip), 36 (button) and 44px (touch). */
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 18px;
+  --icon-stroke: 1.75;
+  --ctrl-chip-h: 28px;
+  --ctrl-btn-h: 36px;
+  --ctrl-touch-h: 44px;
+  /* The Orbit 2.0 single-row header (Pattern A and C). */
+  --header-row-h: 48px;
 }
 
-/* Light Theme — Apple neutral (white / light gray, no tint) */
+/* Light Theme: Apple neutral (white / light gray, no tint) */
 :root,
 [data-theme="light"] {
   color-scheme: light;
@@ -64,7 +77,7 @@
   --status-waiting: #AF52DE;
   --status-success: #34C759;
 
-  /* Identification palette (Apple system colors) — dots, icons, small accents only */
+  /* Identification palette (Apple system colors): dots, icons, small accents only */
   --palette-indigo: #5856D6;
   --palette-pink: #FF2D55;
   --palette-blue: #007AFF;
@@ -87,7 +100,7 @@
     0 0 0 1px rgba(0, 0, 0, 0.08);
 }
 
-/* Dark Theme — Apple neutral (black / graphite, no tint) */
+/* Dark Theme: Apple neutral (black / graphite, no tint) */
 [data-theme="dark"] {
   color-scheme: dark;
   --bg-canvas: #161616;
@@ -676,4 +689,167 @@ body,
   background-color: color-mix(in srgb, var(--accent-primary) 14%, transparent) !important;
   box-shadow: inset 0 0 0 1.5px var(--accent-primary);
   transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+/* ==========================================================================
+   Orbit 2.0 chrome: icon sizes, the 48px header row, chips and the
+   horizontal snap-scroll Kanban. Only the tokens above, nothing else.
+   ========================================================================== */
+.ic-sm { width: var(--icon-sm); height: var(--icon-sm); flex: none; }
+.ic-md { width: var(--icon-md); height: var(--icon-md); flex: none; }
+.ic-lg { width: var(--icon-lg); height: var(--icon-lg); flex: none; }
+
+.o2-header-row {
+  height: var(--header-row-h);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* 36px icon button; on phones it keeps a 44px hit area without growing. */
+.o2-icon-btn {
+  position: relative;
+  width: var(--ctrl-btn-h);
+  height: var(--ctrl-btn-h);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.o2-icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.o2-icon-btn:active { background: var(--bg-active); }
+.o2-icon-btn[aria-pressed="true"],
+.o2-icon-btn[data-active] { color: var(--text-primary); background: var(--bg-active); }
+.o2-icon-btn::after { content: ""; position: absolute; inset: -4px; }
+
+.o2-btn {
+  height: var(--ctrl-btn-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+.o2-btn-primary { background: var(--text-primary); color: var(--bg-canvas); }
+.o2-btn-primary:hover { opacity: 0.9; }
+.o2-btn-ghost { color: var(--text-secondary); }
+.o2-btn-ghost:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+/* A count on an icon button (active filters). */
+.o2-badge {
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  min-width: var(--icon-sm);
+  height: var(--icon-sm);
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--focus-ring);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: var(--icon-sm);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.o2-chip {
+  position: relative;
+  height: var(--ctrl-chip-h);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+.o2-chip:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.o2-chip[aria-pressed="true"],
+.o2-chip[aria-checked="true"] {
+  background: var(--bg-active);
+  border-color: transparent;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+button.o2-chip::after { content: ""; position: absolute; inset: -8px 0; }
+
+/* Sheet and popover rows: 44px on phones, 36px with a pointer. */
+.o2-row {
+  width: 100%;
+  min-height: var(--ctrl-touch-h);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 14.5px;
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.o2-row:hover { background: var(--bg-hover); }
+.o2-row:active { background: var(--bg-active); }
+.o2-row[aria-current="true"],
+.o2-row[aria-checked="true"] { background: var(--bg-active); }
+@media (min-width: 768px) {
+  .o2-row { min-height: var(--ctrl-btn-h); font-size: 13px; border-radius: 8px; padding: 0 10px; }
+}
+
+/* Signature Kanban: phones scroll sideways one column at a time, with the
+   next column peeking on the right; wide screens show all three columns. */
+.o2-kanban {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(232px, 1fr));
+  gap: 12px;
+}
+@media (max-width: 767px) {
+  .o2-kanban {
+    display: flex;
+    align-items: flex-start;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: 12px;
+    margin-inline: -12px;
+    padding-inline: 12px;
+    scrollbar-width: none;
+  }
+  .o2-kanban::-webkit-scrollbar { display: none; }
+  .o2-kanban[data-snap-off] { scroll-snap-type: none; }
+  .o2-kanban > [data-column] {
+    flex: none;
+    width: 84vw;
+    max-width: 380px;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+  }
 }

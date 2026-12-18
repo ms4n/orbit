@@ -65,7 +65,7 @@ function PublicTabs({
 }) {
   const [open, setOpen] = useState(false);
   const pin = (t: PublicTab) =>
-    t.id === pinnedId && <Pin className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="Pinned" />;
+    t.id === pinnedId && <Pin className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="Pinned" />;
 
   if (!dropdown) {
     return (
@@ -94,7 +94,7 @@ function PublicTabs({
           {pin(active)}
           <span className="min-w-0 max-w-[min(200px,calc(100vw-9rem))] truncate text-[var(--text-primary)]">{active.title}</span>
           <span className="tabular-nums text-[var(--text-tertiary)]">{tabs.length}</span>
-          <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
+          <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} />
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[280px] max-w-[calc(100vw-2rem)] p-1.5">
@@ -113,7 +113,7 @@ function PublicTabs({
             >
               {pin(t)}
               <span className="flex-1 truncate text-[14px]">{t.title}</span>
-              {t.id === active.id && <Check className="w-4 h-4 text-[var(--accent-primary)]" strokeWidth={2} />}
+              {t.id === active.id && <Check className="w-4 h-4 text-[var(--accent-primary)]" strokeWidth={1.75} />}
             </button>
           ))}
         </div>
@@ -156,7 +156,7 @@ export function CopyLinkButton({ number, touch }: { number: number; touch?: bool
         }
       }}
     >
-      {copied ? <Check className={icon} strokeWidth={1.75} /> : <Copy className={icon} strokeWidth={1.5} />}
+      {copied ? <Check className={icon} strokeWidth={1.75} /> : <Copy className={icon} strokeWidth={1.75} />}
     </Button>
   );
 }

@@ -191,7 +191,7 @@ export function TaskRow({
         )}
       </div>
 
-      {/* Quiet right metadata — low visual weight unless overdue or deadline <=48h */}
+      {/* Quiet right metadata: low visual weight unless overdue or deadline <=48h */}
       <div className="shrink-0 flex items-center gap-2.5 orbit-meta text-[var(--text-tertiary)]">
         {recurrenceLabel && (
           <span className="hidden sm:inline-flex" title={`Repeats: ${recurrenceLabel}`}>

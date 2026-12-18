@@ -27,10 +27,12 @@ export interface RankingState {
 }
 
 export interface ProjectActivity {
-  /** New or in progress, bugs and features together. */
+  /** New or in progress, every type together. */
   open: number;
   openBugs: number;
   openFeatures: number;
+  /** Open work items (type "task", Orbit 2.0 teams). */
+  openWork: number;
   total: number;
   /** Open reports created or updated in the last RECENT_WINDOW_MS. */
   recent: number;
@@ -137,11 +139,12 @@ export function computeProjectActivity(reports: ReadonlyArray<Report>, now: numb
     const latest = Math.max(created ?? -Infinity, updated ?? -Infinity);
     const recent = open && Number.isFinite(latest) && now - latest <= RECENT_WINDOW_MS;
     for (const id of reportProjectIds(r)) {
-      const a = out.get(id) ?? { open: 0, openBugs: 0, openFeatures: 0, total: 0, recent: 0, lastActivityAt: null };
+      const a = out.get(id) ?? { open: 0, openBugs: 0, openFeatures: 0, openWork: 0, total: 0, recent: 0, lastActivityAt: null };
       a.total += 1;
       if (open) {
         a.open += 1;
         if (r.type === "bug") a.openBugs += 1;
+        else if (r.type === "task") a.openWork += 1;
         else a.openFeatures += 1;
       }
       if (recent) a.recent += 1;

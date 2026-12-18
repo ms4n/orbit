@@ -2,8 +2,10 @@ import type {
   ComposeReportInput,
   ComposeReportResult,
   CreateReportCommentInput,
+  CreateReportProjectInput,
+  CreateReportTeamInput,
+  PublicBoardPayload,
   CreateReportInput,
-  PublicReport,
   PublicReportComment,
   Report,
   ReportComment,
@@ -66,7 +68,8 @@ export const reportsApi = {
   deleteComment: (reportId: string, commentId: string) =>
     request<void>(`/api/v1/reports/${reportId}/comments/${commentId}`, { method: "DELETE" }),
 
-  createProject: (input: { name: string; color?: string; isPublic?: boolean }) =>
+  /** teamId: the owning team (id, slug or name); null or left out makes a shared project. */
+  createProject: (input: Partial<CreateReportProjectInput> & Pick<CreateReportProjectInput, "name">) =>
     request<{ project: ReportProject }>("/api/v1/reports/projects", { method: "POST", body: JSON.stringify(input) }),
   updateProject: (id: string, input: UpdateReportProjectInput) =>
     request<{ project: ReportProject }>(`/api/v1/reports/projects/${id}`, {
@@ -75,8 +78,8 @@ export const reportsApi = {
     }),
   deleteProject: (id: string) => request<void>(`/api/v1/reports/projects/${id}`, { method: "DELETE" }),
 
-  /** Teams: the owner account only (others get 403). */
-  createTeam: (input: { name: string; color?: string; members?: string[] }) =>
+  /** Teams: super admins only (others get 403). The server makes a slug from the name when none is sent. */
+  createTeam: (input: CreateReportTeamInput) =>
     request<{ team: ReportTeam }>("/api/v1/reports/teams", { method: "POST", body: JSON.stringify(input) }),
   updateTeam: (id: string, input: UpdateReportTeamInput) =>
     request<{ team: ReportTeam }>(`/api/v1/reports/teams/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
@@ -118,9 +121,9 @@ export const reportsApi = {
   },
 };
 
-/** The public notice board (no sign-in). */
-export async function fetchPublicReports(): Promise<{ reports: PublicReport[]; projects: { name: string; color: string }[] }> {
-  const res = await fetch("/api/public/reports", { cache: "no-store" });
+/** The public notice board (no sign-in); `team` (a slug) narrows it to one public team. */
+export async function fetchPublicReports(team?: string | null): Promise<PublicBoardPayload> {
+  const res = await fetch(`/api/public/reports${team ? `?team=${encodeURIComponent(team)}` : ""}`, { cache: "no-store" });
   if (!res.ok) throw new Error(`Couldn't load the board (${res.status})`);
   return res.json();
 }

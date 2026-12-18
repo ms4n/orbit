@@ -53,8 +53,8 @@ function failureReason(err: unknown): string {
  */
 const sendClip = (clip: SavedClip) => (signal: AbortSignal) =>
   clip.transcript
-    ? sendCommand(clip.transcript, signal, `live:${clip.id}`, clip.account, clip.reportId)
-    : sendVoice(clip.blob, signal, clip.id, clip.account, clip.reportId);
+    ? sendCommand(clip.transcript, signal, `live:${clip.id}`, clip.account, clip.reportId, undefined, clip.activeTeam)
+    : sendVoice(clip.blob, signal, clip.id, clip.account, clip.reportId, clip.activeTeam);
 
 /** The last words of a live transcript, so the newest text is what shows. */
 function captionTail(text: string, max = 96): string {
@@ -88,6 +88,8 @@ interface VoiceDockProps {
   attachedReport?: AttachedReport | null;
   /** The chip's x was pressed. */
   onDetach?: () => void;
+  /** The team workspace on screen (id or slug), sent with every command so the assistant works in it. */
+  activeTeam?: string;
   /** The typing box's hint, when the screen suggests a better one (the Reports boards). */
   placeholder?: string;
   /** Renders the dock inside this element (a modal sheet), so it stays usable over it. */
@@ -111,6 +113,7 @@ export function VoiceDock({
   onSettled,
   attachedReport,
   onDetach,
+  activeTeam,
   placeholder,
   container,
   hidden,
@@ -133,6 +136,8 @@ export function VoiceDock({
   const attached = attachedReport && attachedReport.id !== detachedId ? attachedReport : null;
   const attachedRef = useRef(attached);
   attachedRef.current = attached;
+  const activeTeamRef = useRef(activeTeam);
+  activeTeamRef.current = activeTeam;
   const abortRef = useRef<AbortController | null>(null);
   const bubbleTimer = useRef<number | null>(null);
   const holdTimer = useRef<number | null>(null);
@@ -316,6 +321,7 @@ export function VoiceDock({
         seconds: Math.max(1, seconds),
         createdAt: Date.now(),
         reportId: attachedRef.current?.id,
+        activeTeam: activeTeamRef.current,
       };
       await saveClip(clip).catch(() => {});
       setUnsent(null);
@@ -444,7 +450,15 @@ export function VoiceDock({
     setTyping(false);
     const reportId = attached?.id;
     const outcome = await run((signal) =>
-      sendCommand(value, signal, undefined, undefined, reportId, images.length ? images.map(({ url, name, contentType }) => ({ url, name, contentType: contentType || "application/octet-stream" })) : undefined)
+      sendCommand(
+        value,
+        signal,
+        undefined,
+        undefined,
+        reportId,
+        images.length ? images.map(({ url, name, contentType }) => ({ url, name, contentType: contentType || "application/octet-stream" })) : undefined,
+        activeTeamRef.current
+      )
     );
     if (outcome === "ok") {
       draft.clear();
@@ -715,7 +729,7 @@ export function VoiceDock({
                       title="Close"
                       className="w-7 h-7 -mr-1 -mt-1 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" strokeWidth={2} />
+                      <X className="w-3.5 h-3.5" strokeWidth={1.75} />
                     </button>
                   </div>
                   <motion.div
@@ -731,7 +745,7 @@ export function VoiceDock({
                         className="flex-1 h-10 rounded-full inline-flex items-center justify-center gap-1.5 text-[14px] font-semibold text-white active:scale-[0.97] transition-transform cursor-pointer"
                         style={{ background: "linear-gradient(180deg, #7FB534 0%, #4A7F0E 100%)" }}
                       >
-                        <Mic className="w-4 h-4" strokeWidth={2} />
+                        <Mic className="w-4 h-4" strokeWidth={1.75} />
                         Allow microphone
                       </button>
                     )}
@@ -779,7 +793,7 @@ export function VoiceDock({
                       title="Later"
                       className="w-7 h-7 -mr-1 -mt-1 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" strokeWidth={2} />
+                      <X className="w-3.5 h-3.5" strokeWidth={1.75} />
                     </button>
                   </div>
                   <motion.div
@@ -794,7 +808,7 @@ export function VoiceDock({
                       className="flex-1 h-10 rounded-full inline-flex items-center justify-center gap-1.5 text-[14px] font-semibold text-white active:scale-[0.97] transition-transform cursor-pointer"
                       style={{ background: "linear-gradient(180deg, #7FB534 0%, #4A7F0E 100%)" }}
                     >
-                      <RotateCcw className="w-4 h-4" strokeWidth={2} />
+                      <RotateCcw className="w-4 h-4" strokeWidth={1.75} />
                       Retry
                     </button>
                     <button
@@ -835,7 +849,7 @@ export function VoiceDock({
                     title="Leave it out of this command"
                     className="w-5 h-5 max-md:w-7 max-md:h-7 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation"
                   >
-                    <X className="w-3 h-3" strokeWidth={2} />
+                    <X className="w-3.5 h-3.5" strokeWidth={1.75} />
                   </button>
                 </motion.div>
               )}
@@ -890,7 +904,7 @@ export function VoiceDock({
                       }}
                       className="w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation transition-colors"
                     >
-                      <Paperclip className="w-4 h-4 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.6} />
+                      <Paperclip className="w-4 h-4 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.75} />
                     </button>
                     <textarea
                       ref={inputRef}
@@ -943,9 +957,9 @@ export function VoiceDock({
                       className="w-8 h-8 max-md:w-9 max-md:h-9 shrink-0 rounded-full inline-flex items-center justify-center bg-[var(--accent-primary)] text-[var(--accent-contrast)] disabled:opacity-30 cursor-pointer disabled:cursor-default touch-manipulation active:scale-[0.94] transition-transform"
                     >
                       {draft.uploading ? (
-                        <Loader2 className="w-4 h-4 animate-spin" strokeWidth={2} />
+                        <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
                       ) : (
-                        <ArrowUp className="w-4 h-4" strokeWidth={2} />
+                        <ArrowUp className="w-4 h-4" strokeWidth={1.75} />
                       )}
                     </button>
                   </div>
@@ -992,9 +1006,9 @@ export function VoiceDock({
                     className="w-6 h-6 max-md:w-8 max-md:h-8 rounded-full inline-flex items-center justify-center text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)] cursor-pointer touch-manipulation"
                   >
                     {phase === "thinking" ? (
-                      <Square className="w-2.5 h-2.5" strokeWidth={2.25} />
+                      <Square className="w-2.5 h-2.5" strokeWidth={1.75} />
                     ) : (
-                      <X className="w-3.5 h-3.5" strokeWidth={2} />
+                      <X className="w-3.5 h-3.5" strokeWidth={1.75} />
                     )}
                   </button>
                 </motion.div>
@@ -1050,7 +1064,7 @@ export function VoiceDock({
                     exit={{ scale: 0 }}
                     transition={SPRING}
                   >
-                    <RotateCcw className="w-3 h-3" strokeWidth={2.25} />
+                    <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.75} />
                   </motion.button>
                 )}
               </AnimatePresence>

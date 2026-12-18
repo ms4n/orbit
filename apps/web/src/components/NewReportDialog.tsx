@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { REPORT_TYPE_LABELS, type ReportProject, type ReportType } from "@orbit/shared";
-import { Button, Kbd, Popover, PopoverContent, PopoverTrigger, ProjectDot, SpotlightDialog } from "./ui";
+import { REPORT_TYPE_LABELS, type ReportProject, type ReportTeam, type ReportType } from "@orbit/shared";
+import { Button, Kbd, Popover, PopoverContent, PopoverTrigger, ProjectDot, Segmented, SpotlightDialog } from "./ui";
 import { Check, ChevronDown, Loader2, Mic, Square } from "./ui/Icon";
 import { PublicToggle } from "./ReportPanel";
+import { TeamDot } from "./TeamSwitcher";
+import { TYPE_SHORT_LABELS } from "../lib/teams";
 import { haptic } from "../lib/haptics";
 import { reportsApi } from "../lib/reportsApi";
 import { firstLine, setTidyNote, tidyKey, tidyUp, type TidyNote } from "../lib/reportTidy";
@@ -10,8 +12,21 @@ import { useRecorder } from "../features/assistant/useRecorder";
 import { classifyMicError, micSettingsSteps } from "../features/assistant/micPermission";
 
 interface NewReportDialogProps {
+  /** The type it opens on; null keeps it closed. */
   type: ReportType | null;
+  /**
+   * The types it can make. More than one shows a toggle (an engineering team:
+   * Bug | Feature; All teams: Bug | Feature | Work). Left out, only `type`.
+   */
+  typeOptions?: ReportType[];
+  /** Offered projects. With a team picker, narrowed to the picked team's and shared ones. */
   projects: ReportProject[];
+  /** Teams it can be filed in (only shown with `teamPicker`). */
+  teams?: ReportTeam[];
+  /** The team the new item is tagged with each time the dialog opens. */
+  defaultTeamId?: string | null;
+  /** Shows a team picker (All teams); otherwise `defaultTeamId` is used as is. */
+  teamPicker?: boolean;
   /**
    * Pre-tags the new report with this project each time the dialog opens
    * (a project workspace's + New). Left out, the last pick stays.
@@ -23,6 +38,8 @@ interface NewReportDialogProps {
     title: string;
     body: string;
     project: string | null;
+    /** Team ids it belongs to (empty: no team). */
+    teams: string[];
     hiddenFromPublic: boolean;
   }) => Promise<string>;
   onClose: () => void;
@@ -46,7 +63,30 @@ const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).pa
  * A quick way to file a report by hand, laid out like Quick Capture. Type or
  * dictate; on save the AI tidies the text into a report (Undo in the sheet).
  */
-export function NewReportDialog({ type, projects, defaultProjectId, onCreate, onClose }: NewReportDialogProps) {
+const PLACEHOLDERS: Record<ReportType, string> = {
+  bug: "What went wrong?",
+  feature: "What should it do?",
+  task: "What needs doing?",
+};
+
+export function NewReportDialog({
+  type: openType,
+  typeOptions,
+  projects: offeredProjects,
+  teams = [],
+  defaultTeamId,
+  teamPicker = false,
+  defaultProjectId,
+  onCreate,
+  onClose,
+}: NewReportDialogProps) {
+  /** The type being made: starts at `openType`, the toggle changes it. */
+  const [type, setType] = useState<ReportType | null>(openType);
+  const [teamId, setTeamId] = useState<string | null>(defaultTeamId ?? null);
+  const [teamMenuOpen, setTeamMenuOpen] = useState(false);
+  const options = typeOptions && typeOptions.length > 1 ? typeOptions : null;
+  const team = teams.find((t) => t.id === teamId) ?? null;
+  const projects = teamPicker ? offeredProjects.filter((p) => !p.teamId || p.teamId === teamId) : offeredProjects;
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -84,10 +124,12 @@ export function NewReportDialog({ type, projects, defaultProjectId, onCreate, on
 
   useEffect(() => {
     cancelSubmit();
-    if (!type) {
+    setType(openType);
+    if (!openType) {
       stopVoice();
       return;
     }
+    setTeamId(defaultTeamId ?? null);
     setReview(null);
     setTitle("");
     setBody("");
@@ -98,7 +140,13 @@ export function NewReportDialog({ type, projects, defaultProjectId, onCreate, on
     setIsPublic(false);
     if (defaultProjectId !== undefined) setProjectId(defaultProjectId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type]);
+  }, [openType]);
+
+  // A project from another team doesn't follow a team change.
+  useEffect(() => {
+    if (projectId && !projects.some((p) => p.id === projectId)) setProjectId(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teamId]);
 
   /** Set while the mic is starting or stopping, so a quick second tap waits. */
   const micBusy = useRef(false);
@@ -166,6 +214,7 @@ export function NewReportDialog({ type, projects, defaultProjectId, onCreate, on
         title: draft.title,
         body: draft.body,
         project: projectId,
+        teams: teamId ? [teamId] : [],
         hiddenFromPublic: !publishing,
       });
       if (note) setTidyNote(tidyKey.report(id), note);
@@ -230,8 +279,57 @@ export function NewReportDialog({ type, projects, defaultProjectId, onCreate, on
 
   const label = type ? REPORT_TYPE_LABELS[type].one : "Report";
   return (
-    <SpotlightDialog open={!!type} onOpenChange={(next) => !next && onClose()} title={`New ${label.toLowerCase()}`}>
+    <SpotlightDialog open={!!openType} onOpenChange={(next) => !next && onClose()} title={`New ${label.toLowerCase()}`}>
       <div className="px-4 pt-4 pb-3 space-y-2 max-md:px-5 max-md:pt-5 max-md:space-y-3">
+        {(options || teamPicker) && type && (
+          <div className="flex flex-wrap items-center gap-2 pb-1">
+            {options && (
+              <Segmented
+                size="compact"
+                label="Type"
+                value={type}
+                onChange={(t) => !saving && !review && setType(t)}
+                options={options.map((t) => ({ value: t, label: TYPE_SHORT_LABELS[t].one }))}
+              />
+            )}
+            {teamPicker && teams.length > 0 && (
+              <Popover open={teamMenuOpen} onOpenChange={setTeamMenuOpen}>
+                <PopoverTrigger asChild disabled={saving}>
+                  <button
+                    type="button"
+                    title="Team"
+                    className="o2-chip inline-flex items-center gap-1.5 min-w-0 max-w-[200px] px-2.5 rounded-full text-[12.5px] font-medium text-[var(--text-primary)] bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] cursor-pointer touch-manipulation"
+                  >
+                    {team ? <TeamDot color={team.color} /> : null}
+                    <span className="truncate">{team?.name ?? "No team"}</span>
+                    <ChevronDown className="text-[var(--text-tertiary)] shrink-0" style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent className="w-[220px] max-w-[calc(100vw-2rem)] p-1 max-h-[280px] overflow-y-auto overscroll-contain">
+                  {[{ id: null as string | null, name: "No team", color: null as string | null }, ...teams].map((t) => (
+                    <button
+                      key={t.id ?? "none"}
+                      type="button"
+                      onClick={() => {
+                        haptic("light");
+                        setTeamId(t.id);
+                        setTeamMenuOpen(false);
+                        inputRef.current?.focus();
+                      }}
+                      className="o2-row w-full flex items-center gap-2 px-2 rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer touch-manipulation"
+                    >
+                      {t.color ? <TeamDot color={t.color} /> : <span className="w-2 h-2" />}
+                      <span className="truncate flex-1 text-left">{t.name}</span>
+                      {teamId === t.id && (
+                        <Check className="text-[var(--text-secondary)]" style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} />
+                      )}
+                    </button>
+                  ))}
+                </PopoverContent>
+              </Popover>
+            )}
+          </div>
+        )}
         <input
           ref={inputRef}
           autoFocus
@@ -246,7 +344,7 @@ export function NewReportDialog({ type, projects, defaultProjectId, onCreate, on
             }
           }}
           enterKeyHint="done"
-          placeholder={type === "feature" ? "What should Orbit do?" : "What went wrong?"}
+          placeholder={PLACEHOLDERS[type ?? "bug"]}
           className="w-full bg-transparent text-[15px] leading-[22px] max-md:text-[16px] max-md:leading-[24px] max-md:py-1 text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
         />
         <textarea
@@ -319,7 +417,7 @@ export function NewReportDialog({ type, projects, defaultProjectId, onCreate, on
               >
                 {project && <ProjectDot color={project.color} />}
                 <span className="truncate">{project?.name ?? "No project"}</span>
-                <ChevronDown className="w-3 h-3 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.75} />
+                <ChevronDown className="text-[var(--text-tertiary)] shrink-0" style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} />
               </button>
             </PopoverTrigger>
             <PopoverContent className="w-[210px] max-md:w-[260px] max-w-[calc(100vw-2rem)] p-1 max-h-[280px] max-md:max-h-[min(360px,50dvh)] overflow-y-auto overscroll-contain">
@@ -337,7 +435,9 @@ export function NewReportDialog({ type, projects, defaultProjectId, onCreate, on
                 >
                   {p.color ? <ProjectDot color={p.color} /> : <span className="w-2 h-2" />}
                   <span className="truncate flex-1 text-left">{p.name}</span>
-                  {projectId === p.id && <Check className="w-3.5 h-3.5 text-[var(--text-secondary)]" strokeWidth={2} />}
+                  {projectId === p.id && (
+                    <Check className="text-[var(--text-secondary)]" style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} />
+                  )}
                 </button>
               ))}
             </PopoverContent>
