@@ -18,6 +18,7 @@ import { createToolExecutor } from "../src/assistant/tools";
 import { EXTRA_TASK_TOOL_NAMES, createExtraTaskToolExecutor, localDate, localTimeToUtc, recurrenceFromArg } from "../src/assistant/task-tools-extra";
 import { createReportToolExecutor } from "../src/assistant/report-tools";
 import { runAssistant } from "../src/assistant/agent";
+import { createChatProvider, createSpeechProvider } from "../src/assistant/providers";
 import type { AssistantAction, ChatProvider, ToolCall, ToolLoopInput, ToolResult } from "../src/assistant/types";
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -41,6 +42,29 @@ describe("localTimeToUtc", () => {
     assert.equal(recurrenceFromArg(null), null);
     assert.deepEqual(JSON.parse(recurrenceFromArg({ freq: "weekly" })!), { freq: "weekly", interval: 1, mode: "scheduled" });
     assert.throws(() => recurrenceFromArg({ freq: "yearly" }), /recurrence/);
+  });
+});
+
+describe("provider routing", () => {
+  const baseEnv = {
+    OPENAI_API_KEY: "test-openai-key",
+    ANTHROPIC_API_KEY: "test-anthropic-key",
+  } as unknown as Env;
+
+  test("routes chat/tool calling to Claude Sonnet 5.5 while keeping OpenAI for speech transcription", () => {
+    const chat = createChatProvider({ ...baseEnv, AI_PROVIDER: "anthropic" });
+    const speech = createSpeechProvider({ ...baseEnv, AI_PROVIDER: "anthropic" });
+    assert.equal(chat.id, "anthropic");
+    assert.equal(chat.model, "claude-sonnet-5-5");
+    assert.equal(speech.id, "openai");
+    assert.equal(speech.model, "gpt-transcribe");
+  });
+
+  test("honors explicit AI_MODEL and STT_MODEL overrides", () => {
+    const chat = createChatProvider({ ...baseEnv, AI_PROVIDER: "anthropic", AI_MODEL: "claude-opus-5-5" });
+    const speech = createSpeechProvider({ ...baseEnv, STT_MODEL: "gpt-4o-transcribe" });
+    assert.equal(chat.model, "claude-opus-5-5");
+    assert.equal(speech.model, "gpt-4o-transcribe");
   });
 });
 

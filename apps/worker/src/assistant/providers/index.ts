@@ -28,7 +28,7 @@ export function createChatProvider(env: Env): ChatProvider {
     case "anthropic":
       return new AnthropicChatProvider(
         requireKey(env.ANTHROPIC_API_KEY, "ANTHROPIC_API_KEY"),
-        env.AI_MODEL || "claude-opus-5-5",
+        env.AI_MODEL || "claude-sonnet-5-5",
         (env.AI_EFFORT as "low") || "low"
       );
     default:
