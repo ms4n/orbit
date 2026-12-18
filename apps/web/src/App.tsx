@@ -137,7 +137,7 @@ export function App() {
     deleteTaskPage,
   } = useOrbitData();
 
-  const { preference: themePref, resolved: resolvedTheme, cycleTheme } = useTheme();
+  useTheme();
   const { signOut } = useAccounts();
 
   // The Design System page is never linked anywhere. In dev builds it opens at /#design-system for reference.
@@ -863,8 +863,6 @@ export function App() {
         onOpenUnassignedProjects={openUnassignedProjects}
         tasksCollapsed={tasksCollapsed}
         onToggleTasks={toggleTasksCollapsed}
-        themePref={themePref}
-        onCycleTheme={cycleTheme}
         onSelectRoute={navigate}
         onQuickCapture={openQuickCapture}
         onOpenCommandPalette={openCommandPalette}
@@ -902,10 +900,8 @@ export function App() {
         onOpenUnassignedProjects={openUnassignedProjects}
         tasksCollapsed={tasksCollapsed}
         onToggleTasks={toggleTasksCollapsed}
-        themePref={themePref}
         onClose={closeMobileMenu}
         onSelectRoute={navigate}
-        onCycleTheme={cycleTheme}
         onOpenSearch={openCommandPalette}
         onOpenSettings={openSettings}
         onOpenViewBuilder={openViewBuilder}
@@ -1276,7 +1272,6 @@ export function App() {
             teams={teamsNav}
             activeTeam={activeTeam}
             onSwitchTeam={selectTeam}
-            theme={resolvedTheme}
             onClose={() => setCommandPaletteOpen(false)}
             onSelectRoute={navigate}
             onSelectTask={(id) => setSelectedTaskId(id)}
@@ -1285,7 +1280,6 @@ export function App() {
               openNewReport(type, route.kind === "report-project" ? route.projectId : undefined)
             }
             onQuickCapture={openQuickCapture}
-            onToggleTheme={cycleTheme}
             onOpenSettings={openSettings}
             onOpenViewBuilder={openViewBuilder}
           />

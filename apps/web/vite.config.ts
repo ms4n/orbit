@@ -30,8 +30,8 @@ export default defineConfig({
         display: "standalone",
         // Desktop: draw under the title bar instead of showing Chrome's app frame.
         display_override: ["window-controls-overlay", "standalone"],
-        background_color: "#F5F5F7",
-        theme_color: "#F5F5F7",
+        background_color: "#1E1E1E",
+        theme_color: "#1E1E1E",
         start_url: "/",
         icons: [
           { src: "icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },

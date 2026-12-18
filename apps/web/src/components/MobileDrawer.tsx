@@ -9,20 +9,15 @@ import {
   Globe,
   Layers,
   LogOut,
-  Monitor,
-  Moon,
   Plus,
   Search,
   Settings,
   RefreshCw,
-  Sun,
   Trash2,
   UserPlus,
   X,
-  type IconComponent,
 } from "./ui/Icon";
 import type { Project, SavedView } from "@orbit/shared";
-import type { ThemePreference } from "../hooks/useTheme";
 import {
   PERSONAL_LISTS,
   TODAY_PILL_ACTIVE_STYLE,
@@ -67,10 +62,8 @@ interface MobileDrawerProps {
   /** The Tasks section is folded shut (remembered between visits). */
   tasksCollapsed: boolean;
   onToggleTasks: () => void;
-  themePref: ThemePreference;
   onClose: () => void;
   onSelectRoute: (route: ActiveRoute) => void;
-  onCycleTheme: () => void;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
   onOpenViewBuilder: () => void;
@@ -78,7 +71,6 @@ interface MobileDrawerProps {
   user?: ProfileUser;
 }
 
-const THEME_ICON: Record<ThemePreference, IconComponent> = { dark: Moon, light: Sun, system: Monitor };
 const ICON_SM = { width: "var(--icon-sm)", height: "var(--icon-sm)" };
 const ICON_LG = { width: "var(--icon-lg)", height: "var(--icon-lg)" };
 const STROKE = 1.75;
@@ -102,10 +94,8 @@ export const MobileDrawer = memo(function MobileDrawer({
   onOpenUnassignedProjects,
   tasksCollapsed,
   onToggleTasks,
-  themePref,
   onClose,
   onSelectRoute,
-  onCycleTheme,
   onOpenSearch,
   onOpenSettings,
   onOpenViewBuilder,
@@ -429,11 +419,9 @@ export const MobileDrawer = memo(function MobileDrawer({
               route={route}
               user={user}
               teamSummary={teamSummary}
-              themePref={themePref}
               onClose={onClose}
               onGoTrash={() => go({ kind: "trash" })}
               onOpenSettings={leaveTo(onOpenSettings)}
-              onCycleTheme={onCycleTheme}
               onLogout={leaveTo(onLogout)}
             />
           </motion.aside>
@@ -453,21 +441,17 @@ function DrawerFooter({
   route,
   user,
   teamSummary,
-  themePref,
   onClose,
   onGoTrash,
   onOpenSettings,
-  onCycleTheme,
   onLogout,
 }: {
   route: ActiveRoute;
   user?: ProfileUser;
   teamSummary?: string;
-  themePref: ThemePreference;
   onClose: () => void;
   onGoTrash: () => void;
   onOpenSettings: () => void;
-  onCycleTheme: () => void;
   onLogout: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -476,7 +460,6 @@ function DrawerFooter({
   const { accounts, switchTo, addAccount, signOutAll } = useAccounts();
   const update = useAppUpdate();
   const accountList = accounts.length > 0 ? accounts : user ? [user] : [];
-  const ThemeIcon = THEME_ICON[themePref];
   const inTrash = route.kind === "trash";
   const displayName = user ? user.name ?? user.email.split("@")[0] : "Settings";
 
@@ -548,13 +531,6 @@ function DrawerFooter({
                 onClick={onOpenSettings}
                 icon={<Settings className="w-[18px] h-[18px]" strokeWidth={STROKE} />}
                 label="Settings & MCP"
-              />
-              <DrawerRow
-                quiet
-                onClick={onCycleTheme}
-                icon={<ThemeIcon className="w-[18px] h-[18px]" strokeWidth={STROKE} />}
-                label="Theme"
-                trailing={themePref.charAt(0).toUpperCase() + themePref.slice(1)}
               />
               <DrawerRow
                 quiet

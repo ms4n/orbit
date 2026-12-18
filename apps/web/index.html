@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -39,8 +39,8 @@
         if (screenR) document.documentElement.style.setProperty("--screen-r", screenR + "px");
       }
     </script>
-    <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#F5F5F7" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#1E1E1E" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <!-- Keep "default". With "black-translucent", installed apps on iOS 26 and
          later get a viewport one status bar short, which leaves a dead strip
@@ -52,24 +52,18 @@
     <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>Orbit</title>
-    <!-- Zero-flash theme boot script before React mounts -->
+    <!-- Fixed dark theme boot script before React mounts -->
     <script>
       (function () {
         try {
-          var pref = localStorage.getItem("orbit_theme") || "system";
-          var dark =
-            pref === "dark" ||
-            (pref === "system" &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
-          var scheme = dark ? "dark" : "light";
-          document.documentElement.setAttribute("data-theme", scheme);
-          document.documentElement.style.colorScheme = scheme;
+          document.documentElement.setAttribute("data-theme", "dark");
+          document.documentElement.style.colorScheme = "dark";
           var csMeta = document.querySelector('meta[name="color-scheme"]');
-          if (csMeta) csMeta.setAttribute("content", scheme);
+          if (csMeta) csMeta.setAttribute("content", "dark");
           var meta = document.querySelector('meta[name="theme-color"]');
           // Phones show the page edge to edge: match its colour (see src/lib/themeColor.ts).
           var phone = window.matchMedia("(max-width: 767px)").matches;
-          var color = dark ? (phone ? "#1E1E1E" : "#161616") : (phone ? "#FFFFFF" : "#F5F5F7");
+          var color = phone ? "#1E1E1E" : "#161616";
           if (meta) meta.setAttribute("content", color);
           if (phone) document.documentElement.style.backgroundColor = color;
         } catch (e) {}

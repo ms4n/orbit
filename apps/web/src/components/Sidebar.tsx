@@ -10,18 +10,14 @@ import {
   Inbox,
   Layers,
   LogOut,
-  Monitor,
-  Moon,
   MoreHorizontal,
   Plus,
   Search,
   Settings,
-  Sun,
   SunMedium,
   Trash2,
 } from "./ui/Icon";
 import type { Project, ReportProject, SavedView } from "@orbit/shared";
-import type { ThemePreference } from "../hooks/useTheme";
 import { Button, Input, Kbd, ProjectDot, cn } from "./ui";
 import { cssColor, paletteVar } from "../lib/colors";
 import { ALL_TEAMS, resolveSidebarTeams } from "../lib/teams";
@@ -155,8 +151,6 @@ interface SidebarProps {
   /** The Personal Tasks section is folded shut (remembered between visits). */
   tasksCollapsed: boolean;
   onToggleTasks: () => void;
-  themePref: ThemePreference;
-  onCycleTheme: () => void;
   onSelectRoute: (route: ActiveRoute) => void;
   onQuickCapture: () => void;
   onOpenCommandPalette: () => void;
@@ -203,8 +197,6 @@ export const Sidebar = memo(function Sidebar({
   onOpenUnassignedProjects,
   tasksCollapsed,
   onToggleTasks,
-  themePref,
-  onCycleTheme,
   onSelectRoute,
   onQuickCapture,
   onOpenCommandPalette,
@@ -623,22 +615,6 @@ export const Sidebar = memo(function Sidebar({
 
         <div className="flex items-center gap-1 pt-1">
           {user && <ProfileMenu user={user} teamSummary={teamSummary} onOpenSettings={onOpenSettings} onOpenHelp={onOpenHelp} />}
-          <Button
-            variant="ghost"
-            size="icon"
-            className={user ? "shrink-0" : undefined}
-            onClick={onCycleTheme}
-            title={`Theme: ${themePref} (click to cycle)`}
-            aria-label="Cycle theme"
-          >
-            {themePref === "dark" ? (
-              <Moon style={ICON_SM} strokeWidth={STROKE} />
-            ) : themePref === "light" ? (
-              <Sun style={ICON_SM} strokeWidth={STROKE} />
-            ) : (
-              <Monitor style={ICON_SM} strokeWidth={STROKE} />
-            )}
-          </Button>
           {!user && (
             <Button variant="ghost" size="icon" onClick={onLogout} title="Sign out" aria-label="Sign out">
               <LogOut style={ICON_SM} strokeWidth={STROKE} />
