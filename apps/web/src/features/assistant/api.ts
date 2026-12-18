@@ -23,7 +23,11 @@ export type AssistantAction =
         | "reminder_set"
         | "reminder_removed"
         | "project_created"
-        | "project_updated";
+        | "project_updated"
+        | "project_deleted"
+        | "category_updated"
+        | "label_updated"
+        | "view_updated";
       taskId?: string;
       title: string;
       scheduledDate?: string | null;
@@ -41,8 +45,19 @@ export type AssistantAction =
       previous: Array<TaskUndoFields & { taskId: string }>;
     }
   | {
-      /** A work item, bug report or feature request; pageId for a tab or comment target. */
-      type: "report_created" | "report_updated" | "report_page_added" | "report_page_updated" | "report_comment_added";
+      /** A work item, bug report, feature request, report project or team change; pageId for a tab or comment target. */
+      type:
+        | "report_created"
+        | "report_updated"
+        | "report_deleted"
+        | "report_page_added"
+        | "report_page_updated"
+        | "report_page_deleted"
+        | "report_comment_added"
+        | "report_comment_updated"
+        | "report_comment_deleted"
+        | "report_project_changed"
+        | "report_team_changed";
       reportId: string;
       number: number;
       pageId?: string | null;
@@ -106,6 +121,8 @@ export async function sendCommand(
   reportId?: string,
   /** Optional uploaded images pasted/picked into the assistant box. */
   attachments?: AssistantAttachment[],
+  /** The report project workspace open on screen, if any. */
+  reportProjectId?: string,
   /** The team workspace on screen (id or slug), so "add a work item" lands there. */
   activeTeam?: string
 ): Promise<AssistantResult> {
@@ -121,6 +138,7 @@ export async function sendCommand(
       text,
       ...context(),
       ...(reportId ? { reportId } : {}),
+      ...(reportProjectId ? { reportProjectId } : {}),
       ...(activeTeam ? { activeTeam } : {}),
       ...(attachments?.length ? { attachments } : {}),
     }),
@@ -140,6 +158,7 @@ export async function sendVoice(
   key?: string,
   account?: string,
   reportId?: string,
+  reportProjectId?: string,
   /** The team workspace on screen (id or slug). */
   activeTeam?: string
 ): Promise<AssistantResult> {
@@ -149,6 +168,7 @@ export async function sendVoice(
   form.append("today", ctx.today);
   form.append("timezone", ctx.timezone);
   if (reportId) form.append("reportId", reportId);
+  if (reportProjectId) form.append("reportProjectId", reportProjectId);
   if (activeTeam) form.append("activeTeam", activeTeam);
   const res = await fetch("/api/v1/assistant/voice", {
     method: "POST",

@@ -128,7 +128,7 @@ export interface LiveTranscriber {
   liveText: string;
   /** Opens the connection now and starts streaming once the mic stream is ready. */
   start: (stream: Promise<MediaStream>) => void;
-  /** Commits the tail and resolves with the full transcript, or null if live transcription failed. */
+  /** Commits the tail and resolves with the full transcript ("" when nothing was said), or null if live transcription failed. */
   finish: () => Promise<string | null>;
   /** Stops everything and clears the text. */
   cancel: () => void;
@@ -384,11 +384,12 @@ export function useLiveTranscriber(): LiveTranscriber {
       s.onChange = check;
       check();
     });
-    const text = ok && !s.failed ? joined(s, true) : "";
+    // "" when it worked and nothing was said, so a caller can tell silence from a failure.
+    const text = ok && !s.failed ? joined(s, true) : null;
     s.onChange = null;
     end(s);
     if (sessionRef.current === s) sessionRef.current = null;
-    return text || null;
+    return text;
   }, [cancel, end]);
 
   useEffect(() => () => cancel(), [cancel]);

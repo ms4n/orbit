@@ -3,6 +3,7 @@ import { Hono, type Context } from "hono";
 import { idempotencyMiddleware } from "../middleware/idempotency";
 import { z } from "zod";
 import type { AppBindings } from "../env";
+import { OWNER_ACCOUNT_ID } from "../accounts";
 import { requireAuth } from "../middleware/auth";
 import { isSuperAdminAccount } from "../accounts";
 import { runAssistant, transcriptionKeywords } from "../assistant/agent";
@@ -44,6 +45,8 @@ const contextSchema = z.object({
   reportId: z.string().trim().min(1).max(100).optional(),
   /** The active team workspace open on screen (id, slug, or name), so "add a work item here" targets it. */
   activeTeam: z.string().trim().min(1).max(120).optional(),
+  /** The report project workspace open on screen, so new reports default to it. */
+  reportProjectId: z.string().trim().min(1).max(100).optional(),
 });
 const commandSchema = contextSchema
   .extend({
@@ -56,10 +59,24 @@ const commandSchema = contextSchema
   });
 
 /** Reports & teams are visibility-scoped per signed-in user; super admins see and manage everything. */
-function reportsContext(c: Context<AppBindings>, reportId: string | undefined, activeTeam: string | undefined) {
+function reportsContext(
+  c: Context<AppBindings>,
+  reportId: string | undefined,
+  reportProjectId?: string,
+  activeTeam?: string
+) {
   const user = c.get("user");
   const isSuperAdmin = isSuperAdminAccount(c.env, c.get("accountId"));
-  return { env: c.env, userEmail: user.email, userName: user.name, isSuperAdmin, reportId, activeTeam };
+  return {
+    env: c.env,
+    userEmail: user.email,
+    userName: user.name,
+    isSuperAdmin,
+    isOwner: isSuperAdmin,
+    reportId,
+    reportProjectId,
+    activeTeam,
+  };
 }
 
 /** Loads uploaded report image bytes from FileStore for multimodal assistant vision. */
@@ -117,7 +134,7 @@ assistantRoutes.post(
       }
       throw new AssistantError("Send text and today's date (YYYY-MM-DD).", 400);
     }
-    const { text, today, timezone, reportId, activeTeam, attachments } = parsed.data;
+    const { text, today, timezone, reportId, reportProjectId, activeTeam, attachments } = parsed.data;
     const images = await loadVisionImages(c, attachments);
     const result = await runAssistant(c.get("db"), createChatProvider(c.env), {
       text,
@@ -125,7 +142,7 @@ assistantRoutes.post(
       timezone,
       attachments,
       images,
-      reports: reportsContext(c, reportId, activeTeam),
+      reports: reportsContext(c, reportId, reportProjectId, activeTeam),
     });
     const allImages = Boolean(attachments?.length && attachments.every((a) => a.contentType.startsWith("image/")));
     const kind = allImages ? "image" : "file";
@@ -148,20 +165,21 @@ assistantRoutes.post("/voice", aiLimit("assistant"), async (c) => {
     timezone: form?.get("timezone") ?? undefined,
     reportId: form?.get("reportId") || undefined,
     activeTeam: form?.get("activeTeam") || undefined,
+    reportProjectId: form?.get("reportProjectId") || undefined,
   });
   if (!ctx.success) throw new AssistantError("Send today's date (YYYY-MM-DD).", 400);
 
   const speech = createSpeechProvider(c.env);
   const transcript = await speech.transcribe(audio, {
     prompt: SPOKEN_COMMAND_PROMPT,
-    keywords: await transcriptionKeywords(c.get("db")),
+    keywords: await transcriptionKeywords(c.get("db"), c.env),
   });
 
   const result = await runAssistant(c.get("db"), createChatProvider(c.env), {
     text: transcript,
     today: ctx.data.today,
     timezone: ctx.data.timezone,
-    reports: reportsContext(c, ctx.data.reportId, ctx.data.activeTeam),
+    reports: reportsContext(c, ctx.data.reportId, ctx.data.reportProjectId, ctx.data.activeTeam),
   });
   return c.json({ transcript, ...result });
 });
@@ -206,7 +224,7 @@ assistantRoutes.get("/live", async (c, next) => {
     upstream = await openLiveUpstream(apiKey, {
       model: c.env.LIVE_STT_MODEL || "gpt-live-transcribe",
       prompt: SPOKEN_COMMAND_PROMPT,
-      keywords: await transcriptionKeywords(c.get("db")),
+      keywords: await transcriptionKeywords(c.get("db"), c.env),
     });
   } catch (err) {
     release();

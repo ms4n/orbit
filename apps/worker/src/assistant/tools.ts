@@ -1,4 +1,4 @@
-import { createTaskPageSchema, createTaskSchema, updateTaskSchema, type Category, type Project, type Task } from "@orbit/shared";
+import { createTaskPageSchema, createTaskSchema, updateTaskPageSchema, updateTaskSchema, type Category, type Project, type Task } from "@orbit/shared";
 import type { AccountDb } from "../db/account-db";
 import { CategoryService } from "../services/category-service";
 import { ProjectService } from "../services/project-service";
@@ -45,6 +45,7 @@ export const ASSISTANT_TOOLS: ToolSpec[] = [
         parentTaskId: { type: "string", description: "Makes it a subtask of this task" },
         section: SECTION_PARAM,
         scheduledTime: { type: "string", description: "HH:MM (24h) on scheduledDate, only if the user gives a time" },
+        externalUrl: { type: "string", description: "Optional http(s) URL linked to the task" },
         recurrence: RECURRENCE_PARAM,
         remindAt: REMIND_AT_PARAM,
       },
@@ -67,6 +68,7 @@ export const ASSISTANT_TOOLS: ToolSpec[] = [
         status: { type: "string", enum: ["open", "waiting"] },
         appendNotes: { type: "string", description: "Text to add after the existing notes (keeps them)" },
         scheduledTime: { type: ["string", "null"], description: "HH:MM (24h), or null to clear" },
+        externalUrl: { type: ["string", "null"], description: "http(s) URL linked to the task, or null to clear" },
         estimatedMinutes: { type: ["integer", "null"], minimum: 1, maximum: 1440 },
         recurrence: RECURRENCE_PARAM,
         parentTaskId: { type: ["string", "null"], description: "Make it a subtask of this task, or null to make it top level" },
@@ -104,6 +106,36 @@ export const ASSISTANT_TOOLS: ToolSpec[] = [
         taskId: { type: "string" },
         title: { type: "string", description: "Up to 60 characters, not already a tab of the task" },
         body: { type: "string", description: "Markdown" },
+      },
+    },
+  },
+  {
+    name: "update_task_tab",
+    description:
+      "Edit or rename an existing markdown tab on a task. mode \"append\" adds to the end (default); \"replace\" rewrites it, only when the user asks.",
+    parameters: {
+      type: "object",
+      required: ["taskId", "tab"],
+      additionalProperties: false,
+      properties: {
+        taskId: { type: "string" },
+        tab: { type: "string", description: "Tab id or exact tab title" },
+        title: { type: "string", description: "New tab name, up to 60 characters" },
+        body: { type: "string", description: "Markdown" },
+        mode: { type: "string", enum: ["append", "replace"], description: "Default append" },
+      },
+    },
+  },
+  {
+    name: "delete_task_tab",
+    description: "Remove a markdown tab from a task. Only when the user explicitly asks to delete the tab.",
+    parameters: {
+      type: "object",
+      required: ["taskId", "tab"],
+      additionalProperties: false,
+      properties: {
+        taskId: { type: "string" },
+        tab: { type: "string", description: "Tab id or exact tab title" },
       },
     },
   },
@@ -256,6 +288,7 @@ export function createToolExecutor(
             parentTaskId: parentTaskId ?? null,
             sectionId: (await extra.sectionIdFor(args.section, projectId)) ?? null,
             scheduledTime: str(args.scheduledTime) ?? null,
+            externalUrl: str(args.externalUrl) ?? null,
             recurrenceRule: recurrenceFromArg(args.recurrence) ?? null,
           });
           if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
@@ -287,6 +320,7 @@ export function createToolExecutor(
           if (args.notes !== undefined) patch.description = args.notes === null ? null : str(args.notes) ?? null;
           if (str(args.appendNotes)) patch.description = appendNotes(before.description, String(args.appendNotes));
           if (args.scheduledTime !== undefined) patch.scheduledTime = args.scheduledTime === null ? null : str(args.scheduledTime);
+          if (args.externalUrl !== undefined) patch.externalUrl = args.externalUrl === null ? null : str(args.externalUrl) ?? null;
           if (args.estimatedMinutes !== undefined) patch.estimatedMinutes = args.estimatedMinutes;
           if (args.recurrence !== undefined) patch.recurrenceRule = recurrenceFromArg(args.recurrence);
           if (args.parentTaskId !== undefined) {
@@ -347,6 +381,41 @@ export function createToolExecutor(
           const task = await taskSvc.getTaskById(taskId);
           actions.push({ type: "updated", taskId, title: task?.title ?? page.title, scheduledDate: task?.scheduledDate });
           return { ok: true, output: { taskId, tab: page.title } };
+        }
+        case "update_task_tab": {
+          const taskId = str(args.taskId);
+          const tabRef = str(args.tab);
+          if (!taskId || !tabRef) return fail("taskId and tab are required");
+          const detail = await taskSvc.getTaskDetail(taskId);
+          if (!detail) return fail("Task not found");
+          const existing =
+            detail.pages.find((p) => p.id === tabRef) ??
+            detail.pages.find((p) => p.title.toLowerCase() === tabRef.toLowerCase());
+          if (!existing) {
+            const titles = detail.pages.map((p) => `"${p.title}"`).join(", ");
+            return fail(`The task has no tab "${tabRef}".${titles ? ` Its tabs: ${titles}.` : " It has no tabs."}`);
+          }
+          const patch: Record<string, unknown> = {};
+          if (args.title !== undefined) patch.title = str(args.title);
+          if (typeof args.body === "string" && args.body.trim()) {
+            patch.body = args.mode === "replace" ? args.body.trim() : appendNotes(existing.body, args.body);
+          }
+          if (Object.keys(patch).length === 0) return fail("Nothing to change");
+          const parsed = updateTaskPageSchema.safeParse(patch);
+          if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+          const updated = await taskSvc.updatePage(taskId, existing.id, parsed.data, "assistant");
+          actions.push({ type: "updated", taskId, title: detail.title, scheduledDate: detail.scheduledDate });
+          return { ok: true, output: { taskId, tab: updated.title } };
+        }
+        case "delete_task_tab": {
+          const taskId = str(args.taskId);
+          const tabRef = str(args.tab);
+          if (!taskId || !tabRef) return fail("taskId and tab are required");
+          const existing = await taskSvc.findPage(taskId, tabRef);
+          const task = await taskSvc.getTaskById(taskId);
+          await taskSvc.deletePage(taskId, existing.id, "assistant");
+          actions.push({ type: "updated", taskId, title: task?.title ?? existing.title, scheduledDate: task?.scheduledDate });
+          return { ok: true, output: { taskId, deletedTab: existing.title } };
         }
         case "complete_task": {
           const taskId = str(args.taskId);

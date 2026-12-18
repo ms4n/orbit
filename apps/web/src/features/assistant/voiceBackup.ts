@@ -27,6 +27,8 @@ export interface SavedClip {
   reportId?: string;
   /** The team workspace on screen when it was recorded (Orbit 2.0). */
   activeTeam?: string;
+  /** The report project workspace open when recorded, if any. */
+  reportProjectId?: string;
 }
 
 const DB_NAME = "orbit-voice";

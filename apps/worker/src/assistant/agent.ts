@@ -38,8 +38,12 @@ export interface AssistantRequest {
     userName?: string;
     /** True when the signed-in user is the owner or a configured super admin. */
     isSuperAdmin?: boolean;
+    /** Legacy alias for isSuperAdmin (from PR #9 callers). */
+    isOwner?: boolean;
     /** The report open on screen, if any: "this", "it" and "the bug" mean it. */
     reportId?: string;
+    /** The report project workspace open on screen, if any. */
+    reportProjectId?: string;
     /** The team currently selected in the UI (id, slug, or name), if any. */
     activeTeam?: string;
   };
@@ -80,6 +84,7 @@ export async function runAssistant(
     projects,
     categories,
     actions,
+    chat,
   });
   const executeTask: ToolExecutor = (call) =>
     EXTRA_TASK_TOOL_NAMES.has(call.name) ? extraTools.execute(call) : executeBasic(call);
@@ -87,7 +92,8 @@ export async function runAssistant(
   let reportContext: Parameters<typeof buildSystemPrompt>[0]["reports"];
   if (req.reports) {
     const reportSvc = new ReportService(req.reports.env);
-    const isSuperAdmin = req.reports.isSuperAdmin ?? isSuperAdminEmail(req.reports.env, req.reports.userEmail);
+    const isSuperAdmin =
+      req.reports.isSuperAdmin ?? req.reports.isOwner ?? isSuperAdminEmail(req.reports.env, req.reports.userEmail);
     const viewer: VisibilityViewer = { email: req.reports.userEmail, isSuperAdmin };
     const [all, reportProjects, reportTeams] = await Promise.all([
       reportSvc.list({}, viewer),
@@ -96,6 +102,9 @@ export async function runAssistant(
     ]);
     const recent = [...all].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, RECENT_REPORTS);
     const open = req.reports.reportId ? all.find((r) => r.id === req.reports!.reportId) : undefined;
+    const activeProject = req.reports.reportProjectId
+      ? reportProjects.find((p) => p.id === req.reports!.reportProjectId)?.name
+      : undefined;
     const teamNameById = new Map(reportTeams.map((t) => [t.id, t.name]));
     const activeTeam = req.reports.activeTeam
       ? reportTeams.find((t) => {
@@ -105,8 +114,11 @@ export async function runAssistant(
       : undefined;
     reportContext = {
       recent: recent.map((r) => compactReport(r, reportProjects, reportTeams)),
-      open: open ? fullReport(open, reportProjects, reportTeams) : undefined,
-      projects: reportProjects.map((p) => (p.teamId && teamNameById.has(p.teamId) ? `${p.name} (${teamNameById.get(p.teamId)})` : p.name)),
+      open: open ? fullReport(open, reportProjects, undefined, reportTeams) : undefined,
+      projects: reportProjects.map((p) => {
+        const teamPart = p.teamId && teamNameById.has(p.teamId) ? `, team=${teamNameById.get(p.teamId)}` : "";
+        return `${p.name} (${p.isPublic ? "public" : "private"}${teamPart})`;
+      }),
       teams: reportTeams.map((t) => ({
         name: t.name,
         slug: t.slug,
@@ -115,7 +127,9 @@ export async function runAssistant(
         members: t.members,
       })),
       activeTeam: activeTeam ? `${activeTeam.name} (${activeTeam.slug}, mode=${activeTeam.boardMode})` : undefined,
+      activeProject,
       isSuperAdmin,
+      isOwner: isSuperAdmin,
       people: reportSvc.users().map((u) => (u.name ? `${u.name} <${u.email}>` : u.email)),
     };
     const reportTools = createReportToolExecutor(
@@ -123,7 +137,7 @@ export async function runAssistant(
       `assistant:${req.reports.userEmail}`,
       actions,
       undefined,
-      { name: req.reports.userName, email: req.reports.userEmail, isSuperAdmin }
+      { name: req.reports.userName, email: req.reports.userEmail, isSuperAdmin, isOwner: isSuperAdmin }
     );
     execute = (call) => (REPORT_TOOL_NAMES.has(call.name) ? reportTools.execute(call) : executeTask(call));
   }
@@ -171,11 +185,19 @@ export async function runAssistant(
   };
 }
 
-/** Project names help speech-to-text spell them right. */
-export async function transcriptionKeywords(db: AccountDb): Promise<string[]> {
+/** Project, category, report project and team names help speech-to-text spell them right. */
+export async function transcriptionKeywords(db: AccountDb, reportEnv?: ReportToolEnv): Promise<string[]> {
   const [projects, categories] = await Promise.all([
     new ProjectService(db).listProjects(),
     new CategoryService(db).list(),
   ]);
-  return [...projects.map((p) => p.name), ...categories.map((c) => c.name)].slice(0, 50);
+  const extra: string[] = [];
+  if (reportEnv) {
+    try {
+      const reportSvc = new ReportService(reportEnv);
+      const [rProjects, rTeams] = await Promise.all([reportSvc.listProjects(), reportSvc.listTeams()]);
+      extra.push(...rProjects.map((p) => p.name), ...rTeams.map((t) => t.name));
+    } catch {}
+  }
+  return [...new Set([...extra, ...projects.map((p) => p.name), ...categories.map((c) => c.name)])].slice(0, 50);
 }

@@ -187,3 +187,288 @@
     transition: opacity 200ms ease;
   }
 }
+
+/* ---- The typing box's layout ----------------------------------------- */
+/*
+ * One grid, two arrangements, so the field is never remounted (it keeps focus
+ * and caret). One line: a pill, [attach] [field] [mic] [send] in a row. Longer
+ * text or files: a card, the field across the full width and a bar below it,
+ * attach on the left, mic and send on the right. The gaps here are kept in
+ * step with PILL_GAPS_PX in VoiceDock, which works out the pill's field width.
+ */
+.voice-compose {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "clip text actions";
+  align-items: end;
+  column-gap: 2px;
+}
+.voice-compose[data-expanded] {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "text text"
+    "clip actions";
+  align-items: center;
+  column-gap: 0;
+  row-gap: 4px;
+}
+.voice-compose-clip {
+  grid-area: clip;
+}
+.voice-compose-text {
+  grid-area: text;
+  width: 100%;
+}
+.voice-compose-actions {
+  grid-area: actions;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.voice-compose[data-expanded] .voice-compose-actions {
+  gap: 12px;
+}
+
+/* ---- The box's mic button --------------------------------------------- */
+/*
+ * Off it is a plain tertiary icon (Tailwind classes in VoiceDock). On, it takes
+ * Orbit's voice green: a deeper green icon in light mode, a brighter one in
+ * dark, over a quiet blob of green that slowly changes shape and swells a
+ * touch with your voice (--mic-level, 0 to 1, set from VoiceDock). No ring.
+ * The blob stays inside the button's box but for a 2px soft edge, well clear
+ * of send (10px away or more).
+ */
+.voice-mic {
+  /* About 4.6:1 on the white glass over the blob's centre tint. */
+  --mic-on: #44790C;
+  --mic-tint: 74 127 14;
+  --mic-a: 0.14;
+}
+[data-theme="dark"] .voice-mic {
+  /* About 6:1 on the dark glass over the blob's centre tint. */
+  --mic-on: #B5E668;
+  --mic-tint: 151 205 69;
+  --mic-a: 0.22;
+}
+.voice-mic[data-on] {
+  color: var(--mic-on);
+}
+@media (hover: hover) {
+  .voice-mic[data-on]:hover .voice-mic-blob {
+    --mic-boost: 1.3;
+  }
+}
+.voice-mic[data-on]:active .voice-mic-blob {
+  --mic-boost: 1.45;
+}
+.voice-mic-blob {
+  --mic-level: 0;
+  --mic-boost: 1;
+  position: absolute;
+  inset: 0;
+  border-radius: 56% 44% 60% 40% / 45% 57% 43% 55%;
+  /* Lighter in the middle under the icon, fuller towards the edge, then fading out. */
+  background: radial-gradient(
+    closest-side,
+    rgb(var(--mic-tint) / calc(var(--mic-a) * 0.7 * var(--mic-boost))) 0%,
+    rgb(var(--mic-tint) / calc(var(--mic-a) * var(--mic-boost))) 68%,
+    rgb(var(--mic-tint) / calc(var(--mic-a) * 0.45 * var(--mic-boost))) 100%
+  );
+  filter: blur(2px);
+  scale: calc(1 + var(--mic-level) * 0.07);
+  animation: voice-mic-morph 4.8s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes voice-mic-morph {
+  0%,
+  100% {
+    border-radius: 56% 44% 60% 40% / 45% 57% 43% 55%;
+    rotate: 0deg;
+  }
+  33% {
+    border-radius: 44% 56% 47% 53% / 57% 43% 57% 43%;
+    rotate: 120deg;
+  }
+  66% {
+    border-radius: 58% 42% 51% 49% / 47% 55% 45% 53%;
+    rotate: 240deg;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* A still, softly organic tint: no morphing, no swelling. */
+  .voice-mic-blob {
+    animation: none;
+    scale: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .voice-mic-blob {
+    filter: none;
+  }
+}
+@media (forced-colors: active) {
+  .voice-mic-blob {
+    display: none;
+  }
+  .voice-mic[data-on] {
+    outline: 1px solid ButtonText;
+  }
+}
+
+/* ---- Working on it ---------------------------------------------------- */
+/*
+ * The surface-z3 glass pill, its 1px edge drawn by ::before instead of the
+ * border: the hairline, with a green sheen sweeping along it. The mask keeps
+ * the gradient to that 1px ring, so the glass inside stays clean.
+ */
+.voice-think.surface-z3 {
+  --sheen: rgba(74, 127, 14, 0.4);
+  --sheen-still: rgba(74, 127, 14, 0.2);
+  position: relative;
+  border-color: transparent;
+}
+[data-theme="dark"] .voice-think.surface-z3 {
+  --sheen: rgba(151, 205, 69, 0.5);
+  --sheen-still: rgba(151, 205, 69, 0.24);
+}
+.voice-think::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(110deg, var(--border-hairline) 20%, var(--sheen) 50%, var(--border-hairline) 80%);
+  background-size: 240% 100%;
+  background-position: 180% 0;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: voice-think-sheen 2.8s linear infinite;
+  pointer-events: none;
+}
+@keyframes voice-think-sheen {
+  to {
+    background-position: -60% 0;
+  }
+}
+
+/* Three small voice-green bars, pulsing one after another. */
+.voice-think-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 14px;
+  flex-shrink: 0;
+  --bar: #4A7F0E;
+}
+[data-theme="dark"] .voice-think-bars {
+  --bar: #97CD45;
+}
+.voice-think-bars > i {
+  display: block;
+  width: 2.5px;
+  border-radius: 99px;
+  background: var(--bar);
+  transform-origin: 50% 50%;
+  animation: voice-think-bar 1.1s ease-in-out infinite;
+}
+.voice-think-bars > i:nth-child(1) {
+  height: 7px;
+}
+.voice-think-bars > i:nth-child(2) {
+  height: 13px;
+  animation-delay: 0.18s;
+}
+.voice-think-bars > i:nth-child(3) {
+  height: 9px;
+  animation-delay: 0.36s;
+}
+@keyframes voice-think-bar {
+  0%,
+  100% {
+    transform: scaleY(0.5);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+/* "Working on it": plain primary text, with a soft shimmer where motion is welcome. */
+.voice-think-text {
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) {
+  @supports ((-webkit-background-clip: text) or (background-clip: text)) {
+    .voice-think-text {
+      background: linear-gradient(
+        90deg,
+        var(--text-secondary) 0%,
+        var(--text-primary) 48%,
+        var(--text-secondary) 100%
+      );
+      background-size: 220% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: voice-think-shimmer 2.1s ease-in-out infinite;
+    }
+  }
+}
+@keyframes voice-think-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+/* The round stop: a soft tint of the text colour, a step stronger on hover and press. */
+.voice-think-stop {
+  background-color: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+[data-theme="dark"] .voice-think-stop {
+  background-color: color-mix(in srgb, var(--text-primary) 12%, transparent);
+}
+@media (hover: hover) {
+  .voice-think-stop:hover {
+    background-color: color-mix(in srgb, var(--text-primary) 11%, transparent);
+  }
+  [data-theme="dark"] .voice-think-stop:hover {
+    background-color: color-mix(in srgb, var(--text-primary) 17%, transparent);
+  }
+}
+.voice-think-stop:active {
+  background-color: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+[data-theme="dark"] .voice-think-stop:active {
+  background-color: color-mix(in srgb, var(--text-primary) 20%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* The edge rests as an even, faint green line; the bars stand still. */
+  .voice-think::before {
+    animation: none;
+    background: var(--sheen-still);
+  }
+  .voice-think-bars > i {
+    animation: none;
+    transform: scaleY(0.8);
+    opacity: 0.85;
+  }
+}
+@media (forced-colors: active) {
+  .voice-think::before {
+    display: none;
+  }
+  .voice-think.surface-z3 {
+    border-color: CanvasText;
+  }
+  .voice-think-bars > i {
+    background: CanvasText;
+  }
+}

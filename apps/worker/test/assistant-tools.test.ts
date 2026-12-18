@@ -18,6 +18,7 @@ import { createToolExecutor } from "../src/assistant/tools";
 import { EXTRA_TASK_TOOL_NAMES, createExtraTaskToolExecutor, localDate, localTimeToUtc, recurrenceFromArg } from "../src/assistant/task-tools-extra";
 import { createReportToolExecutor } from "../src/assistant/report-tools";
 import { runAssistant } from "../src/assistant/agent";
+import { createChatProvider, createSpeechProvider } from "../src/assistant/providers";
 import type { AssistantAction, ChatProvider, ToolCall, ToolLoopInput, ToolResult } from "../src/assistant/types";
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -41,6 +42,29 @@ describe("localTimeToUtc", () => {
     assert.equal(recurrenceFromArg(null), null);
     assert.deepEqual(JSON.parse(recurrenceFromArg({ freq: "weekly" })!), { freq: "weekly", interval: 1, mode: "scheduled" });
     assert.throws(() => recurrenceFromArg({ freq: "yearly" }), /recurrence/);
+  });
+});
+
+describe("provider routing", () => {
+  const baseEnv = {
+    OPENAI_API_KEY: "test-openai-key",
+    ANTHROPIC_API_KEY: "test-anthropic-key",
+  } as unknown as Env;
+
+  test("routes chat/tool calling to Claude Sonnet 5.5 while keeping OpenAI for speech transcription", () => {
+    const chat = createChatProvider({ ...baseEnv, AI_PROVIDER: "anthropic" });
+    const speech = createSpeechProvider({ ...baseEnv, AI_PROVIDER: "anthropic" });
+    assert.equal(chat.id, "anthropic");
+    assert.equal(chat.model, "claude-sonnet-5-5");
+    assert.equal(speech.id, "openai");
+    assert.equal(speech.model, "gpt-transcribe");
+  });
+
+  test("honors explicit AI_MODEL and STT_MODEL overrides", () => {
+    const chat = createChatProvider({ ...baseEnv, AI_PROVIDER: "anthropic", AI_MODEL: "claude-opus-5-5" });
+    const speech = createSpeechProvider({ ...baseEnv, STT_MODEL: "gpt-4o-transcribe" });
+    assert.equal(chat.model, "claude-opus-5-5");
+    assert.equal(speech.model, "gpt-4o-transcribe");
   });
 });
 
@@ -295,49 +319,154 @@ describe("assistant task and report tools", { skip }, () => {
     assert.ok(entries.some((e) => e.summary.includes("call mom")));
   });
 
-  test("report tools: owners, private only, timeline, owner filter", async () => {
+  test("report tools: owners, explicit publishing, multi-project, teams, comments and deletes", async () => {
     const actions: AssistantAction[] = [];
-    const { execute } = createReportToolExecutor(env, `assistant:${OWNER}`, actions, () => {});
-    const created = await execute({ name: "create_report", args: { type: "bug", title: `Export button broken ${run}` } });
+    const ownerExec = createReportToolExecutor(env, `assistant:${OWNER}`, actions, () => {}, {
+      email: OWNER,
+      name: "Owner",
+      isOwner: true,
+    }).execute;
+    const memberExec = createReportToolExecutor(env, `assistant:${SECOND}`, actions, () => {}, {
+      email: SECOND,
+      name: "Second",
+      isOwner: false,
+    }).execute;
+
+    // Owner creates two report projects (one public) and a team; non-owner is refused for teams & project publishing.
+    const projA = await ownerExec({ name: "manage_report_project", args: { action: "create", name: `Core ${run}`, isPublic: true } });
+    assert.equal(projA.ok, true, JSON.stringify(projA.output));
+    const projB = await ownerExec({ name: "manage_report_project", args: { action: "create", name: `Portal ${run}` } });
+    assert.equal(projB.ok, true, JSON.stringify(projB.output));
+    const deniedPubProj = await memberExec({
+      name: "manage_report_project",
+      args: { action: "update", project: `Portal ${run}`, isPublic: true },
+    });
+    assert.equal(deniedPubProj.ok, false);
+    const deniedTeam = await memberExec({ name: "manage_report_team", args: { action: "create", name: `Ops ${run}` } });
+    assert.equal(deniedTeam.ok, false);
+    const teamRes = await ownerExec({
+      name: "manage_report_team",
+      args: { action: "create", name: `Ops ${run}`, members: [OWNER, SECOND] },
+    });
+    assert.equal(teamRes.ok, true, JSON.stringify(teamRes.output));
+
+    // New reports default to private unless public: true is explicitly passed.
+    const created = await ownerExec({
+      name: "create_report",
+      args: {
+        type: "bug",
+        title: `Export button broken ${run}`,
+        projects: [`Core ${run}`, `Portal ${run}`],
+        teams: [`Ops ${run}`],
+        reporter: "Asha",
+      },
+    });
     assert.equal(created.ok, true, JSON.stringify(created.output));
     const number = String(out(created).number);
     const svc = new ReportService(env);
-    assert.equal((await svc.get(number)).hiddenFromPublic, true);
+    const initial = await svc.get(number);
+    assert.equal(initial.hiddenFromPublic, true);
+    assert.equal(initial.projectIds.length, 2);
+    assert.equal(initial.teamIds.length, 1);
 
-    const owned = await execute({ name: "update_report", args: { ref: number, owners: [SECOND], status: "in_progress" } });
+    const owned = await ownerExec({
+      name: "update_report",
+      args: { ref: number, owners: [SECOND], status: "in_progress", type: "feature" },
+    });
     assert.equal(owned.ok, true, JSON.stringify(owned.output));
     assert.deepEqual((await svc.get(number)).owners, [SECOND]);
-    const unknown = await execute({ name: "update_report", args: { ref: number, owners: ["nobody@example.com"] } });
+    assert.equal((await svc.get(number)).type, "feature");
+    const unknown = await ownerExec({ name: "update_report", args: { ref: number, owners: ["nobody@example.com"] } });
     assert.equal(unknown.ok, false);
 
-    const found = await execute({ name: "find_reports", args: { owner: SECOND } });
-    assert.ok((found.output as Array<{ number: number }>).some((r) => String(r.number) === number));
+    const foundByTeam = await ownerExec({ name: "find_reports", args: { team: `Ops ${run}`, reporter: "Asha" } });
+    assert.ok((foundByTeam.output as Array<{ number: number }>).some((r) => String(r.number) === number));
 
-    const full = out(await execute({ name: "get_report", args: { ref: number } }));
-    assert.deepEqual(full.owners, [SECOND]);
-    const timeline = full.timeline as Array<{ status: string }>;
-    assert.deepEqual(timeline.map((e) => e.status).slice(-1), ["in_progress"]);
-
-    // Never public: false is refused before anything is written.
-    const pub = await execute({ name: "update_report", args: { ref: number, private: false } });
-    assert.equal(pub.ok, false);
-    assert.match(JSON.stringify(pub.output), /can't make a report public/);
-
-    // A person made it public; the assistant may make it private again.
-    await svc.update(number, { hiddenFromPublic: false }, { byPerson: true });
-    const priv = await execute({ name: "update_report", args: { ref: number, private: true } });
+    // Explicit publishing and unpublishing of report + tab work via voice for signed-in users.
+    const pub = await ownerExec({ name: "update_report", args: { ref: number, public: true } });
+    assert.equal(pub.ok, true, JSON.stringify(pub.output));
+    assert.equal((await svc.get(number)).hiddenFromPublic, false);
+    const priv = await ownerExec({ name: "update_report", args: { ref: number, public: false } });
     assert.equal(priv.ok, true, JSON.stringify(priv.output));
     assert.equal((await svc.get(number)).hiddenFromPublic, true);
 
-    // Tabs: same rule.
-    await execute({ name: "add_report_page", args: { ref: number, title: "Notes", body: "hi" } });
-    const report = await svc.get(number);
-    await svc.updatePage(report.id, "Notes", { isPublic: true }, { byPerson: true });
-    const tabPub = await execute({ name: "update_report_page", args: { ref: number, page: "Notes", private: false } });
-    assert.equal(tabPub.ok, false);
-    const tabPriv = await execute({ name: "update_report_page", args: { ref: number, page: "Notes", private: true } });
+    await ownerExec({ name: "add_report_page", args: { ref: number, title: "Notes", body: "hi" } });
+    const tabPub = await ownerExec({ name: "update_report_page", args: { ref: number, page: "Notes", public: true } });
+    assert.equal(tabPub.ok, true, JSON.stringify(tabPub.output));
+    assert.equal((await svc.get(number)).pages[0]?.isPublic, true);
+    const tabPriv = await ownerExec({ name: "update_report_page", args: { ref: number, page: "Notes", public: false } });
     assert.equal(tabPriv.ok, true, JSON.stringify(tabPriv.output));
     assert.equal((await svc.get(number)).pages[0]?.isPublic, false);
+
+    // Comment add, edit and delete, plus tab delete and report delete.
+    const addedComment = await ownerExec({ name: "add_report_comment", args: { ref: number, body: "first draft" } });
+    assert.equal(addedComment.ok, true);
+    const commentId = (out(addedComment).comment as { id: string }).id;
+    const editedComment = await ownerExec({
+      name: "update_report_comment",
+      args: { ref: number, commentId, body: "fixed typo" },
+    });
+    assert.equal(editedComment.ok, true);
+    assert.equal((await svc.listComments(number))[0]?.body, "fixed typo");
+    const deletedComment = await ownerExec({ name: "delete_report_comment", args: { ref: number, commentId } });
+    assert.equal(deletedComment.ok, true);
+    assert.equal((await svc.listComments(number)).length, 0);
+
+    const deletedTab = await ownerExec({ name: "delete_report_page", args: { ref: number, page: "Notes" } });
+    assert.equal(deletedTab.ok, true);
+    assert.equal((await svc.get(number)).pages.length, 0);
+
+    const deletedReport = await ownerExec({ name: "delete_report", args: { ref: number } });
+    assert.equal(deletedReport.ok, true);
+    await assert.rejects(() => svc.get(number));
+  });
+
+  test("task tabs, categories, labels, saved views and project unarchive/sections", async () => {
+    const db = new AccountDb(DB, `acct-full-${run}`);
+    const projSvc = new ProjectService(db);
+    const { call } = await tools(db);
+    const createdProj = await call("create_project", { name: "Roadmap" });
+    assert.equal(createdProj.ok, true);
+    const taskId = String(out(await call("create_task", { title: "ship voice tools", externalUrl: "https://orbit.liwip.com" })).id);
+    assert.equal((await new TaskService(db).getTaskById(taskId))?.externalUrl, "https://orbit.liwip.com");
+
+    // Task tab add, append, rename and delete.
+    assert.equal((await call("add_task_tab", { taskId, title: "Spec", body: "line 1" })).ok, true);
+    assert.equal((await call("update_task_tab", { taskId, tab: "Spec", body: "line 2", title: "Plan" })).ok, true);
+    const detail = await new TaskService(db).getTaskDetail(taskId);
+    assert.equal(detail?.pages[0]?.title, "Plan");
+    assert.match(detail?.pages[0]?.body ?? "", /line 1\n\nline 2/);
+    assert.equal((await call("delete_task_tab", { taskId, tab: "Plan" })).ok, true);
+    assert.equal((await new TaskService(db).getTaskDetail(taskId))?.pages.length, 0);
+
+    // Project section rename/delete + archive/unarchive.
+    assert.equal((await call("manage_project", { project: "Roadmap", addSection: "Backlog" })).ok, true);
+    assert.equal((await call("manage_project", { project: "Roadmap", renameSection: { from: "Backlog", to: "Later" } })).ok, true);
+    assert.equal((await call("manage_project", { project: "Roadmap", deleteSection: "Later" })).ok, true);
+    assert.equal((await call("manage_project", { project: "Roadmap", archive: true })).ok, true);
+    assert.equal((await projSvc.listProjects()).length, 0);
+    assert.equal((await call("manage_project", { project: "Roadmap", archive: false })).ok, true);
+    assert.equal((await projSvc.listProjects()).length, 1);
+
+    // Category, label and saved view CRUD.
+    assert.equal((await call("manage_category", { action: "create", name: "Ops" })).ok, true);
+    assert.equal((await call("manage_category", { action: "update", category: "Ops", name: "Operations" })).ok, true);
+    assert.equal((await call("manage_category", { action: "delete", category: "Operations" })).ok, true);
+    assert.equal((await call("manage_label", { action: "create", name: "urgent-call" })).ok, true);
+    assert.equal((await call("manage_label", { action: "delete", name: "urgent-call" })).ok, true);
+
+    const viewRes = await call("manage_saved_view", {
+      action: "create",
+      name: "P1 Roadmap",
+      conditions: [
+        { field: "priority", op: "eq", value: 1 },
+        { field: "projectName", op: "eq", value: "Roadmap" },
+      ],
+    });
+    assert.equal(viewRes.ok, true, JSON.stringify(viewRes.output));
+    assert.equal((await projSvc.listSavedViews()).length, 1);
+    assert.equal((await call("manage_saved_view", { action: "delete", name: "P1 Roadmap" })).ok, true);
+    assert.equal((await projSvc.listSavedViews()).length, 0);
   });
 
   test("runAssistant offers the new tools and routes them; prompt carries the routing rules", async () => {

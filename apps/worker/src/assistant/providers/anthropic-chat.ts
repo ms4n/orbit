@@ -13,17 +13,18 @@ export class AnthropicChatProvider implements ChatProvider {
 
   constructor(
     apiKey: string,
-    readonly model = "claude-opus-5-5",
+    readonly model = "claude-sonnet-5-5",
     private effort: Effort = "low"
   ) {
     this.client = new Anthropic({ apiKey });
   }
 
   async runToolLoop({ system, userText, images, tools, execute, maxSteps }: ToolLoopInput) {
+    const safeText = userText.trim() || "Attached file(s).";
     const userContent: Anthropic.Beta.BetaMessageParam["content"] =
       images && images.length > 0
         ? [
-            { type: "text", text: userText },
+            { type: "text", text: safeText },
             ...images.map((img) => ({
               type: "image" as const,
               source: {
@@ -33,7 +34,7 @@ export class AnthropicChatProvider implements ChatProvider {
               },
             })),
           ]
-        : userText;
+        : safeText;
     const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: userContent }];
     const toolDefs: Anthropic.Beta.BetaTool[] = tools.map((t) => ({
       name: t.name,
