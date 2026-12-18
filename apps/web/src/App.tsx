@@ -5,9 +5,15 @@ import {
   REPORT_TYPE_LABELS,
   getLocalToday,
   reportProjectIds,
+  type Category,
+  type Label,
+  type Project,
+  type Reminder,
   type Report,
   type ReportType,
   type ReportsPayload,
+  type SavedView,
+  type Section,
   type Task,
   type TaskPriority,
 } from "@orbit/shared";
@@ -39,26 +45,37 @@ import {
   publicBoardUrl,
   teamKey,
   teamProjects,
+  viewerTeamSummary,
 } from "./lib/teams";
 import { useReportProjectRanking } from "./hooks/useReportProjectRanking";
 import { useStoredFlag } from "./hooks/useStoredFlag";
 import { MobileNav } from "./components/MobileNav";
 import { MobileDrawer } from "./components/MobileDrawer";
-import { TaskInspector } from "./components/TaskInspector";
-import { QuickCaptureModal } from "./components/QuickCaptureModal";
-import { ReschedulePopover } from "./components/ReschedulePopover";
-import { CommandPalette } from "./components/CommandPalette";
-import { KeyboardHelpModal } from "./components/KeyboardHelpModal";
-import { BulkActionBar } from "./components/BulkActionBar";
 import { StatusBanners, UndoToast } from "./components/UndoToast";
-import { SmartViewBuilderModal } from "./components/SmartViewBuilderModal";
-import { SettingsModal } from "./components/SettingsModal";
 import { SignInScreen } from "./components/SignInScreen";
+import type { SettingsTab } from "./components/SettingsModal";
 
 // Internal only: kept out of the main bundle and reachable only in dev builds.
 const DesignSystemView = lazy(() => import("./views/DesignSystemView").then((m) => ({ default: m.DesignSystemView })));
 // In the Works as visitors see it; shares its chunk with the public /board page.
 const RoadmapView = lazy(() => import("./views/RoadmapView").then((m) => ({ default: m.RoadmapView })));
+// Lazy-loaded heavy editors, inspectors, and infrequent dialogs to keep initial bundle lean.
+const TaskInspector = lazy(() => import("./components/TaskInspector").then((m) => ({ default: m.TaskInspector })));
+const ReportPanel = lazy(() => import("./components/ReportPanel").then((m) => ({ default: m.ReportPanel })));
+const ReportSheet = lazy(() => import("./components/ReportSheet").then((m) => ({ default: m.ReportSheet })));
+const NewReportDialog = lazy(() => import("./components/NewReportDialog").then((m) => ({ default: m.NewReportDialog })));
+const QuickCaptureModal = lazy(() => import("./components/QuickCaptureModal").then((m) => ({ default: m.QuickCaptureModal })));
+const CommandPalette = lazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const KeyboardHelpModal = lazy(() => import("./components/KeyboardHelpModal").then((m) => ({ default: m.KeyboardHelpModal })));
+const ReschedulePopover = lazy(() => import("./components/ReschedulePopover").then((m) => ({ default: m.ReschedulePopover })));
+const SmartViewBuilderModal = lazy(() =>
+  import("./components/SmartViewBuilderModal").then((m) => ({ default: m.SmartViewBuilderModal }))
+);
+const SettingsModal = lazy(() => import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })));
+const BulkActionBar = lazy(() => import("./components/BulkActionBar").then((m) => ({ default: m.BulkActionBar })));
+const TrashView = lazy(() => import("./views/TrashView").then((m) => ({ default: m.TrashView })));
+const PasskeyOffer = lazy(() => import("./components/PasskeySettings").then((m) => ({ default: m.PasskeyOffer })));
+
 import { TaskListView, buildSections } from "./views/TaskListView";
 import { nextProjectColor } from "./lib/colors";
 import {
@@ -69,17 +86,20 @@ import {
   type AssistantResult,
   type VoiceDockHandle,
 } from "./features/assistant";
-import { TrashView } from "./views/TrashView";
 import { ReportBoardView } from "./views/ReportBoardView";
 import { ReportProjectWorkspaceView } from "./views/ReportProjectWorkspaceView";
 import { ReportProjectsDirectoryView } from "./views/ReportProjectsDirectoryView";
 import { MyWorkView } from "./views/MyWorkView";
-import { ReportPanel } from "./components/ReportPanel";
-import { ReportSheet } from "./components/ReportSheet";
-import { NewReportDialog } from "./components/NewReportDialog";
 import { haptic } from "./lib/haptics";
 import { announceTasksChanged } from "./lib/sync";
-import { PasskeyOffer } from "./components/PasskeySettings";
+
+const EMPTY_TASKS: Task[] = [];
+const EMPTY_PROJECTS: Project[] = [];
+const EMPTY_SECTIONS: Section[] = [];
+const EMPTY_LABELS: Label[] = [];
+const EMPTY_CATEGORIES: Category[] = [];
+const EMPTY_SAVED_VIEWS: SavedView[] = [];
+const EMPTY_REMINDERS: Reminder[] = [];
 
 export function App() {
   const {
@@ -141,6 +161,8 @@ export function App() {
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [viewBuilderOpen, setViewBuilderOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
+  const [projectsDirectoryTeam, setProjectsDirectoryTeam] = useState<string | undefined>(undefined);
   const [helpOpen, setHelpOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [completedTodayCount, setCompletedTodayCount] = useState(0);
@@ -164,17 +186,34 @@ export function App() {
 
   // ---- Team workspaces (Orbit 2.0) ------------------------------------------
   const viewer = reportsData.viewer;
+  const isSuperAdmin = !!viewer?.isSuperAdmin;
   const viewerTeamIds = useMemo(() => viewer?.teamIds ?? [], [viewer]);
   const reportTeams = reportsData.teams;
   const reportsReady = !!reportsData.query.data;
   const [activeTeam, setActiveTeam] = useActiveTeam(reportTeams, viewerTeamIds, reportsReady, route.kind === "board");
   const activeTeamObj = findTeam(reportTeams, activeTeam);
+  const teamNameById = useMemo(() => new Map(reportTeams.map((t) => [t.id, t.name])), [reportTeams]);
+  const teamSummary = useMemo(() => viewerTeamSummary(reportTeams, viewer), [reportTeams, viewer]);
+  const isReadOnlyBoard = Boolean(
+    activeTeamObj && !isSuperAdmin && !viewerTeamIds.includes(activeTeamObj.id) && activeTeamObj.isPublic
+  );
   const boardTypesList = useMemo(() => boardTypes(activeTeamObj?.boardMode ?? "all"), [activeTeamObj?.boardMode]);
   const reportProjectsById = useMemo(() => new Map(reportsData.projects.map((p) => [p.id, p])), [reportsData.projects]);
-  const boardReports = useMemo(
-    () => (activeTeamObj ? reportsData.reports.filter((r) => isInTeam(r, activeTeamObj.id, reportProjectsById)) : reportsData.reports),
-    [activeTeamObj, reportsData.reports, reportProjectsById]
-  );
+  const me = bootstrapQuery.data?.user?.email?.toLowerCase();
+  const boardReports = useMemo(() => {
+    if (activeTeamObj) {
+      return reportsData.reports.filter((r) => isInTeam(r, activeTeamObj.id, reportProjectsById));
+    }
+    // Under "All teams", regular members see only their own teams + owned/created items;
+    // cross-team public boards stay neatly separated under Public teams.
+    if (!isSuperAdmin && reportTeams.length > 0) {
+      return reportsData.reports.filter((r) => {
+        if (me && (r.owners.some((o) => o.toLowerCase() === me) || r.createdBy.toLowerCase() === me)) return true;
+        return effectiveTeamIds(r, reportProjectsById).some((tid) => viewerTeamIds.includes(tid));
+      });
+    }
+    return reportsData.reports;
+  }, [activeTeamObj, reportsData.reports, reportProjectsById, isSuperAdmin, reportTeams.length, viewerTeamIds, me]);
   const boardProjects = useMemo(
     () => teamProjects(reportsData.projects, activeTeamObj?.id ?? null),
     [reportsData.projects, activeTeamObj]
@@ -215,7 +254,6 @@ export function App() {
     : reportTeams.some((t) => t.isPublic) || reportsData.projects.some((p) => p.isPublic)
       ? publicBoardUrl()
       : null;
-  const me = bootstrapQuery.data?.user?.email?.toLowerCase();
   const myWorkCount = useMemo(
     () => (me ? reportsData.reports.filter((r) => r.status !== "done" && r.owners.some((o) => o.toLowerCase() === me)).length : 0),
     [reportsData.reports, me]
@@ -250,19 +288,40 @@ export function App() {
   };
   const onReportRoute = isReportRoute(route);
 
-  // ---- Report projects: sidebar ranking, workspace tabs ----------------------
+  // ---- Report projects: Option A active-team-scoped sidebar -----------------
   const ranking = useReportProjectRanking(reportsData.projects, reportsData.reports);
-  /** The sidebar's report project rows: the steady top five, plus the open one when it isn't among them. */
   const reportProjectsNav = useMemo((): ReportProjectsNav => {
     const open = (id: string) => ranking.activity.get(id)?.open ?? 0;
-    const items = ranking.top.map((project) => ({ project, open: open(project.id) }));
+    const unassignedCount = reportsData.projects.filter((p) => !p.teamId).length;
+    const scopedRanked = activeTeamObj
+      ? ranking.ranked.filter((p) => p.teamId === activeTeamObj.id)
+      : !isSuperAdmin && reportTeams.length > 0
+        ? ranking.ranked.filter((p) => p.teamId != null && viewerTeamIds.includes(p.teamId))
+        : ranking.ranked;
+    const showTeamTag = !activeTeamObj && reportTeams.length > 1;
+    const items = scopedRanked.slice(0, 5).map((project) => ({
+      project,
+      open: open(project.id),
+      teamName: showTeamTag && project.teamId ? teamNameById.get(project.teamId) : undefined,
+    }));
     const activeId = route.kind === "report-project" ? route.projectId : null;
     if (activeId && !items.some((i) => i.project.id === activeId)) {
-      const active = reportsData.projects.find((p) => p.id === activeId);
-      if (active) items.push({ project: active, open: open(active.id) });
+      const active = scopedRanked.find((p) => p.id === activeId);
+      if (active) {
+        items.push({
+          project: active,
+          open: open(active.id),
+          teamName: showTeamTag && active.teamId ? teamNameById.get(active.teamId) : undefined,
+        });
+      }
     }
-    return { items, total: reportsData.projects.length };
-  }, [ranking.top, ranking.activity, route, reportsData.projects]);
+    return {
+      items,
+      total: scopedRanked.length,
+      scopeLabel: activeTeamObj && reportTeams.length > 1 ? activeTeamObj.name : undefined,
+      unassignedCount,
+    };
+  }, [ranking.ranked, ranking.activity, route, reportsData.projects, activeTeamObj, isSuperAdmin, reportTeams.length, viewerTeamIds, teamNameById]);
   const [reportPinned, setReportPinned] = useState(() => {
     try {
       return localStorage.getItem("orbit_report_pinned") === "1";
@@ -322,13 +381,13 @@ export function App() {
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
   }, [linkedReport, reportsData.reports]);
 
-  const tasks = bootstrapQuery.data?.tasks ?? [];
-  const projects = bootstrapQuery.data?.projects ?? [];
-  const sections = bootstrapQuery.data?.sections ?? [];
-  const labels = bootstrapQuery.data?.labels ?? [];
-  const categories = useMemo(() => bootstrapQuery.data?.categories ?? [], [bootstrapQuery.data?.categories]);
-  const savedViews = bootstrapQuery.data?.savedViews ?? [];
-  const reminders = bootstrapQuery.data?.reminders ?? [];
+  const tasks = bootstrapQuery.data?.tasks ?? EMPTY_TASKS;
+  const projects = bootstrapQuery.data?.projects ?? EMPTY_PROJECTS;
+  const sections = bootstrapQuery.data?.sections ?? EMPTY_SECTIONS;
+  const labels = bootstrapQuery.data?.labels ?? EMPTY_LABELS;
+  const categories = bootstrapQuery.data?.categories ?? EMPTY_CATEGORIES;
+  const savedViews = bootstrapQuery.data?.savedViews ?? EMPTY_SAVED_VIEWS;
+  const reminders = bootstrapQuery.data?.reminders ?? EMPTY_REMINDERS;
 
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
@@ -517,12 +576,16 @@ export function App() {
   };
 
   /** Every route change: report project visits count toward the sidebar's ranking. */
-  function navigate(next: ActiveRoute) {
-    setRoute(next);
-    setFocusedTaskId(null);
-    setMultiSelectedIds(new Set());
-    if (next.kind === "report-project") ranking.recordClick(next.projectId);
-  }
+  const navigate = useCallback(
+    (next: ActiveRoute) => {
+      setProjectsDirectoryTeam(undefined);
+      setRoute(next);
+      setFocusedTaskId(null);
+      setMultiSelectedIds(new Set());
+      if (next.kind === "report-project") ranking.recordClick(next.projectId);
+    },
+    [ranking.recordClick]
+  );
 
   /** Shows the board an item is on: the active team's when it's there, else its own team's, else All teams. */
   function showOnBoard(r: Report) {
@@ -722,8 +785,37 @@ export function App() {
         />
     ) : null;
 
+  const openQuickCapture = useCallback(() => setQuickCaptureOpen(true), []);
+  const openCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
+  const openViewBuilder = useCallback(() => setViewBuilderOpen(true), []);
+  const openSettings = useCallback(() => {
+    setSettingsInitialTab(undefined);
+    setSettingsOpen(true);
+  }, []);
+  const openTeamSetup = useCallback(() => {
+    setSettingsInitialTab("reports");
+    setSettingsOpen(true);
+  }, []);
+  const openUnassignedProjects = useCallback(() => {
+    setProjectsDirectoryTeam("shared");
+    setRoute({ kind: "report-projects" });
+    setSelectedTaskId(null);
+    setSelectedReportId(null);
+    setMultiSelectedIds(new Set());
+  }, []);
+  const openHelp = useCallback(() => setHelpOpen(true), []);
+  const toggleSelectedReport = useCallback(
+    (id: string) => setSelectedReportId((cur) => (cur === id ? null : id)),
+    []
+  );
+  const moveReport = useCallback(
+    (id: string, patch: { status?: Report["status"]; sortOrder: string }) =>
+      reportsData.updateReport.mutate({ id, data: patch }),
+    [reportsData.updateReport]
+  );
+
   // Signs out of the account on screen; the next signed-in account (if any) takes over.
-  const logout = () => void signOut();
+  const logout = useCallback(() => void signOut(), [signOut]);
 
   return (
     <SidebarContext.Provider value={sidebar}>
@@ -766,16 +858,20 @@ export function App() {
         onSelectTeam={selectTeam}
         myWorkCount={myWorkCount}
         reportProjects={reportProjectsNav}
+        isSuperAdmin={isSuperAdmin}
+        teamSummary={teamSummary}
+        onOpenTeamSetup={openTeamSetup}
+        onOpenUnassignedProjects={openUnassignedProjects}
         tasksCollapsed={tasksCollapsed}
         onToggleTasks={toggleTasksCollapsed}
         themePref={themePref}
         onCycleTheme={cycleTheme}
         onSelectRoute={navigate}
-        onQuickCapture={() => setQuickCaptureOpen(true)}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onOpenViewBuilder={() => setViewBuilderOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenHelp={() => setHelpOpen(true)}
+        onQuickCapture={openQuickCapture}
+        onOpenCommandPalette={openCommandPalette}
+        onOpenViewBuilder={openViewBuilder}
+        onOpenSettings={openSettings}
+        onOpenHelp={openHelp}
         onCreateProject={(name) =>
           createProject.mutate({ name, color: nextProjectColor(projects.map((p) => p.color)) })
         }
@@ -801,15 +897,19 @@ export function App() {
         onSelectTeam={selectTeam}
         myWorkCount={myWorkCount}
         reportProjects={reportProjectsNav}
+        isSuperAdmin={isSuperAdmin}
+        teamSummary={teamSummary}
+        onOpenTeamSetup={openTeamSetup}
+        onOpenUnassignedProjects={openUnassignedProjects}
         tasksCollapsed={tasksCollapsed}
         onToggleTasks={toggleTasksCollapsed}
         themePref={themePref}
         onClose={closeMobileMenu}
         onSelectRoute={navigate}
         onCycleTheme={cycleTheme}
-        onOpenSearch={() => setCommandPaletteOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenViewBuilder={() => setViewBuilderOpen(true)}
+        onOpenSearch={openCommandPalette}
+        onOpenSettings={openSettings}
+        onOpenViewBuilder={openViewBuilder}
         onLogout={logout}
         user={bootstrapQuery.data?.user}
       />
@@ -820,7 +920,6 @@ export function App() {
         </Suspense>
       ) : route.kind === "board" ? (
         <ReportBoardView
-          key={activeTeam}
           scope={`team:${activeTeam}`}
           types={boardTypesList}
           reports={boardReports}
@@ -828,27 +927,28 @@ export function App() {
           allProjects={reportsData.projects}
           teams={reportTeams}
           showTeam={!activeTeamObj && reportTeams.length > 0}
+          readOnly={isReadOnlyBoard}
           users={reportsData.users}
           me={me}
           loading={reportsData.query.isLoading}
           error={reportsData.query.error ? "Couldn't load the board. Check your connection and try again." : null}
           selectedId={selectedReportId}
-          onOpen={(id) => setSelectedReportId((cur) => (cur === id ? null : id))}
+          onOpen={toggleSelectedReport}
           onCreate={() => openNewReport()}
           createLabel={
             boardTypesList.length === 1 ? `New ${TYPE_META[boardTypesList[0]!].one.toLowerCase()}` : "New item"
           }
-          onMove={(id, patch) => reportsData.updateReport.mutate({ id, data: patch })}
+          onMove={moveReport}
           canMove={canEdit}
           onOpenMobileMenu={openMobileMenu}
-          onOpenSearch={() => setCommandPaletteOpen(true)}
+          onOpenSearch={openCommandPalette}
           title={
             <TeamSwitcher
               teams={switcherTeams}
               active={activeTeam}
               onSelect={setActiveTeam}
-              allLabel={reportTeams.length > 0 ? "All teams" : "Board"}
-              showAll
+              allLabel={reportTeams.length > 0 ? "All teams" : "All Work"}
+              showAll={reportTeams.length === 0 || isSuperAdmin || viewerTeamIds.length >= 2}
               publicLink={boardPublicLink}
               heading={{ mine: "Your teams", others: "Public teams" }}
             />
@@ -864,23 +964,30 @@ export function App() {
           loading={reportsData.query.isLoading}
           error={reportsData.query.error ? "Couldn't load your work. Check your connection and try again." : null}
           selectedId={selectedReportId}
-          onOpenReport={(id) => setSelectedReportId((cur) => (cur === id ? null : id))}
+          onOpenReport={toggleSelectedReport}
           onSelectRoute={navigate}
           onOpenMobileMenu={openMobileMenu}
-          onOpenSearch={() => setCommandPaletteOpen(true)}
+          onOpenSearch={openCommandPalette}
         />
       ) : route.kind === "report-project" ? (
         <ReportProjectWorkspaceView
-          key={route.projectId}
           projectId={route.projectId}
           types={(() => {
             const teamId = reportProjectsById.get(route.projectId)?.teamId;
             return boardTypes(reportTeams.find((t) => t.id === teamId)?.boardMode ?? "all");
           })()}
+          readOnly={(() => {
+            const proj = reportProjectsById.get(route.projectId);
+            if (!proj || isSuperAdmin || !proj.teamId) return false;
+            return !viewerTeamIds.includes(proj.teamId);
+          })()}
           pinned={ranking.isPinned(route.projectId)}
           onTogglePin={() => ranking.togglePin(route.projectId)}
           onCreate={() => openNewReport(undefined, route.projectId)}
-          onOpenAllProjects={() => navigate({ kind: "report-projects" })}
+          onOpenAllProjects={() => {
+            setProjectsDirectoryTeam(activeTeamObj?.id ?? "all");
+            navigate({ kind: "report-projects" });
+          }}
           reports={reportsData.reports}
           projects={reportsData.projects}
           teams={reportTeams}
@@ -889,40 +996,40 @@ export function App() {
           loading={reportsData.query.isLoading}
           error={reportsData.query.error ? "Couldn't load reports. Check your connection and try again." : null}
           selectedId={selectedReportId}
-          onOpen={(id) => setSelectedReportId((cur) => (cur === id ? null : id))}
-          onMove={(id, patch) => reportsData.updateReport.mutate({ id, data: patch })}
+          onOpen={toggleSelectedReport}
+          onMove={moveReport}
           canMove={canEdit}
           onOpenMobileMenu={openMobileMenu}
-          onOpenSearch={() => setCommandPaletteOpen(true)}
+          onOpenSearch={openCommandPalette}
         />
       ) : route.kind === "report-projects" ? (
         <ReportProjectsDirectoryView
           ranked={ranking.ranked}
           activity={ranking.activity}
           teams={reportTeams}
+          initialTeam={projectsDirectoryTeam ?? activeTeamObj?.id ?? "all"}
           isPinned={ranking.isPinned}
           onTogglePin={ranking.togglePin}
-          onOpenProject={(projectId) => navigate({ kind: "report-project", projectId })}
+          onOpenProject={(projectId) => {
+            setProjectsDirectoryTeam(undefined);
+            navigate({ kind: "report-project", projectId });
+          }}
           onOpenMobileMenu={openMobileMenu}
           loading={reportsData.query.isLoading}
         />
       ) : route.kind === "roadmap" ? (
         <Suspense fallback={null}>
           <RoadmapView
-            onOpenMobileMenu={() => {
-              haptic("light");
-              setMobileMenuOpen(true);
-            }}
+            onOpenMobileMenu={openMobileMenu}
           />
         </Suspense>
       ) : route.kind === "trash" ? (
-        <TrashView
-          onRestored={() => bootstrapQuery.refetch()}
-          onOpenMobileMenu={() => {
-            haptic("light");
-            setMobileMenuOpen(true);
-          }}
-        />
+        <Suspense fallback={null}>
+          <TrashView
+            onRestored={() => bootstrapQuery.refetch()}
+            onOpenMobileMenu={openMobileMenu}
+          />
+        </Suspense>
       ) : (
         <TaskListView
           routeKind={route.kind}
@@ -1002,7 +1109,7 @@ export function App() {
           label={onReportRoute ? "Report" : "Task details"}
           onClose={onReportRoute ? () => setSelectedReportId(null) : closeInspector}
         >
-          {inspectorEl}
+          <Suspense fallback={null}>{inspectorEl}</Suspense>
         </BottomSheet>
       )}
       {inspectorEl && isDesktop && (
@@ -1036,7 +1143,7 @@ export function App() {
               className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-10 w-[3px] rounded-full bg-[var(--border-strong)] opacity-0 transition-opacity duration-150 group-hover/resize:opacity-100 group-focus-visible/resize:opacity-100 data-[active]:opacity-100"
             />
           </div>
-        {inspectorEl}
+          <Suspense fallback={null}>{inspectorEl}</Suspense>
         </div>
         </motion.div>
       )}
@@ -1044,27 +1151,31 @@ export function App() {
 
       <MobileNav route={route} onSelectRoute={navigate} />
 
-      <BulkActionBar
-        selectedIds={selectedIdsArr}
-        projects={projects}
-        onClear={() => setMultiSelectedIds(new Set())}
-        onBulkReschedule={(scheduledDate) => {
-          bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { scheduledDate } });
-          setMultiSelectedIds(new Set());
-        }}
-        onBulkMoveProject={(projectId) => {
-          bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { projectId } });
-          setMultiSelectedIds(new Set());
-        }}
-        onBulkPriority={(priority) => {
-          bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { priority } });
-          setMultiSelectedIds(new Set());
-        }}
-        onBulkDelete={() => {
-          bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { delete: true } });
-          setMultiSelectedIds(new Set());
-        }}
-      />
+      {selectedIdsArr.length > 0 && (
+        <Suspense fallback={null}>
+          <BulkActionBar
+            selectedIds={selectedIdsArr}
+            projects={projects}
+            onClear={() => setMultiSelectedIds(new Set())}
+            onBulkReschedule={(scheduledDate) => {
+              bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { scheduledDate } });
+              setMultiSelectedIds(new Set());
+            }}
+            onBulkMoveProject={(projectId) => {
+              bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { projectId } });
+              setMultiSelectedIds(new Set());
+            }}
+            onBulkPriority={(priority) => {
+              bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { priority } });
+              setMultiSelectedIds(new Set());
+            }}
+            onBulkDelete={() => {
+              bulkUpdateTasks.mutate({ taskIds: selectedIdsArr, patch: { delete: true } });
+              setMultiSelectedIds(new Set());
+            }}
+          />
+        </Suspense>
+      )}
 
       <VoiceDock
         ref={dockRef}
@@ -1085,7 +1196,7 @@ export function App() {
                 ? "what's assigned to me, or update an item"
                 : route.kind === "board" && boardTypesList.length === 1 && boardTypesList[0] === "task"
                   ? "add a work item, or ask what's in progress"
-                  : "file a bug, or ask what needs info"
+                  : "file a bug, manage teams, or ask what needs info"
         }
         onDetach={() => setAskReportId(null)}
         container={isDesktop && onReportRoute && reportEl ? dockHost : null}
@@ -1097,102 +1208,135 @@ export function App() {
 
       <UndoToast action={undoToast} onUndo={triggerUndo} onDismiss={dismissUndo} />
 
-      {isDesktop && (
-        <ReportSheet
-          open={onReportRoute && !!reportEl}
-          label={selectedReport ? `#${selectedReport.number} ${selectedReport.title}` : "Report"}
-          pinned={reportPinned}
-          onClose={() => setSelectedReportId(null)}
-          dockHostRef={setDockHost}
-        >
-          {reportEl}
-        </ReportSheet>
+      {isDesktop && onReportRoute && !!reportEl && (
+        <Suspense fallback={null}>
+          <ReportSheet
+            open={onReportRoute && !!reportEl}
+            label={selectedReport ? `#${selectedReport.number} ${selectedReport.title}` : "Report"}
+            pinned={reportPinned}
+            onClose={() => setSelectedReportId(null)}
+            dockHostRef={setDockHost}
+          >
+            {reportEl}
+          </ReportSheet>
+        </Suspense>
       )}
 
-      <PasskeyOffer email={bootstrapQuery.data?.user?.email} />
+      <Suspense fallback={null}>
+        <PasskeyOffer email={bootstrapQuery.data?.user?.email} />
+      </Suspense>
 
-      <NewReportDialog
-        type={newReportType}
-        typeOptions={newReportCtx.types}
-        projects={newReportCtx.teamPicker ? reportsData.projects : teamProjects(reportsData.projects, newReportCtx.teamId)}
-        teams={reportTeams}
-        defaultTeamId={newReportCtx.teamId}
-        teamPicker={newReportCtx.teamPicker}
-        defaultProjectId={newReportProjectId}
-        onCreate={async (input) => {
-          const { report } = await reportsData.createReport.mutateAsync(input);
-          setSelectedReportId(report.id);
-          return report.id;
-        }}
-        onClose={() => setNewReportType(null)}
-      />
+      {newReportType !== null && (
+        <Suspense fallback={null}>
+          <NewReportDialog
+            type={newReportType}
+            typeOptions={newReportCtx.types}
+            projects={newReportCtx.teamPicker ? reportsData.projects : teamProjects(reportsData.projects, newReportCtx.teamId)}
+            teams={reportTeams}
+            defaultTeamId={newReportCtx.teamId}
+            teamPicker={newReportCtx.teamPicker}
+            defaultProjectId={newReportProjectId}
+            onCreate={async (input) => {
+              const { report } = await reportsData.createReport.mutateAsync(input);
+              setSelectedReportId(report.id);
+              return report.id;
+            }}
+            onClose={() => setNewReportType(null)}
+          />
+        </Suspense>
+      )}
 
-      <QuickCaptureModal
-        open={quickCaptureOpen}
-        projects={projects}
-        labels={labels}
-        defaultProjectId={route.kind === "project" ? route.projectId : null}
-        defaultScheduledDate={quickCaptureDate ?? (route.kind === "today" ? todayIso : null)}
-        onClose={() => {
-          setQuickCaptureOpen(false);
-          setQuickCaptureDate(null);
-        }}
-        onCreate={(input) => createTask.mutate(input)}
-      />
+      {quickCaptureOpen && (
+        <Suspense fallback={null}>
+          <QuickCaptureModal
+            open={quickCaptureOpen}
+            projects={projects}
+            labels={labels}
+            defaultProjectId={route.kind === "project" ? route.projectId : null}
+            defaultScheduledDate={quickCaptureDate ?? (route.kind === "today" ? todayIso : null)}
+            onClose={() => {
+              setQuickCaptureOpen(false);
+              setQuickCaptureDate(null);
+            }}
+            onCreate={(input) => createTask.mutate(input)}
+          />
+        </Suspense>
+      )}
 
-      <CommandPalette
-        open={commandPaletteOpen}
-        tasks={tasks}
-        projects={projects}
-        savedViews={savedViews}
-        reports={reportsData.reports}
-        reportProjects={ranking.ranked}
-        reportActivity={ranking.activity}
-        teams={teamsNav}
-        activeTeam={activeTeam}
-        onSwitchTeam={selectTeam}
-        theme={resolvedTheme}
-        onClose={() => setCommandPaletteOpen(false)}
-        onSelectRoute={navigate}
-        onSelectTask={(id) => setSelectedTaskId(id)}
-        onOpenReport={openReport}
-        onNewReport={(type) =>
-          openNewReport(type, route.kind === "report-project" ? route.projectId : undefined)
-        }
-        onQuickCapture={() => setQuickCaptureOpen(true)}
-        onToggleTheme={cycleTheme}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenViewBuilder={() => setViewBuilderOpen(true)}
-      />
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={commandPaletteOpen}
+            tasks={tasks}
+            projects={projects}
+            savedViews={savedViews}
+            reports={reportsData.reports}
+            reportProjects={ranking.ranked}
+            reportActivity={ranking.activity}
+            teams={teamsNav}
+            activeTeam={activeTeam}
+            onSwitchTeam={selectTeam}
+            theme={resolvedTheme}
+            onClose={() => setCommandPaletteOpen(false)}
+            onSelectRoute={navigate}
+            onSelectTask={(id) => setSelectedTaskId(id)}
+            onOpenReport={openReport}
+            onNewReport={(type) =>
+              openNewReport(type, route.kind === "report-project" ? route.projectId : undefined)
+            }
+            onQuickCapture={openQuickCapture}
+            onToggleTheme={cycleTheme}
+            onOpenSettings={openSettings}
+            onOpenViewBuilder={openViewBuilder}
+          />
+        </Suspense>
+      )}
 
-      <KeyboardHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+      {helpOpen && (
+        <Suspense fallback={null}>
+          <KeyboardHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+        </Suspense>
+      )}
 
-      <ReschedulePopover
-        open={rescheduleOpen}
-        onClose={() => setRescheduleOpen(false)}
-        onPickDate={(date) => {
-          if (focusedTask) {
-            updateTask.mutate({
-              id: focusedTask.id,
-              data: { scheduledDate: date, version: focusedTask.version },
-            });
-          }
-        }}
-      />
+      {rescheduleOpen && (
+        <Suspense fallback={null}>
+          <ReschedulePopover
+            open={rescheduleOpen}
+            onClose={() => setRescheduleOpen(false)}
+            onPickDate={(date) => {
+              if (focusedTask) {
+                updateTask.mutate({
+                  id: focusedTask.id,
+                  data: { scheduledDate: date, version: focusedTask.version },
+                });
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
-      <SmartViewBuilderModal
-        open={viewBuilderOpen}
-        tasks={tasks}
-        projects={projects}
-        onClose={() => setViewBuilderOpen(false)}
-        onSave={(input) => createSavedView.mutate(input)}
-      />
+      {viewBuilderOpen && (
+        <Suspense fallback={null}>
+          <SmartViewBuilderModal
+            open={viewBuilderOpen}
+            tasks={tasks}
+            projects={projects}
+            onClose={() => setViewBuilderOpen(false)}
+            onSave={(input) => createSavedView.mutate(input)}
+          />
+        </Suspense>
+      )}
 
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        onRefreshData={() => bootstrapQuery.refetch()}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            initialTab={settingsInitialTab}
+            onClose={() => setSettingsOpen(false)}
+            onRefreshData={() => bootstrapQuery.refetch()}
+          />
+        </Suspense>
+      )}
     </div>
     </MotionConfig>
     </SidebarContext.Provider>

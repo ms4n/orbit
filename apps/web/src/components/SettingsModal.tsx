@@ -1,19 +1,26 @@
 import { useEffect, useState } from "react";
-import { Bell, Bug, Copy, Download, Fingerprint, KeyRound, Trash2, Upload, Activity } from "./ui/Icon";
+import { Bell, Copy, Download, Fingerprint, KeyRound, Layers, Trash2, Upload, Activity } from "./ui/Icon";
 import { PasskeySettings } from "./PasskeySettings";
 import { ReportsSettings } from "./ReportsSettings";
 import type { ActivityLogEntry, ApiToken } from "@orbit/shared";
 import { api } from "../lib/api";
 import { Badge, Button, Input, SpotlightDialog } from "./ui";
 
+export type SettingsTab = "mcp" | "passkeys" | "reports" | "data" | "activity" | "push";
+
 interface SettingsModalProps {
   open: boolean;
+  initialTab?: SettingsTab;
   onClose: () => void;
   onRefreshData: () => void;
 }
 
-export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalProps) {
-  const [tab, setTab] = useState<"mcp" | "passkeys" | "reports" | "data" | "activity" | "push">("mcp");
+export function SettingsModal({ open, initialTab, onClose, onRefreshData }: SettingsModalProps) {
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? "mcp");
+
+  useEffect(() => {
+    if (open && initialTab) setTab(initialTab);
+  }, [open, initialTab]);
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [newTokenName, setNewTokenName] = useState("");
   const [createdPlaintext, setCreatedPlaintext] = useState<string | null>(null);
@@ -87,7 +94,7 @@ export function SettingsModal({ open, onClose, onRefreshData }: SettingsModalPro
             [
               ["mcp", "MCP & Tokens", KeyRound],
               ["passkeys", "Passkeys", Fingerprint],
-              ["reports", "Reports", Bug],
+              ["reports", "Teams & Projects", Layers],
               ["data", "Export / Import", Download],
               ["activity", "Activity Log", Activity],
               ["push", "Reminders", Bell],

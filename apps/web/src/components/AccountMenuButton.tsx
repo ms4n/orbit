@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAccounts } from "../hooks/useAccounts";
 import { Avatar } from "./ProfileMenu";
@@ -19,7 +19,7 @@ export const CLOSE_MOBILE_MENU_EVENT = "orbit:close-mobile-menu";
  * is caught by a transparent target laid over the button's spot, above the
  * drawer, for the double-tap window only.
  */
-export function AccountMenuButton({ onOpenMenu }: { onOpenMenu?: () => void }) {
+export const AccountMenuButton = memo(function AccountMenuButton({ onOpenMenu }: { onOpenMenu?: () => void }) {
   const { user, accounts, switchNext } = useAccounts();
   const ref = useRef<HTMLButtonElement>(null);
   const [catcher, setCatcher] = useState<DOMRect | null>(null);
@@ -77,4 +77,4 @@ export function AccountMenuButton({ onOpenMenu }: { onOpenMenu?: () => void }) {
         )}
     </>
   );
-}
+});

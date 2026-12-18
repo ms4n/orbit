@@ -1,4 +1,4 @@
-import { useId, useEffect, useState, type ReactNode } from "react";
+import { memo, useId, useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Check,
@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Filter,
   Folder,
+  Globe,
   Layers,
   LogOut,
   Monitor,
@@ -32,7 +33,7 @@ import {
   type TeamNavItem,
 } from "./Sidebar";
 import { TeamDot } from "./TeamSwitcher";
-import { ALL_TEAMS } from "../lib/teams";
+import { ALL_TEAMS, resolveSidebarTeams } from "../lib/teams";
 import { Button, ProjectDot, cn } from "./ui";
 import { updateStatusText, useAppUpdate } from "../lib/appUpdate";
 import { cssColor, paletteVar } from "../lib/colors";
@@ -58,6 +59,11 @@ interface MobileDrawerProps {
   /** Open items assigned to me. */
   myWorkCount: number;
   reportProjects?: ReportProjectsNav;
+  isSuperAdmin?: boolean;
+  /** Short team/role label shown under the user's name. */
+  teamSummary?: string;
+  onOpenTeamSetup?: () => void;
+  onOpenUnassignedProjects?: () => void;
   /** The Tasks section is folded shut (remembered between visits). */
   tasksCollapsed: boolean;
   onToggleTasks: () => void;
@@ -78,7 +84,7 @@ const ICON_LG = { width: "var(--icon-lg)", height: "var(--icon-lg)" };
 const STROKE = 1.75;
 
 /** Slide-in navigation drawer for phones; mirrors the desktop sidebar. */
-export function MobileDrawer({
+export const MobileDrawer = memo(function MobileDrawer({
   open,
   route,
   projects,
@@ -90,6 +96,10 @@ export function MobileDrawer({
   counts,
   projectCounts,
   reportProjects,
+  isSuperAdmin = false,
+  teamSummary,
+  onOpenTeamSetup,
+  onOpenUnassignedProjects,
   tasksCollapsed,
   onToggleTasks,
   themePref,
@@ -105,6 +115,8 @@ export function MobileDrawer({
   // The status bar dims with the page under the scrim.
   useScrimThemeColor(open);
   const tasksId = useId();
+  const teamLayout = resolveSidebarTeams(teams, isSuperAdmin);
+  const unassignedCount = reportProjects?.unassignedCount ?? 0;
 
   useEffect(() => {
     if (!open) return;
@@ -202,12 +214,25 @@ export function MobileDrawer({
                 />
               </div>
 
-              {/* ---- Teams: one board per workspace ---- */}
+              {/* ---- Workspaces / Teams (Option A: adaptive to 0, 1, or N teams) ---- */}
               <div className="space-y-0.5">
-                <div className="flex items-center pl-3 h-9">
-                  <span className="orbit-section-header text-[var(--text-tertiary)]">Teams</span>
-                </div>
-                {teams.map((t) => (
+                {teamLayout.showTeamsHeading && (
+                  <div className="flex items-center pl-3 h-9">
+                    <span className="orbit-section-header text-[var(--text-tertiary)]">{teamLayout.teamsHeading}</span>
+                  </div>
+                )}
+                {teamLayout.showAllWorkRow && (
+                  <DrawerRow
+                    active={route.kind === "board" && activeTeam === ALL_TEAMS}
+                    onClick={() => {
+                      onSelectTeam(ALL_TEAMS);
+                      onClose();
+                    }}
+                    icon={<Layers style={{ ...ICON_LG, color: paletteVar("indigo") }} strokeWidth={STROKE} />}
+                    label="All Work"
+                  />
+                )}
+                {teamLayout.primary.map((t) => (
                   <DrawerRow
                     key={t.key}
                     active={route.kind === "board" && activeTeam === t.key}
@@ -217,44 +242,93 @@ export function MobileDrawer({
                     }}
                     icon={<TeamDot color={t.color} className="w-2.5 h-2.5" />}
                     label={t.name}
-                    trailing={!t.mine && t.isPublic ? "Public" : undefined}
+                    trailing={t.isPublic ? "Public" : undefined}
                     count={t.open}
                   />
                 ))}
-                <DrawerRow
-                  active={route.kind === "board" && activeTeam === ALL_TEAMS}
-                  onClick={() => {
-                    onSelectTeam(ALL_TEAMS);
-                    onClose();
-                  }}
-                  icon={<Layers style={{ ...ICON_LG, color: paletteVar("indigo") }} strokeWidth={STROKE} />}
-                  label={teams.length > 0 ? "All teams" : "Board"}
-                />
+                {teamLayout.showAllTeamsRow && (
+                  <DrawerRow
+                    active={route.kind === "board" && activeTeam === ALL_TEAMS}
+                    onClick={() => {
+                      onSelectTeam(ALL_TEAMS);
+                      onClose();
+                    }}
+                    icon={<Layers style={{ ...ICON_LG, color: paletteVar("indigo") }} strokeWidth={STROKE} />}
+                    label="All teams"
+                  />
+                )}
               </div>
 
-              {reportProjects && reportProjects.total > 0 && (
+              {teamLayout.publicOthers.length > 0 && (
                 <div className="space-y-0.5">
                   <div className="flex items-center pl-3 h-9">
-                    <span className="orbit-section-header text-[var(--text-tertiary)]">Projects</span>
+                    <span className="orbit-section-header text-[var(--text-tertiary)]">Public teams</span>
                   </div>
-                  {reportProjects.items.map(({ project, open }) => (
+                  {teamLayout.publicOthers.map((t) => (
+                    <DrawerRow
+                      key={t.key}
+                      active={route.kind === "board" && activeTeam === t.key}
+                      onClick={() => {
+                        onSelectTeam(t.key);
+                        onClose();
+                      }}
+                      icon={<Globe style={{ ...ICON_LG, color: cssColor(t.color) }} strokeWidth={STROKE} />}
+                      label={t.name}
+                      trailing="View only"
+                      count={t.open}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {teamLayout.showAllWorkRow && isSuperAdmin && unassignedCount > 0 && onOpenTeamSetup && (
+                <button
+                  type="button"
+                  data-haptic
+                  onClick={leaveTo(onOpenTeamSetup)}
+                  className="w-full px-3 py-2.5 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-hover)] text-left text-[13px] leading-[17px] text-[var(--text-secondary)] active:bg-[var(--bg-active)] cursor-pointer"
+                >
+                  <span className="font-medium text-[var(--text-primary)]">{unassignedCount} projects</span> have no team yet ·{" "}
+                  <span className="text-[var(--accent-primary)] font-medium">Set up teams</span>
+                </button>
+              )}
+
+              {reportProjects && (reportProjects.total > 0 || (isSuperAdmin && teams.length > 0 && unassignedCount > 0)) && (
+                <div className="space-y-0.5">
+                  <div className="flex items-center pl-3 h-9">
+                    <span className="orbit-section-header text-[var(--text-tertiary)]">
+                      {reportProjects.scopeLabel ? `Projects · ${reportProjects.scopeLabel}` : "Projects"}
+                    </span>
+                  </div>
+                  {reportProjects.items.map(({ project, open, teamName }) => (
                     <DrawerRow
                       key={project.id}
                       active={route.kind === "report-project" && route.projectId === project.id}
                       onClick={() => go({ kind: "report-project", projectId: project.id })}
                       icon={<ProjectDot color={project.color} className="w-2.5 h-2.5" />}
                       label={project.name}
+                      trailing={teamName}
                       count={open}
                     />
                   ))}
-                  <DrawerRow
-                    quiet
-                    active={route.kind === "report-projects"}
-                    onClick={() => go({ kind: "report-projects" })}
-                    icon={<Folder style={ICON_LG} strokeWidth={STROKE} />}
-                    label="All projects"
-                    count={reportProjects.total > 5 ? reportProjects.total : undefined}
-                  />
+                  {isSuperAdmin && teams.length > 0 && unassignedCount > 0 && onOpenUnassignedProjects && (
+                    <DrawerRow
+                      onClick={leaveTo(onOpenUnassignedProjects)}
+                      icon={<Folder style={{ ...ICON_LG, color: paletteVar("orange") }} strokeWidth={STROKE} />}
+                      label="Unassigned"
+                      count={unassignedCount}
+                    />
+                  )}
+                  {reportProjects.total > 0 && (
+                    <DrawerRow
+                      quiet
+                      active={route.kind === "report-projects"}
+                      onClick={() => go({ kind: "report-projects" })}
+                      icon={<Folder style={ICON_LG} strokeWidth={STROKE} />}
+                      label="All projects"
+                      count={reportProjects.total > 5 ? reportProjects.total : undefined}
+                    />
+                  )}
                 </div>
               )}
 
@@ -354,6 +428,7 @@ export function MobileDrawer({
             <DrawerFooter
               route={route}
               user={user}
+              teamSummary={teamSummary}
               themePref={themePref}
               onClose={onClose}
               onGoTrash={() => go({ kind: "trash" })}
@@ -366,7 +441,7 @@ export function MobileDrawer({
       )}
     </AnimatePresence>
   );
-}
+});
 
 /**
  * The drawer's footer: one compact row with the signed-in account that opens
@@ -377,6 +452,7 @@ export function MobileDrawer({
 function DrawerFooter({
   route,
   user,
+  teamSummary,
   themePref,
   onClose,
   onGoTrash,
@@ -386,6 +462,7 @@ function DrawerFooter({
 }: {
   route: ActiveRoute;
   user?: ProfileUser;
+  teamSummary?: string;
   themePref: ThemePreference;
   onClose: () => void;
   onGoTrash: () => void;
@@ -536,7 +613,7 @@ function DrawerFooter({
             {inTrash && (
               <span aria-hidden="true" className="w-1.5 h-1.5 shrink-0 rounded-full bg-[var(--focus-ring)]" />
             )}
-            <span className="truncate">{inTrash ? "Viewing Trash" : "Account & settings"}</span>
+            <span className="truncate">{inTrash ? "Viewing Trash" : teamSummary || "Account & settings"}</span>
           </span>
         </span>
         <ChevronDown

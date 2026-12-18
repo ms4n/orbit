@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { memo, useState, type CSSProperties } from "react";
 import {
   Calendar,
   CheckCircle2,
@@ -24,7 +24,7 @@ import type { Project, ReportProject, SavedView } from "@orbit/shared";
 import type { ThemePreference } from "../hooks/useTheme";
 import { Button, Input, Kbd, ProjectDot, cn } from "./ui";
 import { cssColor, paletteVar } from "../lib/colors";
-import { ALL_TEAMS } from "../lib/teams";
+import { ALL_TEAMS, resolveSidebarTeams } from "../lib/teams";
 import { ProjectMenu } from "./ProjectMenu";
 import { ProfileMenu, type ProfileUser } from "./ProfileMenu";
 import { TeamDot } from "./TeamSwitcher";
@@ -72,13 +72,19 @@ export interface ReportProjectNavItem {
   project: ReportProject;
   /** New and in-progress items, every type together. */
   open: number;
+  /** Owning team label, shown quietly when viewing All teams. */
+  teamName?: string;
 }
 
-/** The Projects rows: the steady top few, plus the open one when it isn't among them. */
+/** The Projects rows: scoped to the active team (or all teams when ALL_TEAMS is open). */
 export interface ReportProjectsNav {
   items: ReportProjectNavItem[];
-  /** Every report project. */
+  /** Total projects in the active scope. */
   total: number;
+  /** Active team name for the section heading ("Projects · Marketing"), or undefined when unscoped / single-team. */
+  scopeLabel?: string;
+  /** Unassigned projects (teamId = null) shown to super admins for one-click triage. */
+  unassignedCount?: number;
 }
 
 /** A team workspace row (sidebar, drawer, switcher). */
@@ -139,6 +145,13 @@ interface SidebarProps {
   /** Open items assigned to me. */
   myWorkCount: number;
   reportProjects?: ReportProjectsNav;
+  isSuperAdmin?: boolean;
+  /** Short team/role summary shown under the user's name in the account row. */
+  teamSummary?: string;
+  /** Opens Settings directly on Teams & Projects. */
+  onOpenTeamSetup?: () => void;
+  /** Opens the Projects directory pre-filtered to Unassigned projects. */
+  onOpenUnassignedProjects?: () => void;
   /** The Personal Tasks section is folded shut (remembered between visits). */
   tasksCollapsed: boolean;
   onToggleTasks: () => void;
@@ -173,7 +186,7 @@ function SectionTitle({ children }: { children: string }) {
   );
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   route,
   projects,
   savedViews,
@@ -184,6 +197,10 @@ export function Sidebar({
   onSelectTeam,
   myWorkCount,
   reportProjects,
+  isSuperAdmin = false,
+  teamSummary,
+  onOpenTeamSetup,
+  onOpenUnassignedProjects,
   tasksCollapsed,
   onToggleTasks,
   themePref,
@@ -205,6 +222,8 @@ export function Sidebar({
   const pinnedViews = savedViews.filter((v) => v.pinned);
   const tasksId = "sidebar-tasks";
   const onBoard = route.kind === "board";
+  const teamLayout = resolveSidebarTeams(teams, isSuperAdmin);
+  const unassignedCount = reportProjects?.unassignedCount ?? 0;
 
   return (
     <aside className="hidden md:flex w-[240px] surface-z1 rounded-[12px] shrink-0 flex-col justify-between py-3 px-2.5 select-none">
@@ -267,54 +286,125 @@ export function Sidebar({
           )}
         </button>
 
-        {/* ---- Teams: one board per workspace ---- */}
-        <div>
-          <SectionTitle>Teams</SectionTitle>
-          <div className="space-y-0.5">
-            {teams.map((t) => {
-              const active = onBoard && activeTeam === t.key;
-              return (
+        {/* ---- Workspaces / Teams (Option A: adaptive to 0, 1, or N teams) ---- */}
+        <div className="space-y-3">
+          <div>
+            {teamLayout.showTeamsHeading && <SectionTitle>{teamLayout.teamsHeading}</SectionTitle>}
+            <div className="space-y-0.5">
+              {teamLayout.showAllWorkRow && (
                 <button
-                  key={t.key}
                   type="button"
-                  onClick={() => onSelectTeam(t.key)}
-                  aria-current={active ? "page" : undefined}
-                  style={navRow(active)}
+                  onClick={() => onSelectTeam(ALL_TEAMS)}
+                  aria-current={onBoard && activeTeam === ALL_TEAMS ? "page" : undefined}
+                  style={navRow(onBoard && activeTeam === ALL_TEAMS)}
                   className={NAV_ROW}
                 >
-                  <span className="min-w-0 flex items-center gap-2.5">
-                    <span className="w-4 shrink-0 inline-flex justify-center">
-                      <TeamDot color={t.color} className="w-2.5 h-2.5" />
-                    </span>
-                    <span className="truncate">{t.name}</span>
-                    {!t.mine && t.isPublic && (
-                      <Globe className="shrink-0 text-[var(--text-tertiary)]" style={ICON_SM} strokeWidth={STROKE} aria-label="Public team" />
-                    )}
+                  <span className="flex items-center gap-2.5">
+                    <Layers style={{ ...ICON_MD, color: paletteVar("indigo") }} strokeWidth={STROKE} />
+                    All Work
                   </span>
-                  {t.open > 0 && <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{t.open}</span>}
                 </button>
-              );
-            })}
+              )}
+              {teamLayout.primary.map((t) => {
+                const active = onBoard && activeTeam === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => onSelectTeam(t.key)}
+                    aria-current={active ? "page" : undefined}
+                    style={navRow(active)}
+                    className={NAV_ROW}
+                  >
+                    <span className="min-w-0 flex items-center gap-2.5">
+                      <span className="w-4 shrink-0 inline-flex justify-center">
+                        <TeamDot color={t.color} className="w-2.5 h-2.5" />
+                      </span>
+                      <span className="truncate">{t.name}</span>
+                      {t.isPublic && (
+                        <Globe
+                          className="shrink-0 text-[var(--text-tertiary)]"
+                          style={ICON_SM}
+                          strokeWidth={STROKE}
+                          aria-label="Public team"
+                        />
+                      )}
+                    </span>
+                    {t.open > 0 && <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{t.open}</span>}
+                  </button>
+                );
+              })}
+              {teamLayout.showAllTeamsRow && (
+                <button
+                  type="button"
+                  onClick={() => onSelectTeam(ALL_TEAMS)}
+                  aria-current={onBoard && activeTeam === ALL_TEAMS ? "page" : undefined}
+                  style={navRow(onBoard && activeTeam === ALL_TEAMS)}
+                  className={NAV_ROW}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Layers style={{ ...ICON_MD, color: paletteVar("indigo") }} strokeWidth={STROKE} />
+                    All teams
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {teamLayout.publicOthers.length > 0 && (
+            <div>
+              <SectionTitle>Public teams</SectionTitle>
+              <div className="space-y-0.5">
+                {teamLayout.publicOthers.map((t) => {
+                  const active = onBoard && activeTeam === t.key;
+                  return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      onClick={() => onSelectTeam(t.key)}
+                      aria-current={active ? "page" : undefined}
+                      style={navRow(active)}
+                      className={NAV_ROW}
+                    >
+                      <span className="min-w-0 flex items-center gap-2.5">
+                        <span className="w-4 shrink-0 inline-flex justify-center">
+                          <TeamDot color={t.color} className="w-2.5 h-2.5" />
+                        </span>
+                        <span className="truncate">{t.name}</span>
+                        <Globe
+                          className="shrink-0 text-[var(--text-tertiary)]"
+                          style={ICON_SM}
+                          strokeWidth={STROKE}
+                          aria-label="View only public team"
+                        />
+                      </span>
+                      {t.open > 0 && <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{t.open}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {teamLayout.showAllWorkRow && isSuperAdmin && unassignedCount > 0 && onOpenTeamSetup && (
             <button
               type="button"
-              onClick={() => onSelectTeam(ALL_TEAMS)}
-              aria-current={onBoard && activeTeam === ALL_TEAMS ? "page" : undefined}
-              style={navRow(onBoard && activeTeam === ALL_TEAMS)}
-              className={NAV_ROW}
+              onClick={onOpenTeamSetup}
+              className="w-full px-2.5 py-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-left text-[11.5px] leading-[15px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
-              <span className="flex items-center gap-2.5">
-                <Layers style={{ ...ICON_MD, color: paletteVar("indigo") }} strokeWidth={STROKE} />
-                {teams.length > 0 ? "All teams" : "Board"}
-              </span>
+              <span className="font-medium text-[var(--text-primary)]">{unassignedCount} projects</span> have no team yet ·{" "}
+              <span className="text-[var(--accent-primary)] font-medium">Set up teams</span>
             </button>
-          </div>
+          )}
         </div>
 
-        {reportProjects && reportProjects.total > 0 && (
+        {reportProjects && (reportProjects.total > 0 || (isSuperAdmin && teams.length > 0 && unassignedCount > 0)) && (
           <div>
-            <SectionTitle>Projects</SectionTitle>
+            <SectionTitle>
+              {reportProjects.scopeLabel ? `Projects · ${reportProjects.scopeLabel}` : "Projects"}
+            </SectionTitle>
             <div className="space-y-0.5">
-              {reportProjects.items.map(({ project, open }) => {
+              {reportProjects.items.map(({ project, open, teamName }) => {
                 const active = route.kind === "report-project" && route.projectId === project.id;
                 return (
                   <button
@@ -329,6 +419,11 @@ export function Sidebar({
                       <ProjectDot color={project.color} className="w-2.5 h-2.5" />
                     </span>
                     <span className="truncate flex-1 text-left">{project.name}</span>
+                    {teamName && (
+                      <span className="shrink-0 text-[10.5px] text-[var(--text-tertiary)] truncate max-w-[68px]">
+                        {teamName}
+                      </span>
+                    )}
                     {open > 0 && (
                       <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums" title={`${open} open`}>
                         {open}
@@ -337,11 +432,24 @@ export function Sidebar({
                   </button>
                 );
               })}
-              <AllProjectsRow
-                total={reportProjects.total}
-                active={route.kind === "report-projects"}
-                onClick={() => onSelectRoute({ kind: "report-projects" })}
-              />
+              {isSuperAdmin && teams.length > 0 && unassignedCount > 0 && onOpenUnassignedProjects && (
+                <button
+                  type="button"
+                  onClick={onOpenUnassignedProjects}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] orbit-nav-item text-[var(--palette-orange)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <Folder className="shrink-0" style={ICON_SM} strokeWidth={STROKE} />
+                  <span className="flex-1 text-left truncate">Unassigned</span>
+                  <span className="orbit-meta tabular-nums">{unassignedCount}</span>
+                </button>
+              )}
+              {reportProjects.total > 0 && (
+                <AllProjectsRow
+                  total={reportProjects.total}
+                  active={route.kind === "report-projects"}
+                  onClick={() => onSelectRoute({ kind: "report-projects" })}
+                />
+              )}
             </div>
           </div>
         )}
@@ -514,7 +622,7 @@ export function Sidebar({
         </button>
 
         <div className="flex items-center gap-1 pt-1">
-          {user && <ProfileMenu user={user} onOpenSettings={onOpenSettings} onOpenHelp={onOpenHelp} />}
+          {user && <ProfileMenu user={user} teamSummary={teamSummary} onOpenSettings={onOpenSettings} onOpenHelp={onOpenHelp} />}
           <Button
             variant="ghost"
             size="icon"
@@ -540,7 +648,7 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});
 
 /** The amber "<N> today" pill; a task row dropped on it is scheduled for today (TaskListView). */
 function TodayPill({ count, active, onClick }: { count: number; active: boolean; onClick: () => void }) {

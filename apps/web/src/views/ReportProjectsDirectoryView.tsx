@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ReportProject, ReportTeam } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
 import { Badge, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
@@ -45,7 +45,7 @@ function relativeTime(ms: number | null): string | null {
 }
 
 /** Every report project in one searchable list, with counts and a pin toggle. */
-export function ReportProjectsDirectoryView({
+export const ReportProjectsDirectoryView = memo(function ReportProjectsDirectoryView({
   ranked,
   activity,
   teams = [],
@@ -58,10 +58,13 @@ export function ReportProjectsDirectoryView({
 }: ReportProjectsDirectoryViewProps) {
   const [query, setQuery] = useState("");
   const teamsById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
-  /** Only teams that own a project, plus Shared when some project has no team. */
+  /** Only teams that own a project, plus Unassigned when some project has no team. */
   const filterTeams = useMemo(() => teams.filter((t) => ranked.some((p) => p.teamId === t.id)), [teams, ranked]);
   const hasShared = ranked.some((p) => !p.teamId || !teamsById.has(p.teamId));
   const [teamFilter, setTeamFilter] = useState<string>(initialTeam ?? ALL);
+  useEffect(() => {
+    setTeamFilter(initialTeam ?? ALL);
+  }, [initialTeam]);
   const showTeamFilter = filterTeams.length > 0 && (filterTeams.length > 1 || hasShared);
   const effectiveFilter =
     teamFilter === ALL || teamFilter === SHARED || filterTeams.some((t) => t.id === teamFilter) ? teamFilter : ALL;
@@ -143,7 +146,7 @@ export function ReportProjectsDirectoryView({
             {[
               { key: ALL, name: "All", color: null as string | null },
               ...filterTeams.map((t) => ({ key: t.id, name: t.name, color: t.color as string | null })),
-              ...(hasShared ? [{ key: SHARED, name: "Shared", color: null as string | null }] : []),
+              ...(hasShared ? [{ key: SHARED, name: teams.length > 0 ? "Unassigned" : "Shared", color: null as string | null }] : []),
             ].map((o) => (
               <button
                 key={o.key}
@@ -190,7 +193,7 @@ export function ReportProjectsDirectoryView({
       </div>
     </TaskSheet>
   );
-}
+});
 
 function ProjectCard({
   project,
