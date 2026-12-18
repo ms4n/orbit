@@ -47,8 +47,8 @@
   --bg-sidebar: rgba(245, 245, 247, 0.80);
   --bg-surface: #FFFFFF;
   --bg-elevated: rgba(255, 255, 255, 0.82);
-  /* The phone menu drawer's glass: a step denser, so the page header never reads through its own. */
-  --bg-elevated-drawer: rgba(255, 255, 255, 0.93);
+  /* The phone menu drawer's glass: nearly solid so it meets the status bar cleanly without page bleed. */
+  --bg-elevated-drawer: rgba(255, 255, 255, 0.96);
   /* Its depth falls to the right only: the other edges sit on the screen's. */
   --shadow-drawer: 8px 0 28px rgba(0, 0, 0, 0.08);
   --bg-hover: rgba(0, 0, 0, 0.03);
@@ -108,7 +108,7 @@
   --bg-sidebar: rgba(22, 22, 22, 0.72);
   --bg-surface: #1E1E1E;
   --bg-elevated: rgba(42, 42, 42, 0.82);
-  --bg-elevated-drawer: rgba(42, 42, 42, 0.93);
+  --bg-elevated-drawer: rgba(40, 40, 40, 0.96);
   --shadow-drawer: 8px 0 28px rgba(0, 0, 0, 0.40);
   --bg-hover: rgba(255, 255, 255, 0.045);
   --bg-active: rgba(255, 255, 255, 0.075);
@@ -639,12 +639,12 @@ body,
     font-size: 12.5px;
   }
 
-  /* iOS zooms the page when a focused field is under 16px. */
-  input,
-  textarea,
-  select {
-    font-size: 16px !important;
-  }
+  /*
+   * No 16px floor for fields here: index.html already stops iOS from zooming
+   * into a focused field under 16px (maximum-scale=1.0 on iPhone and iPad, and
+   * pinch-zoom still works). Fields keep their own sizes, so typed text and
+   * placeholders match the body text around them.
+   */
 }
 
 /* Floating frosted tab bar, lifted off the bottom edge. */
@@ -705,6 +705,32 @@ body,
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+/*
+ * The header row's title, shared by every primary tab so switching tabs never
+ * moves or resizes it. It matches the team switcher's name on the Board
+ * (17px, 18px from md), and pl-2 in the markup puts its first glyph where the
+ * switcher's dot sits.
+ */
+.o2-header-title {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+/* The muted count after a header title. */
+.o2-header-count {
+  font-size: 13.5px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+@media (min-width: 768px) {
+  .o2-header-title { font-size: 18px; line-height: 24px; }
+  .o2-header-count { font-size: 14px; }
 }
 
 /* 36px icon button; on phones it keeps a 44px hit area without growing. */

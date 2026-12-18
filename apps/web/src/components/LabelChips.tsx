@@ -111,7 +111,7 @@ export function LabelChips({ labels, allLabels, onChange, onCreateLabel }: Label
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Find or create a label…"
               aria-label="Label name"
-              className="w-full h-7 px-2 mb-1 rounded-[6px] bg-[var(--bg-hover)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+              className="w-full h-7 px-2 mb-1 rounded-[6px] bg-[var(--bg-hover)] text-[12.5px] max-md:h-9 max-md:text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
             />
           </form>
           <div className="max-h-[220px] overflow-y-auto">

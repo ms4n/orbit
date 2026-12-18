@@ -1014,6 +1014,7 @@ export function App() {
             navigate({ kind: "report-project", projectId });
           }}
           onOpenMobileMenu={openMobileMenu}
+          onOpenSearch={openCommandPalette}
           loading={reportsData.query.isLoading}
         />
       ) : route.kind === "roadmap" ? (

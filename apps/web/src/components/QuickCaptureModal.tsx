@@ -161,7 +161,8 @@ export function QuickCaptureModal({
 
   const body = (
     <>
-      <div className="px-4 pt-4 pb-3">
+      {/* Phones: the field scrolls and the footer stays pinned above the keyboard. */}
+      <div className="px-4 pt-4 pb-3 max-md:px-5 max-md:pt-1 max-md:min-h-0 max-md:overflow-y-auto max-md:overscroll-contain">
         <input
           ref={inputRef}
           type="text"
@@ -252,7 +253,7 @@ export function QuickCaptureModal({
       </div>
 
       <div
-        className="flex items-center justify-between gap-3 px-4 py-2.5 orbit-meta text-[var(--text-secondary)]"
+        className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 max-md:py-3 orbit-meta text-[var(--text-secondary)]"
         style={{ borderTop: "1px solid var(--border-hairline)" }}
       >
         <div className="flex items-center gap-3 min-w-0">

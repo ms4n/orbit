@@ -261,8 +261,8 @@ function SectionLabel({ children, htmlFor, id }: { children: ReactNode; htmlFor?
   );
 }
 
-/** Phones get 16px text (no zoom on focus) and 40px rows; desktop keeps the compact controls. */
-const MOBILE_CONTROL = "max-md:h-10 max-md:pl-3 max-md:rounded-[9px] max-md:text-[16px] max-md:leading-[22px]";
+/** Phones get 40px rows with 14px text; desktop keeps the compact controls. */
+const MOBILE_CONTROL = "max-md:h-10 max-md:pl-3 max-md:rounded-[9px] max-md:text-[14px] max-md:leading-[20px]";
 
 function BuilderBody({
   compact,
@@ -311,7 +311,7 @@ function BuilderBody({
           autoCorrect="off"
           spellCheck={false}
           enterKeyHint="done"
-          className="max-md:h-11 max-md:px-3 max-md:rounded-[10px] max-md:text-[16px]"
+          className="max-md:h-11 max-md:px-3 max-md:rounded-[10px] max-md:text-[15px]"
         />
       </div>
 

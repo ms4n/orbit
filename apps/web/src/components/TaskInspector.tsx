@@ -386,7 +386,7 @@ export function TaskInspector({
                 onChange={(e) => setNewSubtask(e.target.value)}
                 placeholder="Add subtask"
                 aria-label="Add subtask"
-                className="flex-1 min-w-0 bg-transparent text-[13px] max-md:!text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[13px] max-md:text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
               />
             </form>
           </div>

@@ -364,7 +364,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
   {
     name: "manage_report_team",
     description:
-      "Create, update (rename, slug, boardMode, isPublic, color, members, addMembers, removeMembers), or delete a team workspace. Super-admin only. Accepts emails, user names, or \"me\" in member arrays.",
+      "Create, update (rename, slug, boardMode, isPublic, color, members, addMembers, removeMembers, leads, addLeads, removeLeads), or delete a team workspace. Super admins can manage all teams (create, update, delete, isPublic); team leads can update their own team (name, slug, boardMode, color, members, leads). Accepts emails, user names, or \"me\".",
     parameters: {
       type: "object",
       required: ["action"],
@@ -375,7 +375,7 @@ export const REPORT_TOOLS: ToolSpec[] = [
         name: { type: "string", description: "Team name (for create or rename)" },
         slug: { type: "string", description: "Optional URL slug (lowercase letters, numbers, hyphens)" },
         boardMode: { type: "string", enum: [...TEAM_BOARD_MODES], description: "engineering, general (default), or all" },
-        isPublic: { type: "boolean", description: "When true, non-hidden team items are visible cross-team (read & comment only) and on /board?team=<slug>" },
+        isPublic: { type: "boolean", description: "When true, non-hidden team items are visible cross-team (read & comment only) and on /board?team=<slug> (super-admin only)" },
         color: { type: "string", description: "Optional hex color" },
         members: {
           type: "array",
@@ -384,6 +384,13 @@ export const REPORT_TOOLS: ToolSpec[] = [
         },
         addMembers: { type: "array", items: { type: "string" }, description: "Emails, names, or \"me\" to add to existing members on update" },
         removeMembers: { type: "array", items: { type: "string" }, description: "Emails, names, or \"me\" to remove from existing members on update" },
+        leads: {
+          type: "array",
+          items: { type: "string" },
+          description: "Team lead/admin emails, names, or \"me\" (automatically included in members; replaces lead list on update)",
+        },
+        addLeads: { type: "array", items: { type: "string" }, description: "Emails, names, or \"me\" to promote to team lead on update" },
+        removeLeads: { type: "array", items: { type: "string" }, description: "Emails, names, or \"me\" to demote from team lead to regular member on update" },
       },
     },
   },
@@ -901,8 +908,10 @@ export function createReportToolExecutor(
               boardMode: t.boardMode,
               isPublic: t.isPublic,
               isMember: resolvedEmail ? t.members.includes(resolvedEmail) : false,
+              isLead: resolvedEmail ? (t.leads ?? []).includes(resolvedEmail) : false,
               color: t.color,
               members: t.members,
+              leads: t.leads ?? [],
               projectCount: projs.filter((p) => p.teamId === t.id).length,
               publicBoardUrl: t.isPublic ? `/board?team=${t.slug}` : null,
             })),
@@ -912,6 +921,7 @@ export function createReportToolExecutor(
           const tms = await listTeams(true);
           const users = svc.users();
           const callerTeams = resolvedEmail ? tms.filter((t) => t.members.includes(resolvedEmail)) : [];
+          const callerLeadTeams = resolvedEmail ? tms.filter((t) => (t.leads ?? []).includes(resolvedEmail)) : [];
           return {
             ok: true,
             output: {
@@ -919,13 +929,16 @@ export function createReportToolExecutor(
                 email: resolvedEmail,
                 isSuperAdmin,
                 teams: callerTeams.map((t) => ({ id: t.id, name: t.name, slug: t.slug })),
+                leadTeams: callerLeadTeams.map((t) => ({ id: t.id, name: t.name, slug: t.slug })),
               },
               users: users.map((u) => {
                 const emailLower = u.email.toLowerCase();
                 return {
                   email: u.email,
                   name: u.name ?? null,
-                  teams: tms.filter((t) => t.members.includes(emailLower)).map((t) => t.name),
+                  teams: tms
+                    .filter((t) => t.members.includes(emailLower))
+                    .map((t) => ({ name: t.name, role: (t.leads ?? []).includes(emailLower) ? "lead" : "member" })),
                 };
               }),
             },
@@ -1079,11 +1092,13 @@ export function createReportToolExecutor(
           };
         }
         case "manage_report_team": {
-          if (!viewer.isSuperAdmin) return fail("Only super admins can create, edit or delete teams.");
           const action = str(args.action);
           if (action === "create") {
+            if (!viewer.isSuperAdmin) return fail("Only super admins can create teams.");
             const membersRes = Array.isArray(args.members) ? resolvePeopleRefs(strArray(args.members)) : { emails: undefined };
             if (membersRes.error) return fail(membersRes.error);
+            const leadsRes = Array.isArray(args.leads) ? resolvePeopleRefs(strArray(args.leads)) : { emails: undefined };
+            if (leadsRes.error) return fail(leadsRes.error);
             const parsed = createReportTeamSchema.safeParse({
               name: str(args.name),
               ...(args.slug !== undefined ? { slug: str(args.slug) } : {}),
@@ -1091,6 +1106,7 @@ export function createReportToolExecutor(
               ...(typeof args.isPublic === "boolean" ? { isPublic: args.isPublic } : {}),
               ...(args.color !== undefined ? { color: str(args.color) } : {}),
               ...(membersRes.emails !== undefined ? { members: membersRes.emails } : {}),
+              ...(leadsRes.emails !== undefined ? { leads: leadsRes.emails } : {}),
             });
             if (!parsed.success) return zodFail(parsed.error.issues);
             const created = await svc.createTeam(parsed.data);
@@ -1107,6 +1123,13 @@ export function createReportToolExecutor(
           );
           if (!match) return fail(`No team named "${ref}".`);
           if (action === "update") {
+            const isLeadOfMatch = Boolean(resolvedEmail && (match.leads ?? []).includes(resolvedEmail));
+            if (!viewer.isSuperAdmin && !isLeadOfMatch) {
+              return fail("Only super admins or leads of this team can update it.");
+            }
+            if (typeof args.isPublic === "boolean" && args.isPublic !== match.isPublic && !viewer.isSuperAdmin) {
+              return fail("Only super admins can publish or unpublish a team.");
+            }
             let membersPatch: string[] | undefined;
             if (Array.isArray(args.members)) {
               const res = resolvePeopleRefs(strArray(args.members) ?? []);
@@ -1122,6 +1145,21 @@ export function createReportToolExecutor(
               for (const e of rmRes.emails ?? []) set.delete(e.toLowerCase());
               membersPatch = [...set].sort();
             }
+            let leadsPatch: string[] | undefined;
+            if (Array.isArray(args.leads)) {
+              const res = resolvePeopleRefs(strArray(args.leads) ?? []);
+              if (res.error) return fail(res.error);
+              leadsPatch = res.emails ?? [];
+            } else if (Array.isArray(args.addLeads) || Array.isArray(args.removeLeads)) {
+              const addRes = resolvePeopleRefs(strArray(args.addLeads) ?? []);
+              if (addRes.error) return fail(addRes.error);
+              const rmRes = resolvePeopleRefs(strArray(args.removeLeads) ?? []);
+              if (rmRes.error) return fail(rmRes.error);
+              const set = new Set((match.leads ?? []).map((m) => m.toLowerCase()));
+              for (const e of addRes.emails ?? []) set.add(e.toLowerCase());
+              for (const e of rmRes.emails ?? []) set.delete(e.toLowerCase());
+              leadsPatch = [...set].sort();
+            }
             const parsed = updateReportTeamSchema.safeParse({
               ...(args.name !== undefined ? { name: str(args.name) } : {}),
               ...(args.slug !== undefined ? { slug: str(args.slug) } : {}),
@@ -1129,6 +1167,7 @@ export function createReportToolExecutor(
               ...(typeof args.isPublic === "boolean" ? { isPublic: args.isPublic } : {}),
               ...(args.color !== undefined ? { color: str(args.color) } : {}),
               ...(membersPatch !== undefined ? { members: membersPatch } : {}),
+              ...(leadsPatch !== undefined ? { leads: leadsPatch } : {}),
             });
             if (!parsed.success) return zodFail(parsed.error.issues);
             if (
@@ -1137,16 +1176,18 @@ export function createReportToolExecutor(
               parsed.data.boardMode === undefined &&
               parsed.data.isPublic === undefined &&
               parsed.data.color === undefined &&
-              parsed.data.members === undefined
+              parsed.data.members === undefined &&
+              parsed.data.leads === undefined
             ) {
               return fail("Nothing to change");
             }
-            const updated = await svc.updateTeam(match.id, parsed.data);
+            const updated = await svc.updateTeam(match.id, parsed.data, viewer);
             await listTeams(true);
             actions.push({ type: "report_team_changed", reportId: "", number: 0, title: updated.name });
             return { ok: true, output: updated };
           }
           if (action === "delete") {
+            if (!viewer.isSuperAdmin) return fail("Only super admins can delete teams.");
             await svc.deleteTeam(match.id);
             await listTeams(true);
             actions.push({ type: "report_team_changed", reportId: "", number: 0, title: match.name });

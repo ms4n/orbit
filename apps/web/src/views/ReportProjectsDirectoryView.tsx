@@ -22,12 +22,15 @@ interface ReportProjectsDirectoryViewProps {
   onTogglePin: (projectId: string) => void;
   onOpenProject: (projectId: string) => void;
   onOpenMobileMenu: () => void;
+  /** Opens the command palette (Cmd+K), as on the Board and My Work. */
+  onOpenSearch?: () => void;
   loading: boolean;
 }
 
 const ALL = "all";
 const SHARED = "shared";
 const ICON_SM = { width: "var(--icon-sm)", height: "var(--icon-sm)" } as const;
+const ICON_MD = { width: "var(--icon-md)", height: "var(--icon-md)" } as const;
 
 /** "now", "5m ago", "3d ago": how long since a project last moved. */
 function relativeTime(ms: number | null): string | null {
@@ -54,6 +57,7 @@ export const ReportProjectsDirectoryView = memo(function ReportProjectsDirectory
   onTogglePin,
   onOpenProject,
   onOpenMobileMenu,
+  onOpenSearch,
   loading,
 }: ReportProjectsDirectoryViewProps) {
   const [query, setQuery] = useState("");
@@ -90,106 +94,113 @@ export const ReportProjectsDirectoryView = memo(function ReportProjectsDirectory
 
   return (
     <TaskSheet>
-      <StickyBlurHeader innerClassName="max-w-[860px]">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0 flex items-center gap-1 md:gap-2.5">
-            <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
-            <div className="min-w-0 flex items-baseline gap-2 md:gap-2.5">
-              <h1 className="orbit-view-title max-md:truncate">Projects</h1>
-              {ranked.length > 0 && (
-                <span className="text-[15px] font-medium text-[var(--text-tertiary)] tabular-nums">{ranked.length}</span>
-              )}
-            </div>
+      <StickyBlurHeader innerClassName="max-w-[1180px]" className="pb-1.5 md:pb-3 md:pt-4">
+        <div className="o2-header-row">
+          <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
+          <div className="min-w-0 flex-1 flex items-baseline gap-2 pl-2">
+            <h1 className="o2-header-title truncate">Projects</h1>
+            {ranked.length > 0 && <span className="o2-header-count">{ranked.length}</span>}
           </div>
-        </div>
-        <label className="mt-3 relative flex items-center">
-          <span className="sr-only">Search projects</span>
-          <Search
-            className="absolute left-3 text-[var(--text-tertiary)] pointer-events-none"
-            style={{ width: "var(--icon-md)", height: "var(--icon-md)" }}
-            strokeWidth={1.75}
-            aria-hidden
-          />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && shown[0]) onOpenProject(shown[0].id);
-              if (e.key === "Escape" && query) {
-                e.stopPropagation();
-                setQuery("");
-              }
-            }}
-            placeholder="Search projects"
-            autoComplete="off"
-            spellCheck={false}
-            className="w-full h-9 max-md:h-11 pl-9 pr-9 rounded-[9px] max-md:rounded-[11px] text-[13.5px] max-md:text-[16px] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] focus:outline-none focus:border-[var(--focus-ring)] focus:shadow-[inset_0_0_0_1px_var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              aria-label="Clear search"
-              className="absolute right-1.5 w-7 h-7 max-md:w-9 max-md:h-9 inline-flex items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              <X style={ICON_SM} strokeWidth={1.75} />
+          {onOpenSearch && (
+            <button type="button" data-haptic className="o2-icon-btn" aria-label="Search" title="Search (Cmd+K)" onClick={onOpenSearch}>
+              <Search style={ICON_MD} strokeWidth={1.75} />
             </button>
           )}
-        </label>
-        {showTeamFilter && (
-          <div
-            role="radiogroup"
-            aria-label="Filter by team"
-            className="mt-2.5 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] -mx-1 px-1"
-          >
-            {[
-              { key: ALL, name: "All", color: null as string | null },
-              ...filterTeams.map((t) => ({ key: t.id, name: t.name, color: t.color as string | null })),
-              ...(hasShared ? [{ key: SHARED, name: teams.length > 0 ? "Unassigned" : "Shared", color: null as string | null }] : []),
-            ].map((o) => (
+        </div>
+        <div className="max-w-[860px]">
+          <label className="mt-2 relative flex items-center">
+            <span className="sr-only">Search projects</span>
+            <Search
+              className="absolute left-3 text-[var(--text-tertiary)] pointer-events-none"
+              style={{ width: "var(--icon-md)", height: "var(--icon-md)" }}
+              strokeWidth={1.75}
+              aria-hidden
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && shown[0]) onOpenProject(shown[0].id);
+                if (e.key === "Escape" && query) {
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+              placeholder="Search projects"
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full h-9 max-md:h-11 pl-9 pr-9 rounded-[9px] max-md:rounded-[11px] text-[13.5px] max-md:text-[14px] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] focus:outline-none focus:border-[var(--focus-ring)] focus:shadow-[inset_0_0_0_1px_var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
+            />
+            {query && (
               <button
-                key={o.key}
                 type="button"
-                role="radio"
-                aria-checked={effectiveFilter === o.key}
-                onClick={() => setTeamFilter(o.key)}
-                className="o2-chip shrink-0"
+                onClick={() => setQuery("")}
+                aria-label="Clear search"
+                className="absolute right-1.5 w-7 h-7 max-md:w-9 max-md:h-9 inline-flex items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
-                {o.color && <TeamDot color={o.color} />}
-                {o.name}
+                <X style={ICON_SM} strokeWidth={1.75} />
               </button>
-            ))}
-          </div>
-        )}
+            )}
+          </label>
+          {showTeamFilter && (
+            <div
+              role="radiogroup"
+              aria-label="Filter by team"
+              className="mt-2 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] -mx-1 px-1"
+            >
+              {[
+                { key: ALL, name: "All", color: null as string | null },
+                ...filterTeams.map((t) => ({ key: t.id, name: t.name, color: t.color as string | null })),
+                ...(hasShared ? [{ key: SHARED, name: teams.length > 0 ? "Unassigned" : "Shared", color: null as string | null }] : []),
+              ].map((o) => (
+                <button
+                  key={o.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={effectiveFilter === o.key}
+                  onClick={() => setTeamFilter(o.key)}
+                  className="o2-chip shrink-0"
+                >
+                  {o.color && <TeamDot color={o.color} />}
+                  {o.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </StickyBlurHeader>
 
-      <div className="max-w-[860px] mx-auto px-3 sm:px-6 pb-16">
-        {loading && ranked.length === 0 ? (
-          <p className="py-14 text-center orbit-meta text-[var(--text-tertiary)]">Loading…</p>
-        ) : ranked.length === 0 ? (
-          <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">
-            No projects yet. Add one from a report&apos;s project pill, or in Settings, Reports.
-          </p>
-        ) : shown.length === 0 ? (
-          <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">
-            {query.trim() ? `No projects match "${query.trim()}".` : "No projects in this team yet."}
-          </p>
-        ) : (
-          <ul className="space-y-1.5" aria-label="Report projects">
-            {shown.map((p) => (
-              <ProjectCard
-                key={p.id}
-                project={p}
-                team={p.teamId ? teamsById.get(p.teamId) : undefined}
-                activity={activity.get(p.id)}
-                pinned={isPinned(p.id)}
-                onOpen={() => onOpenProject(p.id)}
-                onTogglePin={() => onTogglePin(p.id)}
-              />
-            ))}
-          </ul>
-        )}
+      {/* The Board's 1180px frame keeps the left edge still across tabs; the
+          list keeps an 860px reading width inside it. */}
+      <div className="max-w-[1180px] mx-auto px-3 sm:px-6 pt-2 pb-16">
+      <div className="max-w-[860px]">
+          {loading && ranked.length === 0 ? (
+            <p className="py-14 text-center orbit-meta text-[var(--text-tertiary)]">Loading…</p>
+          ) : ranked.length === 0 ? (
+            <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">
+              No projects yet. Add one from a report&apos;s project pill, or in Settings, Reports.
+            </p>
+          ) : shown.length === 0 ? (
+            <p className="py-14 text-center text-[14px] text-[var(--text-secondary)]">
+              {query.trim() ? `No projects match "${query.trim()}".` : "No projects in this team yet."}
+            </p>
+          ) : (
+            <ul className="space-y-1.5" aria-label="Report projects">
+              {shown.map((p) => (
+                <ProjectCard
+                  key={p.id}
+                  project={p}
+                  team={p.teamId ? teamsById.get(p.teamId) : undefined}
+                  activity={activity.get(p.id)}
+                  pinned={isPinned(p.id)}
+                  onOpen={() => onOpenProject(p.id)}
+                  onTogglePin={() => onTogglePin(p.id)}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
     </TaskSheet>
   );

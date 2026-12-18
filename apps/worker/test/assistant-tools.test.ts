@@ -598,4 +598,86 @@ describe("assistant task and report tools", { skip }, () => {
     assert.equal(memberResults[0]!.ok, false);
     assert.equal(memberResults[1]!.ok, false);
   });
+
+  test("team lead role: lead manages own team members/leads, blocked on isPublic/delete/other teams; multi-team membership works", async () => {
+    const db = new AccountDb(DB, `acct-teamlead-${run}`);
+    const teamEnv = {
+      ...env,
+      ALLOWED_EMAILS: `${OWNER}, yash@example.test, dev@example.test, priya@example.test`,
+    };
+    const svc = new ReportService(teamEnv as never);
+    const eng = await svc.createTeam({
+      name: `Eng Lead Test ${run}`,
+      boardMode: "engineering",
+      isPublic: false,
+      members: [OWNER, "yash@example.test", "dev@example.test"],
+      leads: ["yash@example.test"],
+    });
+    const mkt = await svc.createTeam({
+      name: `Mkt Lead Test ${run}`,
+      boardMode: "general",
+      isPublic: false,
+      members: ["priya@example.test", "dev@example.test"],
+      leads: ["priya@example.test"],
+    });
+    assert.deepEqual(eng.leads, ["yash@example.test"]);
+    // Multi-team membership: dev belongs to both Eng and Mkt
+    const devViewer = await svc.viewerInfo({ email: "dev@example.test", isSuperAdmin: false });
+    assert.ok(devViewer.teamIds.includes(eng.id) && devViewer.teamIds.includes(mkt.id));
+    assert.deepEqual(devViewer.leadTeamIds, []);
+
+    const yashViewer = await svc.viewerInfo({ email: "yash@example.test", isSuperAdmin: false });
+    assert.deepEqual(yashViewer.leadTeamIds, [eng.id]);
+
+    // Team lead (Yash) CAN add priya to Engineering via assistant, CANNOT publish or delete or edit Marketing
+    const leadResults: ToolResult[] = [];
+    await runAssistant(
+      db,
+      {
+        id: "fake",
+        model: "fake-1",
+        async runToolLoop(input) {
+          assert.match(input.system, /team lead of/);
+          leadResults.push(
+            await input.execute({
+              name: "manage_report_team",
+              args: { action: "update", team: eng.name, addMembers: ["priya"], addLeads: ["dev"] },
+            })
+          );
+          leadResults.push(
+            await input.execute({
+              name: "manage_report_team",
+              args: { action: "update", team: eng.name, isPublic: true },
+            })
+          );
+          leadResults.push(
+            await input.execute({
+              name: "manage_report_team",
+              args: { action: "delete", team: eng.name },
+            })
+          );
+          leadResults.push(
+            await input.execute({
+              name: "manage_report_team",
+              args: { action: "update", team: mkt.name, addMembers: ["yash"] },
+            })
+          );
+          return { reply: "tested team lead" };
+        },
+      },
+      {
+        text: "add priya to engineering and make dev a lead",
+        today: TODAY,
+        timezone: TZ,
+        reports: { env: teamEnv as never, userEmail: "yash@example.test", isSuperAdmin: false },
+      }
+    );
+    assert.equal(leadResults[0]!.ok, true, JSON.stringify(leadResults[0]));
+    const updatedEng = leadResults[0]!.output as { members: string[]; leads: string[] };
+    assert.ok(updatedEng.members.includes("priya@example.test"));
+    assert.ok(updatedEng.leads.includes("dev@example.test"));
+    assert.equal(leadResults[1]!.ok, false, "team lead cannot publish team");
+    assert.equal(leadResults[2]!.ok, false, "team lead cannot delete team");
+    assert.equal(leadResults[3]!.ok, false, "team lead cannot edit another team");
+  });
 });

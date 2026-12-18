@@ -305,8 +305,16 @@ reportRoutes.post("/teams", ownerOnly, zValidator("json", createReportTeamSchema
   return c.json({ team: await new ReportService(c.env).createTeam(c.req.valid("json")) }, 201);
 });
 
-reportRoutes.patch("/teams/:id", ownerOnly, zValidator("json", updateReportTeamSchema, onInvalid), async (c) => {
-  return c.json({ team: await new ReportService(c.env).updateTeam(c.req.param("id") ?? "", c.req.valid("json")) });
+reportRoutes.patch("/teams/:id", zValidator("json", updateReportTeamSchema, onInvalid), async (c) => {
+  const svc = new ReportService(c.env);
+  const id = c.req.param("id") ?? "";
+  const input = c.req.valid("json");
+  const actor = c.get("actor");
+  if (input.isPublic !== undefined && !actor.isOwnerSession) {
+    const current = await svc.getTeam(id);
+    if (input.isPublic !== current.isPublic) requireOwnerSession(c);
+  }
+  return c.json({ team: await svc.updateTeam(id, input, actor.viewer) });
 });
 
 reportRoutes.delete("/teams/:id", ownerOnly, async (c) => {

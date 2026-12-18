@@ -105,6 +105,33 @@ export function BoardFilterButton(props: FilterOptions) {
       label="Filter"
       align="end"
       className="w-[320px] p-2"
+      footer={
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            data-haptic
+            className="o2-btn o2-btn-ghost disabled:opacity-40 disabled:cursor-default"
+            disabled={count === 0}
+            onClick={() => {
+              haptic("light");
+              props.filter.reset();
+            }}
+          >
+            Reset
+          </button>
+          <button
+            type="button"
+            data-haptic
+            className="o2-btn o2-btn-primary md:hidden"
+            onClick={() => {
+              haptic("light");
+              setOpen(false);
+            }}
+          >
+            Done
+          </button>
+        </div>
+      }
       trigger={(toggle) => (
         <button
           type="button"
@@ -124,7 +151,7 @@ export function BoardFilterButton(props: FilterOptions) {
         </button>
       )}
     >
-      <FilterPanel {...props} onDone={() => setOpen(false)} />
+      <FilterPanel {...props} />
     </AdaptiveMenu>
   );
 }
@@ -138,9 +165,8 @@ function FilterPanel({
   me,
   needsInfoCount,
   lockedProject,
-  onDone,
-}: FilterOptions & { onDone: () => void }) {
-  const { type, needsInfo, count } = activeFilters(filter, { types, needsInfoCount });
+}: FilterOptions) {
+  const { type, needsInfo } = activeFilters(filter, { types, needsInfoCount });
   const toggleProject = (id: string) => {
     haptic("light");
     const next = new Set(filter.projects);
@@ -288,24 +314,6 @@ function FilterPanel({
           <Switch on={filter.grouped} />
         </button>
       )}
-
-      <div className="flex items-center justify-between gap-2 px-1 pt-2">
-        <button
-          type="button"
-          data-haptic
-          className="o2-btn o2-btn-ghost disabled:opacity-40 disabled:cursor-default"
-          disabled={count === 0}
-          onClick={() => {
-            haptic("light");
-            filter.reset();
-          }}
-        >
-          Reset
-        </button>
-        <button type="button" data-haptic className="o2-btn o2-btn-primary md:hidden" onClick={onDone}>
-          Done
-        </button>
-      </div>
     </div>
   );
 }

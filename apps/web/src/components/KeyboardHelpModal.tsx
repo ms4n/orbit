@@ -52,11 +52,13 @@ export function KeyboardHelpModal({
         if (!next) onClose();
       }}
       title="Keyboard Shortcuts"
-      className="max-w-[520px] p-5 space-y-4"
+      className="max-w-[520px] p-5 max-md:pt-1 space-y-4"
     >
       <div className="flex items-center justify-between">
         <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Keyboard Shortcuts</h2>
-        <Kbd>Esc</Kbd>
+        <span className="max-md:hidden">
+          <Kbd>Esc</Kbd>
+        </span>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">

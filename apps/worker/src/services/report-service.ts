@@ -153,7 +153,7 @@ export function toReportProject(row: ProjectRow): ReportProject {
   };
 }
 
-function toReportTeam(row: TeamRow, members: string[]): ReportTeam {
+function toReportTeam(row: TeamRow, members: string[], leads: string[] = []): ReportTeam {
   return {
     id: row.id,
     name: row.name,
@@ -163,6 +163,7 @@ function toReportTeam(row: TeamRow, members: string[]): ReportTeam {
     isPublic: row.isPublic === 1,
     sortOrder: row.sortOrder,
     members: [...members].sort(),
+    leads: [...leads].sort(),
   };
 }
 
@@ -326,13 +327,14 @@ export class ReportService {
   async viewerInfo(viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportsViewer> {
     const email = viewer.email?.trim().toLowerCase() ?? null;
     if (!email) {
-      return { email: null, isSuperAdmin: viewer.isSuperAdmin, teamIds: [] };
+      return { email: null, isSuperAdmin: viewer.isSuperAdmin, teamIds: [], leadTeamIds: [] };
     }
     const teams = await this.#listAllTeams();
     return {
       email,
       isSuperAdmin: viewer.isSuperAdmin,
       teamIds: teams.filter((t) => t.members.includes(email)).map((t) => t.id),
+      leadTeamIds: teams.filter((t) => (t.leads ?? []).includes(email)).map((t) => t.id),
     };
   }
 
@@ -541,7 +543,14 @@ export class ReportService {
       READ_SNAPSHOT
     );
     const byTeam = groupBy(members, (m) => m.teamId);
-    return rows.map((r) => toReportTeam(r, (byTeam.get(r.id) ?? []).map((m) => m.email)));
+    return rows.map((r) => {
+      const teamMembers = byTeam.get(r.id) ?? [];
+      return toReportTeam(
+        r,
+        teamMembers.map((m) => m.email),
+        teamMembers.filter((m) => m.role === "lead").map((m) => m.email)
+      );
+    });
   }
 
   async listTeams(viewer: VisibilityViewer = SUPER_ADMIN_VIEWER): Promise<ReportTeam[]> {
@@ -593,7 +602,9 @@ export class ReportService {
         slug = `${base.slice(0, 56)}-${suffix++}`;
       }
     }
-    const members = this.#checkUsers(input.members ?? [], "Team members");
+    const rawLeads = [...new Set((input.leads ?? []).map((e) => e.trim().toLowerCase()))];
+    const members = this.#checkUsers([...(input.members ?? []), ...rawLeads], "Team members");
+    const leadSet = new Set(rawLeads);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     try {
@@ -609,7 +620,11 @@ export class ReportService {
           createdAt: now,
           updatedAt: now,
         });
-        if (members.length > 0) await tx.insert(reportTeamMembers).values(members.map((email) => ({ teamId: id, email })));
+        if (members.length > 0) {
+          await tx
+            .insert(reportTeamMembers)
+            .values(members.map((email) => ({ teamId: id, email, role: leadSet.has(email) ? "lead" : "member" })));
+        }
       });
     } catch (err) {
       if (isUniqueViolation(err)) throw new HttpError(409, `There's already a team called "${input.name}" or using slug "${slug}"`);
@@ -618,8 +633,22 @@ export class ReportService {
     return this.getTeam(id);
   }
 
-  async updateTeam(id: string, input: UpdateReportTeamInput): Promise<ReportTeam> {
+  async updateTeam(
+    id: string,
+    input: UpdateReportTeamInput,
+    viewer: VisibilityViewer = SUPER_ADMIN_VIEWER
+  ): Promise<ReportTeam> {
     const current = await this.getTeam(id);
+    if (!viewer.isSuperAdmin) {
+      const email = viewer.email?.trim().toLowerCase() ?? null;
+      const isLead = Boolean(email && (current.leads ?? []).includes(email));
+      if (!isLead) {
+        throw new HttpError(403, "Only super admins or leads of this team can edit it.");
+      }
+      if (input.isPublic !== undefined && input.isPublic !== current.isPublic) {
+        throw new HttpError(403, "Only super admins can publish or unpublish a team.");
+      }
+    }
     const all = input.name || input.slug ? await this.#listAllTeams() : null;
     if (input.name && input.name.toLowerCase() !== current.name.toLowerCase()) {
       if (all!.some((t) => t.id !== id && t.name.toLowerCase() === input.name!.toLowerCase())) {
@@ -632,12 +661,26 @@ export class ReportService {
         throw new HttpError(409, `There's already a team with slug "${nextSlug}"`);
       }
     }
-    let members: string[] | undefined;
-    if (input.members !== undefined) {
+    let nextMembers: string[] | undefined;
+    let nextLeads: Set<string> | undefined;
+    if (input.members !== undefined || input.leads !== undefined) {
+      const baseMembers =
+        input.members !== undefined
+          ? [...new Set(input.members.map((e) => e.trim().toLowerCase()))]
+          : [...current.members];
+      const requestedLeads =
+        input.leads !== undefined
+          ? [...new Set(input.leads.map((e) => e.trim().toLowerCase()))]
+          : (current.leads ?? []).filter((e) => baseMembers.includes(e));
+      // Every lead must also be a member of the team.
+      nextMembers = [...new Set([...baseMembers, ...requestedLeads])];
       // Only people being added must still be Orbit users: someone who has
       // since left the allowlist can stay on (or be taken off) the team.
-      members = [...new Set(input.members.map((e) => e.trim().toLowerCase()))];
-      this.#checkUsers(members.filter((e) => !current.members.includes(e)), "Team members");
+      this.#checkUsers(
+        nextMembers.filter((e) => !current.members.includes(e)),
+        "Team members"
+      );
+      nextLeads = new Set(requestedLeads);
     }
     try {
       await this.#db.transaction(async (tx) => {
@@ -651,9 +694,17 @@ export class ReportService {
         if (input.sortOrder !== undefined) set.sortOrder = input.sortOrder;
         const [row] = await tx.update(reportTeams).set(set).where(eq(reportTeams.id, id)).returning({ id: reportTeams.id });
         if (!row) throw new HttpError(404, "Team not found");
-        if (members !== undefined) {
+        if (nextMembers !== undefined) {
           await tx.delete(reportTeamMembers).where(eq(reportTeamMembers.teamId, id));
-          if (members.length > 0) await tx.insert(reportTeamMembers).values(members.map((email) => ({ teamId: id, email })));
+          if (nextMembers.length > 0) {
+            await tx.insert(reportTeamMembers).values(
+              nextMembers.map((email) => ({
+                teamId: id,
+                email,
+                role: nextLeads?.has(email) ? "lead" : "member",
+              }))
+            );
+          }
         }
       });
     } catch (err) {

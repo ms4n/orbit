@@ -723,10 +723,12 @@ export function CommandPalette({
         if (!next) onClose();
       }}
       title="Command Palette"
+      sheetClassName="h-[min(85dvh,calc(100dvh-env(safe-area-inset-top)-12px))]"
     >
-      <Command className="w-full" label="Command Palette" shouldFilter={false} loop>
+      {/* Phones: the sheet keeps one height; the search stays on top and the results scroll. */}
+      <Command className="w-full max-md:flex-1 max-md:min-h-0 max-md:flex max-md:flex-col" label="Command Palette" shouldFilter={false} loop>
         <div
-          className="flex items-center gap-3 px-[18px] py-3"
+          className="shrink-0 flex items-center gap-3 px-[18px] py-3 max-md:pt-1"
           style={{ borderBottom: "1px solid var(--border-hairline)" }}
         >
           <Search className="w-4 h-4 text-[var(--text-tertiary)] shrink-0" strokeWidth={1.75} />
@@ -737,16 +739,18 @@ export function CommandPalette({
               setManualFor(null);
             }}
             placeholder="Search teams, projects, work, #number, tasks..."
-            className="w-full bg-transparent text-[14.5px] max-md:text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+            className="w-full bg-transparent text-[14.5px] max-md:text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
           />
           {semanticLoading ? (
             <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[var(--text-tertiary)]" strokeWidth={1.75} aria-hidden />
           ) : (
-            <Kbd>Esc</Kbd>
+            <span className="max-md:hidden">
+              <Kbd>Esc</Kbd>
+            </span>
           )}
         </div>
 
-        <Command.List className="max-h-[min(440px,60dvh)] overflow-y-auto overscroll-contain px-2 pt-1 pb-2 scroll-py-2">
+        <Command.List className="max-h-[min(440px,60dvh)] max-md:max-h-none max-md:flex-1 max-md:min-h-0 overflow-y-auto overscroll-contain px-2 pt-1 pb-2 scroll-py-2">
           <Command.Empty className="py-8 text-center text-[13px] text-[var(--text-tertiary)]">
             {semanticLoading ? "Searching semantically..." : "No matches. Try other words, or a #number."}
           </Command.Empty>

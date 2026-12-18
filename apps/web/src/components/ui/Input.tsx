@@ -6,8 +6,13 @@ import type {
 } from "react";
 import { cn } from "./cn";
 
+/**
+ * Fields follow the body text: 13.5px on phones, 13px on wide screens. A
+ * placeholder takes its field's size (it inherits it), so the hint never
+ * looks larger or smaller than what is typed.
+ */
 const CONTROL_BASE = [
-  "w-full rounded-[7px] px-2.5 py-1.5 text-[13px] leading-[18px]",
+  "w-full rounded-[7px] px-2.5 py-1.5 text-[13.5px] md:text-[13px] leading-[18px]",
   "bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]",
   "border border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
   // One blue ring, drawn inside the edge so a scrolling or folding parent never clips it.
@@ -22,7 +27,7 @@ export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTex
   return (
     <textarea
       className={cn(
-        "w-full resize-none rounded-[8px] p-2.5 text-[13px] leading-[19px]",
+        "w-full resize-none rounded-[8px] p-2.5 text-[13.5px] md:text-[13px] leading-[19px]",
         "bg-[var(--bg-hover)] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]",
         "border border-transparent focus:border-[var(--focus-ring)] focus:shadow-[inset_0_0_0_1px_var(--focus-ring)] focus:outline-none",
         className

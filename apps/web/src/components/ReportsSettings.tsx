@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { reportProjectIds, reportTeamIds, type ReportSettings } from "@orbit/shared";
-import { Badge, Button, Input, ProjectDot, Select } from "./ui";
+import { Badge, Button, Input, ProjectDot, Select, Switch, cn } from "./ui";
 import { Check, Copy, ExternalLink, Globe, MoreHorizontal, RotateCcw } from "./ui/Icon";
 import { ProjectMenu } from "./ProjectMenu";
 import { TeamsSection } from "./TeamSettings";
@@ -48,6 +48,7 @@ export function ReportsSettings() {
   const [settingsAccess, setSettingsAccess] = useState(false);
   const isOwner = settingsAccess || !!viewer?.isSuperAdmin;
   const myTeamIds = viewer?.teamIds ?? [];
+  const leadTeamIds = viewer?.leadTeamIds ?? [];
   /** A non-admin moves only shared projects and their own team's. */
   const canEditProject = (teamId: string | null | undefined) => isOwner || !teamId || myTeamIds.includes(teamId);
   const defaultProjectTeam = newProjectTeam ?? (isOwner ? "" : (myTeamIds.find((id) => teams.some((t) => t.id === id)) ?? ""));
@@ -97,7 +98,50 @@ export function ReportsSettings() {
   };
 
   return (
-    <div className="space-y-5 max-h-[60vh] max-md:max-h-none overflow-y-auto -mx-1 px-1">
+    <div className="space-y-6 md:space-y-5 md:max-h-[60vh] md:overflow-y-auto md:-mx-1 md:px-1">
+      {/* Teams: collapsible team management cards (super admins manage all, team leads manage their own) */}
+      {(isOwner || teams.length > 0) && (
+        <TeamsSection
+          teams={teams}
+          users={users}
+          counts={teamCounts}
+          isAdmin={isOwner}
+          leadTeamIds={leadTeamIds}
+          error={teamError}
+          onCreate={(draft, done) => {
+            setTeamError(null);
+            createTeam.mutate(draft, { onSuccess: done, onError: failTeam });
+          }}
+          onUpdate={(id, draft, done) => {
+            setTeamError(null);
+            updateTeam.mutate({ id, data: draft }, { onSuccess: done, onError: failTeam });
+          }}
+          onMoveMember={(email, fromTeamId, toTeamId) => {
+            setTeamError(null);
+            const from = teams.find((t) => t.id === fromTeamId);
+            const to = teams.find((t) => t.id === toTeamId);
+            if (!from || !to) return;
+            const nextFromMembers = from.members.filter((m) => m !== email);
+            const nextFromLeads = (from.leads ?? []).filter((m) => m !== email);
+            const nextToMembers = to.members.includes(email) ? to.members : [...to.members, email];
+            // Add to target first so the member never briefly loses access, then remove from source.
+            updateTeam.mutate(
+              { id: to.id, data: { members: nextToMembers } },
+              {
+                onSuccess: () => {
+                  updateTeam.mutate(
+                    { id: from.id, data: { members: nextFromMembers, leads: nextFromLeads } },
+                    { onError: failTeam }
+                  );
+                },
+                onError: failTeam,
+              }
+            );
+          }}
+          onDelete={(id) => deleteTeam.mutate(id, { onError: failTeam })}
+        />
+      )}
+
       {/* Projects */}
       <section className="space-y-2">
         <div>
@@ -107,50 +151,58 @@ export function ReportsSettings() {
             In the Works, your public board.
           </p>
         </div>
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 max-md:space-y-2">
           {projects.map((p) => {
             const count = reports.filter((r) => reportProjectIds(r).includes(p.id)).length;
             return (
+              // Wide screens: one line. Phones: name, count and menu, then the team and Public controls on a line of their own.
               <div
                 key={p.id}
-                className="flex items-center gap-2 px-3 py-2 rounded-[8px] border border-[var(--border-hairline)] text-[12.5px]"
+                className="flex flex-wrap md:flex-nowrap items-center gap-x-2 gap-y-2 px-3 py-2 max-md:pt-1.5 max-md:pb-2.5 max-md:pr-1.5 rounded-[8px] max-md:rounded-[12px] border border-[var(--border-hairline)] text-[12.5px]"
               >
                 <ProjectDot color={p.color} />
-                <span className="font-medium flex-1 min-w-0 truncate">{p.name}</span>
-                <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{count}</span>
-                {teams.length > 0 && (
-                  <Select
-                    aria-label={`${p.name} team`}
-                    title={canEditProject(p.teamId) ? "Which team owns this project" : "Only its team or a super admin can move it"}
-                    value={p.teamId ?? ""}
-                    disabled={!canEditProject(p.teamId)}
-                    onChange={(e) => updateProject.mutate({ id: p.id, data: { teamId: e.target.value || null } }, { onError: fail })}
-                    className="!h-7 !w-auto max-w-[140px] text-[12px]"
-                  >
-                    <option value="">Shared / No team</option>
-                    {teams.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name}
-                      </option>
-                    ))}
-                  </Select>
-                )}
-                <label
-                  className={`inline-flex items-center gap-1.5 orbit-meta select-none ${isOwner ? "cursor-pointer text-[var(--text-secondary)]" : "text-[var(--text-tertiary)]"}`}
-                  title={isOwner ? "Show this project's reports on In the Works, your public board" : "Only the Orbit owner can change this"}
-                >
-                  <Globe className="w-3.5 h-3.5" strokeWidth={1.75} />
-                  Public
-                  <input
-                    type="checkbox"
-                    className="accent-[var(--accent-primary)] w-3.5 h-3.5 cursor-pointer disabled:cursor-default"
-                    checked={p.isPublic}
+                <span className="font-medium flex-1 min-w-0 truncate max-md:text-[14px]">{p.name}</span>
+                <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums" title="Items in this project">
+                  {count}
+                  <span className="md:hidden"> {count === 1 ? "item" : "items"}</span>
+                </span>
+                <div className={cn("flex items-center gap-2 md:contents", teams.length > 0 && "max-md:order-last max-md:basis-full")}>
+                  {teams.length > 0 && (
+                    <Select
+                      aria-label={`${p.name} team`}
+                      title={canEditProject(p.teamId) ? "Which team owns this project" : "Only its team or a super admin can move it"}
+                      value={p.teamId ?? ""}
+                      disabled={!canEditProject(p.teamId)}
+                      onChange={(e) => updateProject.mutate({ id: p.id, data: { teamId: e.target.value || null } }, { onError: fail })}
+                      className="md:!h-7 md:!w-auto md:max-w-[140px] md:!text-[12px] max-md:!h-10 max-md:flex-1 max-md:min-w-0 max-md:!rounded-[9px]"
+                    >
+                      <option value="">Shared / No team</option>
+                      {teams.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={p.isPublic}
+                    aria-label={`Show ${p.name} on In the Works`}
                     disabled={!isOwner}
-                    onChange={(e) =>
-                      updateProject.mutate({ id: p.id, data: { isPublic: e.target.checked } }, { onError: fail })
-                    }
-                  />
-                </label>
+                    title={isOwner ? "Show this project's reports on In the Works, your public board" : "Only the Orbit owner can change this"}
+                    onClick={() => updateProject.mutate({ id: p.id, data: { isPublic: !p.isPublic } }, { onError: fail })}
+                    className={cn(
+                      "shrink-0 inline-flex items-center gap-1.5 h-7 px-1.5 max-md:h-10 max-md:px-2.5 rounded-[7px] max-md:rounded-[9px] orbit-meta select-none touch-manipulation",
+                      "hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] max-md:bg-[var(--bg-hover)]",
+                      isOwner ? "cursor-pointer text-[var(--text-secondary)]" : "text-[var(--text-tertiary)] opacity-70"
+                    )}
+                  >
+                    <Globe className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    Public
+                    <Switch on={p.isPublic} />
+                  </button>
+                </div>
                 <ProjectMenu
                   project={p}
                   open={menuFor === p.id}
@@ -160,29 +212,33 @@ export function ReportsSettings() {
                   deleteNote="Its reports stay, without a project."
                   align="end"
                 >
-                  <Button size="icon" variant="ghost" aria-label={`Edit ${p.name}`}>
-                    <MoreHorizontal className="w-3.5 h-3.5" />
+                  <Button size="icon" variant="ghost" className="shrink-0 max-md:h-10 max-md:w-10" aria-label={`Edit ${p.name}`}>
+                    <MoreHorizontal className="w-3.5 h-3.5 max-md:w-4 max-md:h-4" />
                   </Button>
                 </ProjectMenu>
               </div>
             );
           })}
         </div>
-        <div className="flex gap-2">
+        {/* Phones: the name gets the full width; its team and Add go on the line below. */}
+        <div className="flex flex-wrap md:flex-nowrap items-center gap-2">
           <Input
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") addProject();
             }}
-            placeholder="New project (e.g. Storefront, Winter campaign)"
+            aria-label="New project name"
+            placeholder="New project, e.g. Storefront"
+            enterKeyHint="done"
+            className={cn("md:flex-1 md:min-w-0 max-md:h-10 max-md:rounded-[9px]", teams.length > 0 ? "max-md:basis-full" : "flex-1 min-w-0")}
           />
           {teams.length > 0 && (
             <Select
               aria-label="New project's team"
               value={defaultProjectTeam}
               onChange={(e) => setNewProjectTeam(e.target.value)}
-              className="!w-auto max-w-[150px] shrink-0"
+              className="md:!w-auto md:max-w-[150px] md:shrink-0 max-md:!h-10 max-md:flex-1 max-md:min-w-0 max-md:!rounded-[9px]"
             >
               <option value="">Shared / No team</option>
               {teams
@@ -194,32 +250,12 @@ export function ReportsSettings() {
                 ))}
             </Select>
           )}
-          <Button variant="primary" size="md" onClick={addProject} disabled={!newName.trim()}>
+          <Button variant="primary" size="md" className="shrink-0 justify-center max-md:h-10 max-md:px-5" onClick={addProject} disabled={!newName.trim()}>
             Add
           </Button>
         </div>
         {error && <p role="alert" className="orbit-meta text-[var(--p1-urgent)]">{error}</p>}
       </section>
-
-      {/* Teams: everyone sees the ones they can; only super admins change them */}
-      {(isOwner || teams.length > 0) && (
-        <TeamsSection
-          teams={teams}
-          users={users}
-          counts={teamCounts}
-          isAdmin={isOwner}
-          error={teamError}
-          onCreate={(draft, done) => {
-            setTeamError(null);
-            createTeam.mutate(draft, { onSuccess: done, onError: failTeam });
-          }}
-          onUpdate={(id, draft, done) => {
-            setTeamError(null);
-            updateTeam.mutate({ id, data: draft }, { onSuccess: done, onError: failTeam });
-          }}
-          onDelete={(id) => deleteTeam.mutate(id, { onError: failTeam })}
-        />
-      )}
 
       {/* Public board */}
       <section className="space-y-2">
