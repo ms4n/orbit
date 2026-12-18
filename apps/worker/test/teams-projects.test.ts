@@ -281,19 +281,29 @@ describe("teams and multiple projects", { skip }, () => {
   });
 
   test("tagging reports with teams and the team filter", async () => {
-    const mk = async (name: string, members: string[] = []) => {
-      const res = await call("POST", "/api/v1/reports/teams", { body: { name: `${name} ${tag}`, members } });
+    const mk = async (name: string, opts: { members?: string[]; isPublic?: boolean } = {}) => {
+      const res = await call("POST", "/api/v1/reports/teams", {
+        body: { name: `${name} ${tag}`, members: opts.members ?? [], isPublic: opts.isPublic ?? false },
+      });
       assert.equal(res.status, 201, res.text);
       return res.json!.team as ReportTeam;
     };
-    const backend = await mk("Backend", [MEMBER]);
-    const mobile = await mk("Mobile");
+    const backend = await mk("Backend", { members: [MEMBER] });
+    // Public cross-team can be seen & referenced by members; private cross-team cannot.
+    const mobile = await mk("Mobile", { isPublic: true });
+    const secret = await mk("SecretOps", { isPublic: false });
 
-    // A member can tag reports (by id or name).
+    // A member can tag reports with their own team or a public team (by id, slug, or name), not a private other team.
+    const blocked = await call("POST", "/api/v1/reports", {
+      body: { type: "bug", title: `blocked ${tag}`, teams: [secret.name] },
+      cookie: memberCookie,
+    });
+    assert.equal(blocked.status, 400, blocked.text);
+
     const a = await createReport({ title: `team a ${tag}`, teams: [backend.id, `mobile ${tag}`] }, { cookie: memberCookie });
     assert.deepEqual([...a.teamIds].sort(), [backend.id, mobile.id].sort());
     const b = await createReport({ title: `team b ${tag}` });
-    const tagged = await patchReport(b.id, { teams: [`BACKEND ${tag}`] }, { cookie: memberCookie });
+    const tagged = await patchReport(b.id, { teams: [`BACKEND ${tag}`] });
     assert.deepEqual(tagged.teamIds, [backend.id]);
     const c = await createReport({ title: `team c ${tag}` });
 
@@ -305,6 +315,7 @@ describe("teams and multiple projects", { skip }, () => {
     };
     assert.deepEqual(await ids(`team=${backend.id}`), [a.id, b.id].sort());
     assert.deepEqual(await ids(`team=${encodeURIComponent(`Mobile ${tag}`)}`), [a.id]);
+    assert.deepEqual(await ids(`team=${mobile.slug}`), [a.id]);
     assert.deepEqual(await ids("team=none"), [c.id]);
     const bad = await call("GET", "/api/v1/reports?team=no-such-team-anywhere");
     assert.equal(bad.status, 400, bad.text);
@@ -312,6 +323,89 @@ describe("teams and multiple projects", { skip }, () => {
     // [] clears.
     const cleared = await patchReport(b.id, { teams: [] });
     assert.deepEqual(cleared.teamIds, []);
+  });
+
+  test("cross-team visibility and team-wise public board (Postgres E2E)", async () => {
+    const mkTeam = async (name: string, body: Record<string, unknown>) => {
+      const res = await call("POST", "/api/v1/reports/teams", { body: { name: `${name} ${tag}`, ...body } });
+      assert.equal(res.status, 201, res.text);
+      return res.json!.team as ReportTeam;
+    };
+    const engPublic = await mkTeam("EngPub", { boardMode: "engineering", isPublic: true, members: [OTHER] });
+    const srcPrivate = await mkTeam("SrcPriv", { boardMode: "general", isPublic: false, members: [OTHER] });
+    const mktOwn = await mkTeam("MktOwn", { boardMode: "general", isPublic: false, members: [MEMBER] });
+
+    const engPubItem = await createReport({
+      type: "bug",
+      title: `eng public bug ${tag}`,
+      teams: [engPublic.id],
+      hiddenFromPublic: false,
+    });
+    const engHiddenItem = await createReport({
+      type: "feature",
+      title: `eng hidden draft ${tag}`,
+      teams: [engPublic.id],
+      hiddenFromPublic: true,
+    });
+    const srcPrivItem = await createReport({
+      type: "task",
+      title: `src private work ${tag}`,
+      teams: [srcPrivate.id],
+      hiddenFromPublic: false,
+    });
+    const mktOwnItem = await createReport({
+      type: "task",
+      title: `mkt own work ${tag}`,
+      teams: [mktOwn.id],
+      hiddenFromPublic: false,
+    });
+
+    // Member (in MktOwn): sees own team + EngPub (non-hidden), NEVER EngPub hidden or SrcPriv
+    const memberList = await call("GET", `/api/v1/reports?q=${encodeURIComponent(tag)}`, { cookie: memberCookie });
+    assert.equal(memberList.status, 200, memberList.text);
+    const seenIds = new Set((memberList.json!.reports as Report[]).map((r) => r.id));
+    assert.equal(seenIds.has(mktOwnItem.id), true);
+    assert.equal(seenIds.has(engPubItem.id), true);
+    assert.equal(seenIds.has(engHiddenItem.id), false);
+    assert.equal(seenIds.has(srcPrivItem.id), false);
+
+    // Direct GET on private cross-team item returns 404 (no existence leak)
+    assert.equal((await call("GET", `/api/v1/reports/${srcPrivItem.number}`, { cookie: memberCookie })).status, 404);
+    assert.equal((await call("GET", `/api/v1/reports/${engHiddenItem.number}`, { cookie: memberCookie })).status, 404);
+
+    // Cross-team public item: read + comment allowed, PATCH/DELETE blocked with 403
+    assert.equal((await call("GET", `/api/v1/reports/${engPubItem.number}`, { cookie: memberCookie })).status, 200);
+    const commentRes = await call("POST", `/api/v1/reports/${engPubItem.number}/comments`, {
+      body: { body: "Following up from Marketing" },
+      cookie: memberCookie,
+    });
+    assert.equal(commentRes.status, 201, commentRes.text);
+    const editBlocked = await call("PATCH", `/api/v1/reports/${engPubItem.number}`, {
+      body: { status: "done" },
+      cookie: memberCookie,
+    });
+    assert.equal(editBlocked.status, 403, editBlocked.text);
+
+    // Super admin (owner): sees and edits everything
+    assert.equal((await call("GET", `/api/v1/reports/${srcPrivItem.number}`)).status, 200);
+    assert.equal((await call("PATCH", `/api/v1/reports/${srcPrivItem.number}`, { body: { status: "in_progress" } })).status, 200);
+
+    // Public board ?team=<slug>: shows EngPub items & team metadata, hides private teams and member emails
+    const pub = await call("GET", `/api/public/reports?team=${engPublic.slug}`, { cookie: false });
+    assert.equal(pub.status, 200, pub.text);
+    const pubNumbers = (pub.json!.reports as Array<{ number: number }>).map((r) => r.number);
+    assert.ok(pubNumbers.includes(engPubItem.number));
+    assert.ok(!pubNumbers.includes(engHiddenItem.number));
+    assert.ok(!pubNumbers.includes(srcPrivItem.number));
+    assert.ok(!pub.text.includes(srcPrivate.name));
+    assert.ok(!pub.text.includes(OTHER));
+    assert.ok((pub.json!.teams as Array<{ slug: string }>).some((t) => t.slug === engPublic.slug));
+
+    // Public board ?team=<private-slug>: returns 0 items and never leaks the private team
+    const pubPriv = await call("GET", `/api/public/reports?team=${srcPrivate.slug}`, { cookie: false });
+    assert.equal(pubPriv.status, 200);
+    assert.deepEqual(pubPriv.json!.reports, []);
+    assert.ok(!pubPriv.text.includes(srcPrivate.name));
   });
 
   test("public board: shown if any project is public; never teams or owners", async () => {

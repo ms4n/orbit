@@ -245,6 +245,8 @@ export const reportProjects = pgTable("report_projects", {
   name: text("name").notNull(),
   color: text("color").notNull().default("#8E8E93"),
   isPublic: integer("is_public").notNull().default(0),
+  /** Optional owning team; null means shared/unassigned across teams. */
+  teamId: text("team_id").references(() => reportTeams.id, { onDelete: "set null" }),
   sortOrder: text("sort_order").notNull(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
@@ -314,12 +316,18 @@ export const reportProjectLinks = pgTable(
   })
 );
 
-/** Groups of people who handle reports. Only the owner account changes them. */
+/** Groups of people who handle work & reports. Only super admins change them. */
 export const reportTeams = pgTable("report_teams", {
   id: text("id").primaryKey(),
   /** Unique ignoring ASCII case (a unique index on lower(name) in the migration). */
   name: text("name").notNull(),
+  /** URL-safe unique slug (a unique index on lower(slug) in the migration). */
+  slug: text("slug").notNull(),
   color: text("color").notNull().default("#8E8E93"),
+  /** 'engineering' (bugs + features), 'general' (work items), or 'all'. */
+  boardMode: text("board_mode").notNull().default("general"),
+  /** 1 when non-hidden items in this team are visible cross-team and on /board. */
+  isPublic: integer("is_public").notNull().default(0),
   sortOrder: text("sort_order").notNull(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),

@@ -19,7 +19,8 @@ import {
   type ReportsPayload,
 } from "@orbit/shared";
 import type { AppBindings, AppVariables, Env } from "../env";
-import { OWNER_ACCOUNT_ID, emailForAccountId, isAllowedAccount, isDevBypass } from "../accounts";
+import { OWNER_ACCOUNT_ID, emailForAccountId, isAllowedAccount, isDevBypass, isSuperAdminAccount } from "../accounts";
+import type { VisibilityViewer } from "../services/report-visibility";
 import { requireAuth } from "../middleware/auth";
 import { idempotencyMiddleware } from "../middleware/idempotency";
 import { AccountDb } from "../db/account-db";
@@ -40,8 +41,10 @@ export interface ReportActor {
   displayName: string | null;
   /** Lowercased Orbit user email for signed-in sessions; null for API tokens. */
   email: string | null;
-  /** Signed in as the owner account in a browser: the only caller that may publish projects or see settings. */
+  /** Signed in as the owner or a super admin in a browser: may manage teams, publish projects/teams, or see settings. */
   isOwnerSession: boolean;
+  /** Resolved visibility identity (super admins see all teams; members see own team + cross-team public only). */
+  viewer: VisibilityViewer;
   /** Default `source` for reports it creates. */
   defaultSource: "orbit" | "api";
 }
@@ -96,6 +99,7 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
     if (!parseScopes(found.scopes).has(needed)) {
       return c.json({ error: `This API token doesn't have the ${needed} scope. Create a token that includes it.` }, 403);
     }
+    const tokenEmail = emailForAccountId(c.env, found.accountId);
     const db = new AccountDb(c.env.DB, found.accountId);
     await new ProjectService(db).markTokenUsed(found.tokenId);
     c.set("actor", {
@@ -103,6 +107,7 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
       displayName: found.name,
       email: null,
       isOwnerSession: false,
+      viewer: { email: tokenEmail, isSuperAdmin: isSuperAdminAccount(c.env, found.accountId) },
       defaultSource: "api",
     });
     // X-Idempotency-Key works for service keys too, so a retried create
@@ -121,11 +126,13 @@ const reportAuth = createMiddleware<ReportBindings>(async (c, next) => {
   const ctx = c as unknown as Context<AppBindings>;
   return requireAuth(ctx, async () => {
     const user = c.get("user");
+    const isSuperAdmin = isSuperAdminAccount(c.env, c.get("accountId"));
     c.set("actor", {
       name: user.email,
       displayName: user.name?.trim() || user.email.split("@")[0] || null,
       email: user.email,
-      isOwnerSession: c.get("accountId") === OWNER_ACCOUNT_ID,
+      isOwnerSession: isSuperAdmin,
+      viewer: { email: user.email, isSuperAdmin },
       defaultSource: "orbit",
     });
     // A replay answers without calling next: its response must reach the caller.
@@ -262,13 +269,15 @@ reportRoutes.patch("/settings", async (c) => {
 
 // Projects
 
-reportRoutes.get("/projects", async (c) => c.json({ projects: await new ReportService(c.env).listProjects() }));
+reportRoutes.get("/projects", async (c) =>
+  c.json({ projects: await new ReportService(c.env).listProjects(c.get("actor").viewer) })
+);
 
 reportRoutes.post("/projects", zValidator("json", createReportProjectSchema, onInvalid), async (c) => {
   const input = c.req.valid("json");
-  // Publishing a project puts its reports on the open web: owner only, never by token.
+  // Publishing a project puts its reports on the open web: super admin session only, never by token.
   if (input.isPublic) requireOwnerSession(c);
-  return c.json({ project: await new ReportService(c.env).createProject(input) }, 201);
+  return c.json({ project: await new ReportService(c.env).createProject(input, c.get("actor").viewer) }, 201);
 });
 
 reportRoutes.patch("/projects/:id", zValidator("json", updateReportProjectSchema, onInvalid), async (c) => {
@@ -278,18 +287,19 @@ reportRoutes.patch("/projects/:id", zValidator("json", updateReportProjectSchema
   if (input.isPublic !== undefined && input.isPublic !== (await svc.getProject(id)).isPublic) {
     requireOwnerSession(c);
   }
-  return c.json({ project: await svc.updateProject(id, input) });
+  return c.json({ project: await svc.updateProject(id, input, c.get("actor").viewer) });
 });
 
 reportRoutes.delete("/projects/:id", async (c) => {
-  await new ReportService(c.env).deleteProject(c.req.param("id"));
+  await new ReportService(c.env).deleteProject(c.req.param("id"), c.get("actor").viewer);
   return c.body(null, 204);
 });
 
-// Teams: anyone signed in sees them and tags reports with them; only the
-// owner account, signed in to Orbit, creates, edits or deletes them.
+// Teams: members see their own teams and public teams; super admins see and manage all teams.
 
-reportRoutes.get("/teams", async (c) => c.json({ teams: await new ReportService(c.env).listTeams() }));
+reportRoutes.get("/teams", async (c) =>
+  c.json({ teams: await new ReportService(c.env).listTeams(c.get("actor").viewer) })
+);
 
 reportRoutes.post("/teams", ownerOnly, zValidator("json", createReportTeamSchema, onInvalid), async (c) => {
   return c.json({ team: await new ReportService(c.env).createTeam(c.req.valid("json")) }, 201);
@@ -388,34 +398,42 @@ reportRoutes.get("/similar", async (c) => {
   // Embeds the query with OpenAI: per-person (or per-token) limits.
   const limited = await checkAiLimit(c as unknown as Context<AppBindings>, "similar");
   if (limited) return limited;
-  const matches = await new ReportService(c.env).findSimilar({
-    query: q,
-    type: c.req.query("type") || undefined,
-    project: c.req.query("project") || undefined,
-    limit,
-  });
+  const matches = await new ReportService(c.env).findSimilar(
+    {
+      query: q,
+      type: c.req.query("type") || undefined,
+      project: c.req.query("project") || undefined,
+      limit,
+    },
+    { viewer: c.get("actor").viewer }
+  );
   return c.json({ matches });
 });
 
 reportRoutes.get("/", async (c) => {
   const svc = new ReportService(c.env);
+  const viewer = c.get("actor").viewer;
   const q = c.req.query();
   const payload: ReportsPayload = {
-    reports: await svc.list({
-      type: q.type,
-      status: q.status,
-      project: q.project,
-      team: q.team,
-      owner: q.owner,
-      q: q.q,
-      reporter: q.reporter,
-      needsInfo: parseOptionalBool(q.needsInfo, "needsInfo"),
-      updatedSince: q.updatedSince,
-      completedSince: q.completedSince,
-    }),
-    projects: await svc.listProjects(),
-    teams: await svc.listTeams(),
+    reports: await svc.list(
+      {
+        type: q.type,
+        status: q.status,
+        project: q.project,
+        team: q.team,
+        owner: q.owner,
+        q: q.q,
+        reporter: q.reporter,
+        needsInfo: parseOptionalBool(q.needsInfo, "needsInfo"),
+        updatedSince: q.updatedSince,
+        completedSince: q.completedSince,
+      },
+      viewer
+    ),
+    projects: await svc.listProjects(viewer),
+    teams: await svc.listTeams(viewer),
     users: svc.users(),
+    viewer: await svc.viewerInfo(viewer),
   };
   return c.json(payload);
 });
@@ -430,66 +448,88 @@ reportRoutes.post("/", zValidator("json", createReportWithPagesSchema, onInvalid
     actor: actor.name,
     source: actor.defaultSource,
     byPerson: actor.defaultSource === "orbit",
+    viewer: actor.viewer,
   });
   sendReportEvents(c.env, events, actor.name);
   return c.json({ report }, 201);
 });
 
-reportRoutes.get("/:ref", async (c) => c.json({ report: await new ReportService(c.env).get(c.req.param("ref")) }));
+reportRoutes.get("/:ref", async (c) =>
+  c.json({ report: await new ReportService(c.env).get(c.req.param("ref"), c.get("actor").viewer) })
+);
 
 reportRoutes.patch("/:ref", zValidator("json", updateReportSchema, onInvalid), async (c) => {
   const actor = c.get("actor");
   const { report, events } = await new ReportService(c.env).update(c.req.param("ref") ?? "", c.req.valid("json"), {
     byPerson: actor.defaultSource === "orbit",
+    viewer: actor.viewer,
   });
-  sendReportEvents(c.env, events, c.get("actor").name);
+  sendReportEvents(c.env, events, actor.name);
   return c.json({ report });
 });
 
 reportRoutes.delete("/:ref", async (c) => {
-  const { events } = await new ReportService(c.env).remove(c.req.param("ref"));
-  sendReportEvents(c.env, events, c.get("actor").name);
+  const actor = c.get("actor");
+  const { events } = await new ReportService(c.env).remove(c.req.param("ref"), actor.viewer);
+  sendReportEvents(c.env, events, actor.name);
   return c.body(null, 204);
 });
 
 // Pages: extra markdown tabs after the main body (fix notes, proof). Never public.
 
 reportRoutes.post("/:ref/pages", zValidator("json", createReportPageSchema, onInvalid), async (c) => {
-  const actor = c.get("actor").name;
-  const { page, events } = await new ReportService(c.env).addPage(c.req.param("ref") ?? "", c.req.valid("json"), actor);
-  sendReportEvents(c.env, events, actor);
+  const actor = c.get("actor");
+  const { page, events } = await new ReportService(c.env).addPage(
+    c.req.param("ref") ?? "",
+    c.req.valid("json"),
+    actor.name,
+    actor.viewer
+  );
+  sendReportEvents(c.env, events, actor.name);
   return c.json({ page }, 201);
 });
 
 reportRoutes.patch("/:ref/pages/:pageId", zValidator("json", updateReportPageSchema, onInvalid), async (c) => {
+  const actor = c.get("actor");
   const svc = new ReportService(c.env);
   // Making a page public is a person's call: tokens get 403 (making one private is fine).
   const { page, events } = await svc.updatePage(c.req.param("ref") ?? "", c.req.param("pageId") ?? "", c.req.valid("json"), {
-    byPerson: c.get("actor").defaultSource === "orbit",
+    byPerson: actor.defaultSource === "orbit",
+    viewer: actor.viewer,
   });
-  sendReportEvents(c.env, events, c.get("actor").name);
+  sendReportEvents(c.env, events, actor.name);
   return c.json({ page });
 });
 
 reportRoutes.delete("/:ref/pages/:pageId", async (c) => {
-  const { events } = await new ReportService(c.env).deletePage(c.req.param("ref"), c.req.param("pageId"));
-  sendReportEvents(c.env, events, c.get("actor").name);
+  const actor = c.get("actor");
+  const { events } = await new ReportService(c.env).deletePage(c.req.param("ref"), c.req.param("pageId"), actor.viewer);
+  sendReportEvents(c.env, events, actor.name);
   return c.body(null, 204);
 });
 
 // Comments: flat per-tab threads (Overview has pageId null; extra tabs use their page id)
 
 reportRoutes.get("/:ref/comments", async (c) => {
-  const comments = await new ReportService(c.env).listComments(c.req.param("ref"), c.req.query("pageId") || undefined);
+  const comments = await new ReportService(c.env).listComments(
+    c.req.param("ref"),
+    c.req.query("pageId") || undefined,
+    c.get("actor").viewer
+  );
   return c.json({ comments });
 });
 
 reportRoutes.post("/:ref/comments", zValidator("json", createReportCommentSchema, onInvalid), async (c) => {
   const actor = c.get("actor");
-  const { comment, events } = await new ReportService(c.env).addComment(c.req.param("ref") ?? "", c.req.valid("json"), {
-    name: actor.displayName,
-    email: actor.email,
-  });
+  const { comment, events } = await new ReportService(c.env).addComment(
+    c.req.param("ref") ?? "",
+    c.req.valid("json"),
+    {
+      name: actor.displayName,
+      email: actor.email,
+    },
+    actor.viewer
+  );
   sendReportEvents(c.env, events, actor.name);
   return c.json({ comment }, 201);
 });
@@ -499,14 +539,16 @@ reportRoutes.patch("/:ref/comments/:commentId", zValidator("json", updateReportC
   const { comment, events } = await new ReportService(c.env).updateComment(
     c.req.param("ref") ?? "",
     c.req.param("commentId") ?? "",
-    c.req.valid("json").body
+    c.req.valid("json").body,
+    actor.viewer
   );
   sendReportEvents(c.env, events, actor.name);
   return c.json({ comment });
 });
 
 reportRoutes.delete("/:ref/comments/:commentId", async (c) => {
-  const { events } = await new ReportService(c.env).deleteComment(c.req.param("ref"), c.req.param("commentId"));
-  sendReportEvents(c.env, events, c.get("actor").name);
+  const actor = c.get("actor");
+  const { events } = await new ReportService(c.env).deleteComment(c.req.param("ref"), c.req.param("commentId"), actor.viewer);
+  sendReportEvents(c.env, events, actor.name);
   return c.body(null, 204);
 });

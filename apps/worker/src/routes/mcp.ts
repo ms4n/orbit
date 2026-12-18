@@ -14,7 +14,8 @@ import {
   type TaskStatus,
 } from "@orbit/shared";
 import type { AppBindings } from "../env";
-import { OWNER_ACCOUNT_ID, emailForAccountId, isAllowedAccount, isDevBypass } from "../accounts";
+import { OWNER_ACCOUNT_ID, emailForAccountId, isAllowedAccount, isDevBypass, isSuperAdminAccount } from "../accounts";
+import type { VisibilityViewer } from "../services/report-visibility";
 import { AccountDb } from "../db/account-db";
 import { findTokenAccount } from "../db/system";
 import { parseScopes, type TokenScope } from "../scopes";
@@ -43,6 +44,7 @@ const submitReportProperties = (bodyHint: string) => ({
   title: { type: "string", description: "One specific line, e.g. 'Saving a task offline loses its labels'." },
   body: { type: "string", description: `Markdown. ${bodyHint}` },
   project: { type: "string", description: "A project name (or id) from list_report_projects." },
+  teams: { type: "array", items: { type: "string" }, description: "Team names, slugs, or ids from list_report_teams." },
   owners: { type: "array", items: { type: "string" }, description: "Emails from list_report_users." },
   priority: reportPriority,
   reporter: { type: "string", description: "Who reported it, e.g. the teammate you are helping." },
@@ -235,15 +237,26 @@ const MCP_TOOLS: McpTool[] = [
     },
   },
   {
+    name: "submit_work_item",
+    scope: "reports:write",
+    description: `File a general team work item (type: "task") on a team's Orbit board (Marketing, Sourcing, Ops, etc.). ${REPORT_BODY_HINT} Returns the new item with its #number.`,
+    inputSchema: {
+      type: "object",
+      required: ["title"],
+      properties: submitReportProperties("Summarize the work item, deliverables, and next steps."),
+    },
+  },
+  {
     name: "list_reports",
     scope: "reports:read",
-    description: "List bug reports and feature requests, optionally filtered. Newest-first within each column.",
+    description: "List work items, bug reports, and feature requests visible to this account, optionally filtered. Newest-first within each column.",
     inputSchema: {
       type: "object",
       properties: {
         type: { type: "string", enum: [...REPORT_TYPES] },
         status: { type: "string", enum: [...REPORT_STATUSES] },
         project: { type: "string", description: "Project name or id." },
+        team: { type: "string", description: "Team name, slug, id, or 'none'." },
         owner: { type: "string", description: "Owner email." },
       },
     },
@@ -251,20 +264,22 @@ const MCP_TOOLS: McpTool[] = [
   {
     name: "get_report",
     scope: "reports:read",
-    description: "Get one bug report or feature request by its id or its number (12 or '#12'), with its pages (extra tabs such as fix notes or proof).",
+    description: "Get one work item, bug report, or feature request by its id or its number (12 or '#12'), with its pages (extra tabs such as fix notes or proof).",
     inputSchema: { type: "object", required: ["id"], properties: { id: { type: ["string", "number"] } } },
   },
   {
     name: "update_report",
     scope: "reports:write",
-    description: `Update a bug report or feature request by id or number. Only the fields given change; owners replaces the whole list. ${REPORT_BODY_HINT}`,
+    description: `Update a work item, bug report, or feature request by id or number. Only the fields given change; owners and teams replace their lists. ${REPORT_BODY_HINT}`,
     inputSchema: {
       type: "object",
       required: ["id"],
       properties: {
         id: { type: ["string", "number"], description: "Report id, or its number." },
+        type: { type: "string", enum: [...REPORT_TYPES] },
         status: { type: "string", enum: [...REPORT_STATUSES] },
         owners: { type: "array", items: { type: "string" }, description: "Emails from list_report_users." },
+        teams: { type: "array", items: { type: "string" }, description: "Team names, slugs, or ids from list_report_teams." },
         priority: { type: ["string", "null"], enum: [...REPORT_PRIORITIES, null] },
         title: { type: "string" },
         body: { type: "string", description: "Markdown." },
@@ -310,7 +325,13 @@ const MCP_TOOLS: McpTool[] = [
   {
     name: "list_report_projects",
     scope: "reports:read",
-    description: "List the projects reports can be filed under. Use one of these names as `project`.",
+    description: "List the projects reports and work items can be filed under. Use one of these names as `project`.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_report_teams",
+    scope: "reports:read",
+    description: "List the teams visible to this account (with slug, boardMode, isPublic, members).",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -404,12 +425,17 @@ mcpRoutes.post("/", async (c) => {
     }
     const taskSvc = new TaskService(db);
     const reportSvc = new ReportService(c.env);
+    const viewer: VisibilityViewer = {
+      email: emailForAccountId(c.env, accountId),
+      isSuperAdmin: isSuperAdminAccount(c.env, accountId),
+    };
     const submitReport = async (type: ReportType) => {
       const input = createReportWithPagesSchema.safeParse({
         type,
         title: args.title,
-        body: str(args.body),
+        body: str(args.body) ?? "",
         project: str(args.project),
+        teams: Array.isArray(args.teams) ? args.teams.map(String) : undefined,
         owners: Array.isArray(args.owners) ? args.owners.map(String) : undefined,
         priority: str(args.priority),
         reporter: str(args.reporter),
@@ -418,7 +444,7 @@ mcpRoutes.post("/", async (c) => {
         pinnedPage: str(args.pinnedPage),
       });
       if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
-      const { report, events } = await reportSvc.create(input.data, { actor, source: "mcp", byPerson: false });
+      const { report, events } = await reportSvc.create(input.data, { actor, source: "mcp", byPerson: false, viewer });
       sendReportEvents(c.env, events, actor);
       return report;
     };
@@ -532,33 +558,42 @@ mcpRoutes.post("/", async (c) => {
         case "submit_feature_request":
           data = await submitReport("feature");
           break;
+        case "submit_work_item":
+          data = await submitReport("task");
+          break;
         case "list_reports":
-          data = await reportSvc.list({
-            type: str(args.type),
-            status: str(args.status),
-            project: str(args.project),
-            owner: str(args.owner),
-            q: str(args.q),
-            reporter: str(args.reporter),
-            needsInfo: typeof args.needsInfo === "boolean" ? args.needsInfo : undefined,
-            updatedSince: str(args.updatedSince),
-            completedSince: str(args.completedSince),
-          });
+          data = await reportSvc.list(
+            {
+              type: str(args.type),
+              status: str(args.status),
+              project: str(args.project),
+              team: str(args.team),
+              owner: str(args.owner),
+              q: str(args.q),
+              reporter: str(args.reporter),
+              needsInfo: typeof args.needsInfo === "boolean" ? args.needsInfo : undefined,
+              updatedSince: str(args.updatedSince),
+              completedSince: str(args.completedSince),
+            },
+            viewer
+          );
           break;
         case "get_report":
-          data = await reportSvc.get(String(args.id ?? ""));
+          data = await reportSvc.get(String(args.id ?? ""), viewer);
           break;
         case "update_report": {
           const input = updateReportSchema.safeParse({
+            type: str(args.type),
             status: str(args.status),
             owners: Array.isArray(args.owners) ? args.owners.map(String) : undefined,
+            teams: Array.isArray(args.teams) ? args.teams.map(String) : undefined,
             priority: nullableStr(args.priority),
             title: str(args.title),
             body: str(args.body),
             project: nullableStr(args.project),
           });
           if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
-          const { report, events } = await reportSvc.update(String(args.id ?? ""), input.data, { byPerson: false });
+          const { report, events } = await reportSvc.update(String(args.id ?? ""), input.data, { byPerson: false, viewer });
           sendReportEvents(c.env, events, actor);
           data = report;
           break;
@@ -566,7 +601,7 @@ mcpRoutes.post("/", async (c) => {
         case "add_report_page": {
           const input = createReportPageSchema.safeParse({ title: args.title, body: str(args.body) });
           if (!input.success) throw new Error(`Invalid arguments: ${zodMessage(input.error)}`);
-          const { page, report, events } = await reportSvc.addPage(String(args.report ?? ""), input.data, actor);
+          const { page, report, events } = await reportSvc.addPage(String(args.report ?? ""), input.data, actor, viewer);
           sendReportEvents(c.env, events, actor);
           data = { page, report: { id: report.id, number: report.number, pages: report.pages.map((p) => p.title) } };
           break;
@@ -577,13 +612,17 @@ mcpRoutes.post("/", async (c) => {
           // Never sets isPublic: only a signed-in person can publish a page.
           const { page, events } = await reportSvc.updatePage(String(args.report ?? ""), String(args.page ?? ""), input.data, {
             byPerson: false,
+            viewer,
           });
           sendReportEvents(c.env, events, actor);
           data = page;
           break;
         }
         case "list_report_projects":
-          data = await reportSvc.listProjects();
+          data = await reportSvc.listProjects(viewer);
+          break;
+        case "list_report_teams":
+          data = await reportSvc.listTeams(viewer);
           break;
         case "list_report_users":
           data = reportSvc.users();

@@ -49,6 +49,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, defaults: { staticDir: string
   const settings: Settings = {
     APP_URL: appUrl.replace(/\/+$/, ""),
     OWNER_EMAIL: ownerEmail,
+    SUPER_ADMIN_EMAILS: opt(env.SUPER_ADMIN_EMAILS),
     ALLOWED_EMAILS: opt(env.ALLOWED_EMAILS),
     GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID ?? "",
     GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET ?? "",

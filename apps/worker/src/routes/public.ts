@@ -73,7 +73,7 @@ publicRoutes.onError((err, c) => {
 });
 
 publicRoutes.get("/reports", async (c) => {
-  const board = await new ReportService(c.env).publicBoard();
+  const board = await new ReportService(c.env).publicBoard(c.req.query("team") || undefined);
   // Never cached: a report switched public or private shows (or disappears) on the next load.
   return c.json(board, 200, { "Cache-Control": "no-store" });
 });

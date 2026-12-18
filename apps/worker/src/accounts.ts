@@ -21,10 +21,32 @@ export function emailForAccountId(env: Pick<Env, "OWNER_EMAIL">, accountId: stri
   return accountId === OWNER_ACCOUNT_ID ? (env.OWNER_EMAIL ?? "").trim().toLowerCase() : accountId;
 }
 
-/** OWNER_EMAIL plus ALLOWED_EMAILS, lowercased. */
-export function allowedEmails(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS">): Set<string> {
+/** OWNER_EMAIL plus SUPER_ADMIN_EMAILS, lowercased. Super admins see all teams and data. */
+export function superAdminEmails(env: Pick<Env, "OWNER_EMAIL" | "SUPER_ADMIN_EMAILS">): Set<string> {
   return new Set(
-    `${env.OWNER_EMAIL ?? ""},${env.ALLOWED_EMAILS ?? ""}`
+    `${env.OWNER_EMAIL ?? ""},${env.SUPER_ADMIN_EMAILS ?? ""}`
+      .split(/[\s,]+/)
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+/** Whether an email belongs to the owner or a configured super admin. */
+export function isSuperAdminEmail(env: Pick<Env, "OWNER_EMAIL" | "SUPER_ADMIN_EMAILS">, email: string | null | undefined): boolean {
+  if (!email) return false;
+  return superAdminEmails(env).has(email.trim().toLowerCase());
+}
+
+/** Whether an Orbit accountId belongs to the owner or a configured super admin. */
+export function isSuperAdminAccount(env: Pick<Env, "OWNER_EMAIL" | "SUPER_ADMIN_EMAILS">, accountId: string): boolean {
+  if (accountId === OWNER_ACCOUNT_ID) return true;
+  return isSuperAdminEmail(env, emailForAccountId(env, accountId));
+}
+
+/** OWNER_EMAIL plus SUPER_ADMIN_EMAILS plus ALLOWED_EMAILS, lowercased. */
+export function allowedEmails(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS" | "SUPER_ADMIN_EMAILS">): Set<string> {
+  return new Set(
+    `${env.OWNER_EMAIL ?? ""},${env.SUPER_ADMIN_EMAILS ?? ""},${env.ALLOWED_EMAILS ?? ""}`
       .split(/[\s,]+/)
       .map((e) => e.trim().toLowerCase())
       .filter(Boolean)
@@ -32,7 +54,7 @@ export function allowedEmails(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS">):
 }
 
 /** Google accounts allowed to sign in. */
-export function isAllowedEmail(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS">, email: string): boolean {
+export function isAllowedEmail(env: Pick<Env, "OWNER_EMAIL" | "ALLOWED_EMAILS" | "SUPER_ADMIN_EMAILS">, email: string): boolean {
   return allowedEmails(env).has(email.trim().toLowerCase());
 }
 

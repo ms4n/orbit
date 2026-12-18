@@ -156,7 +156,7 @@ function chip(text: string, color: string, background: string, dot?: string): No
 
 function reportCard(report: PublicReportCard, staticDir: string | undefined): Node {
   const status = STATUS_CHIP[report.status] ?? STATUS_CHIP.new;
-  const verb = report.type === "bug" ? "Reported" : "Requested";
+  const verb = report.type === "bug" ? "Reported" : report.type === "task" ? "Created" : "Requested";
   const when = formatIST(report.createdAt);
   return frame([
     header(staticDir, BOARD.name),

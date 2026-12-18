@@ -131,11 +131,17 @@ export type AssistantAction =
       previous: Array<TaskUndoFields & { taskId: string }>;
     }
   | {
-      /** A bug report or feature request; pageId for a tab or comment target. */
+      /** A work item, bug report, or feature request; pageId for a tab or comment target. */
       type: "report_created" | "report_updated" | "report_page_added" | "report_page_updated" | "report_comment_added";
       reportId: string;
       number: number;
       pageId?: string | null;
       commentId?: string;
+      title: string;
+    }
+  | {
+      /** Multi-team workspace mutations (teams & report projects) so the UI refreshes immediately. */
+      type: "team_created" | "team_updated" | "report_project_created" | "report_project_updated";
+      id: string;
       title: string;
     };

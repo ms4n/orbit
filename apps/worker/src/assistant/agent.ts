@@ -7,7 +7,9 @@ import { ASSISTANT_TOOLS, createToolExecutor } from "./tools";
 import { EXTRA_TASK_TOOLS, EXTRA_TASK_TOOL_NAMES, createExtraTaskToolExecutor } from "./task-tools-extra";
 import { sortTasks } from "./categorize";
 import { RECENT_REPORTS, REPORT_TOOLS, REPORT_TOOL_NAMES, compactReport, createReportToolExecutor, fullReport, type ReportToolEnv } from "./report-tools";
+import { isSuperAdminEmail } from "../accounts";
 import { ReportService } from "../services/report-service";
+import type { VisibilityViewer } from "../services/report-visibility";
 import type { AssistantAction, AssistantImageInput, ChatProvider, ToolExecutor } from "./types";
 
 export interface AssistantAttachment {
@@ -34,8 +36,12 @@ export interface AssistantRequest {
     userEmail: string;
     /** Optional display name for comment attribution. */
     userName?: string;
+    /** True when the signed-in user is the owner or a configured super admin. */
+    isSuperAdmin?: boolean;
     /** The report open on screen, if any: "this", "it" and "the bug" mean it. */
     reportId?: string;
+    /** The team currently selected in the UI (id, slug, or name), if any. */
+    activeTeam?: string;
   };
 }
 
@@ -81,13 +87,35 @@ export async function runAssistant(
   let reportContext: Parameters<typeof buildSystemPrompt>[0]["reports"];
   if (req.reports) {
     const reportSvc = new ReportService(req.reports.env);
-    const [all, reportProjects] = await Promise.all([reportSvc.list(), reportSvc.listProjects()]);
+    const isSuperAdmin = req.reports.isSuperAdmin ?? isSuperAdminEmail(req.reports.env, req.reports.userEmail);
+    const viewer: VisibilityViewer = { email: req.reports.userEmail, isSuperAdmin };
+    const [all, reportProjects, reportTeams] = await Promise.all([
+      reportSvc.list({}, viewer),
+      reportSvc.listProjects(viewer),
+      reportSvc.listTeams(viewer),
+    ]);
     const recent = [...all].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, RECENT_REPORTS);
     const open = req.reports.reportId ? all.find((r) => r.id === req.reports!.reportId) : undefined;
+    const teamNameById = new Map(reportTeams.map((t) => [t.id, t.name]));
+    const activeTeam = req.reports.activeTeam
+      ? reportTeams.find((t) => {
+          const needle = req.reports!.activeTeam!.trim().toLowerCase();
+          return t.id === req.reports!.activeTeam || t.slug.toLowerCase() === needle || t.name.toLowerCase() === needle;
+        })
+      : undefined;
     reportContext = {
-      recent: recent.map((r) => compactReport(r, reportProjects)),
-      open: open ? fullReport(open, reportProjects) : undefined,
-      projects: reportProjects.map((p) => p.name),
+      recent: recent.map((r) => compactReport(r, reportProjects, reportTeams)),
+      open: open ? fullReport(open, reportProjects, reportTeams) : undefined,
+      projects: reportProjects.map((p) => (p.teamId && teamNameById.has(p.teamId) ? `${p.name} (${teamNameById.get(p.teamId)})` : p.name)),
+      teams: reportTeams.map((t) => ({
+        name: t.name,
+        slug: t.slug,
+        boardMode: t.boardMode,
+        isPublic: t.isPublic,
+        members: t.members,
+      })),
+      activeTeam: activeTeam ? `${activeTeam.name} (${activeTeam.slug}, mode=${activeTeam.boardMode})` : undefined,
+      isSuperAdmin,
       people: reportSvc.users().map((u) => (u.name ? `${u.name} <${u.email}>` : u.email)),
     };
     const reportTools = createReportToolExecutor(
@@ -95,7 +123,7 @@ export async function runAssistant(
       `assistant:${req.reports.userEmail}`,
       actions,
       undefined,
-      { name: req.reports.userName, email: req.reports.userEmail }
+      { name: req.reports.userName, email: req.reports.userEmail, isSuperAdmin }
     );
     execute = (call) => (REPORT_TOOL_NAMES.has(call.name) ? reportTools.execute(call) : executeTask(call));
   }

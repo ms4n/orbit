@@ -12,13 +12,15 @@ import { z } from "zod";
  * is handled by zero or more teams. Projects and teams are independent.
  */
 
-export const REPORT_TYPES = ["bug", "feature"] as const;
+export const REPORT_TYPES = ["bug", "feature", "task"] as const;
 export const REPORT_STATUSES = ["new", "in_progress", "done"] as const;
 export const REPORT_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
+export const TEAM_BOARD_MODES = ["engineering", "general", "all"] as const;
 
 export type ReportType = (typeof REPORT_TYPES)[number];
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
 export type ReportPriority = (typeof REPORT_PRIORITIES)[number];
+export type TeamBoardMode = (typeof TEAM_BOARD_MODES)[number];
 
 export const REPORT_STATUS_LABELS: Record<ReportStatus, string> = {
   new: "New",
@@ -29,7 +31,19 @@ export const REPORT_STATUS_LABELS: Record<ReportStatus, string> = {
 export const REPORT_TYPE_LABELS: Record<ReportType, { one: string; many: string }> = {
   bug: { one: "Bug report", many: "Bug Reports" },
   feature: { one: "Feature request", many: "Feature Requests" },
+  task: { one: "Work item", many: "Work" },
 };
+
+/** Generates a URL-safe lowercase slug from a team name. */
+export function slugifyTeamName(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return slug || "team";
+}
 
 export const REPORT_TARGET_PRESETS = ["This week", "Next week", "This month", "Later"] as const;
 
@@ -52,23 +66,41 @@ export interface ReportProject {
   color: string;
   /** Its reports appear on the public notice board. */
   isPublic: boolean;
+  /** Optional owning team id; null means shared/unassigned across teams. */
+  teamId?: string | null;
   sortOrder: string;
   createdAt: string;
   updatedAt: string;
 }
 
 /**
- * A group of people who handle reports (Design, Backend...). Only the owner
- * account creates, edits and deletes teams and sets their members; anyone
- * can tag a report with a team. Never shown on the public board.
+ * A team workspace (Engineering, Marketing, Sourcing, etc.). Only super admins
+ * create, edit and delete teams and manage their members. When `isPublic` is
+ * true, non-hidden items in this team are visible cross-team (read + comment)
+ * and on the public board at /board?team=<slug>.
  */
 export interface ReportTeam {
   id: string;
   name: string;
+  /** URL-friendly unique identifier (e.g. "engineering", "marketing"). */
+  slug: string;
   color: string;
+  /** Controls board item types: 'engineering' (bugs + features), 'general' (work items), 'all'. */
+  boardMode: TeamBoardMode;
+  /** When true, non-hidden team items are visible cross-team and on /board. */
+  isPublic: boolean;
   sortOrder: string;
   /** Lowercased emails of its members, sorted. */
   members: string[];
+}
+
+/** Public view of a team on /board: never exposes member emails. */
+export interface PublicTeam {
+  id: string;
+  name: string;
+  slug: string;
+  color: string;
+  boardMode: TeamBoardMode;
 }
 
 /**
@@ -193,6 +225,8 @@ export interface PublicReport {
   project: { name: string; color: string } | null;
   /** All of its public projects, in order (project is the first). Missing means just project. */
   projects?: { name: string; color: string }[];
+  /** Public teams this report belongs to (directly or via a project's teamId). Never exposes private teams or members. */
+  teams?: PublicTeam[];
   /** True when engineering is waiting on details from the reporter. */
   needsInfo?: boolean;
   /** Optional target window set by engineering (e.g. "This week"). */
@@ -250,12 +284,28 @@ export interface ReportUser {
   name?: string;
 }
 
+export interface PublicBoardPayload {
+  reports: PublicReport[];
+  projects: { name: string; color: string; teamId?: string | null }[];
+  teams?: PublicTeam[];
+}
+
+/** Viewer permissions resolved for the signed-in caller. */
+export interface ReportsViewer {
+  email: string | null;
+  isSuperAdmin: boolean;
+  /** Team ids this viewer is a member of. */
+  teamIds: string[];
+}
+
 export interface ReportsPayload {
   reports: Report[];
   projects: ReportProject[];
   /** Older servers leave it out: treat missing as none. */
   teams?: ReportTeam[];
   users: ReportUser[];
+  /** Current viewer role and team memberships (super admins see all teams). */
+  viewer?: ReportsViewer;
 }
 
 export interface SimilarReportMatch {
@@ -365,29 +415,46 @@ export const updateReportCommentSchema = z.object({
   body: z.string().trim().min(1).max(10_000),
 });
 
+const teamSlug = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "use lowercase letters, numbers and hyphens only")
+  .max(64);
+
 export const createReportProjectSchema = z.object({
   name: z.string().trim().min(1).max(80),
   color: z.string().max(32).optional(),
   isPublic: z.boolean().default(false),
+  /** Optional owning team (id, slug, or name); null means shared/unassigned. */
+  teamId: ref.nullable().optional(),
 });
 
 export const updateReportProjectSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   color: z.string().max(32).optional(),
   isPublic: z.boolean().optional(),
+  /** Optional owning team (id, slug, or name); null clears the link. */
+  teamId: ref.nullable().optional(),
   sortOrder: z.string().min(1).max(1024).optional(),
 });
 
 export const createReportTeamSchema = z.object({
   name: z.string().trim().min(1).max(80),
+  slug: teamSlug.optional(),
   color: z.string().max(32).optional(),
+  boardMode: z.enum(TEAM_BOARD_MODES).optional(),
+  isPublic: z.boolean().optional(),
   /** Emails of Orbit users. */
   members: z.array(email).max(100).optional(),
 });
 
 export const updateReportTeamSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
+  slug: teamSlug.optional(),
   color: z.string().max(32).optional(),
+  boardMode: z.enum(TEAM_BOARD_MODES).optional(),
+  isPublic: z.boolean().optional(),
   /** The exact list of members (emails of Orbit users). */
   members: z.array(email).max(100).optional(),
   sortOrder: z.string().min(1).max(1024).optional(),
@@ -431,7 +498,7 @@ export const composeReportSchema = z
   })
   .superRefine((input, ctx) => {
     if (input.kind === "report" && !input.type) {
-      ctx.addIssue({ code: "custom", path: ["type"], message: 'is required when kind is "report" (bug or feature)' });
+      ctx.addIssue({ code: "custom", path: ["type"], message: 'is required when kind is "report" (bug, feature or task)' });
     }
     if (!input.text.trim()) ctx.addIssue({ code: "custom", path: ["text"], message: "can't be empty" });
   });
