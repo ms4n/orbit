@@ -15,19 +15,21 @@ import { useEffect } from "react";
  * Each layer restores what is under it when it goes, whatever opened first.
  *
  * iOS Safari / iOS 26 standalone WebApp reliability:
- * - Mutating `content` on an existing <meta name="theme-color"> node (especially
- *   rapidly inside requestAnimationFrame) is frequently ignored by iOS WebKit,
- *   leaving the status bar stuck on the boot-time colour across theme switches
- *   and scrims. Replacing the <meta> element once with the target colour reliably
- *   triggers WebKit's themeColor update.
- * - Syncing <meta name="color-scheme"> and documentElement.style.colorScheme to
- *   the bar's luminance ensures iOS flips status bar text/icons (dark icons on
- *   light bar, white icons on dark bar) even when the app's theme differs from
- *   the phone's system appearance.
- * - iOS 26's PageColorSampler / FixedContainerEdges also samples html/body
- *   background-color and any opaque full-width fixed element touching top: 0.
- *   On phones we always keep html, body, and an invisible 1px top-edge sentinel
- *   synced to the exact opaque target colour, and clean them up past 767px.
+ * - Mutating `content` on an existing <meta name="theme-color"> node or using
+ *   synchronous same-tick replaceChild is often coalesced/ignored by iOS WebKit
+ *   on live theme switches, leaving the status bar stuck in the previous theme
+ *   until the PWA is restarted. Removing the old <meta> tag first, letting a
+ *   frame pass (rAF + 20ms), and appending a fresh <meta> element forces WebKit
+ *   to run a full metadata update pass.
+ * - Syncing <meta name="color-scheme"> (also via frame-split remove/append) and
+ *   documentElement.style.colorScheme to the bar's luminance tells iOS to flip
+ *   status bar icons between dark and white even when the app's theme differs
+ *   from the device's system appearance.
+ * - iOS 26's PageColorSampler / FixedContainerEdges skips 1px top borders and
+ *   samples opaque fixed elements ~3-4px inset from top: 0 spanning >= 80%
+ *   width. On phones we keep html, body, and an invisible 4px opaque fixed
+ *   top-edge probe (inside the 8px --header-top padding) synced and repainted
+ *   on every change, cleaning them up past the 767px phone breakpoint.
  */
 export const PHONE_QUERY = "(max-width: 767px)";
 
@@ -59,6 +61,9 @@ let scrims = 0;
 let lastAppliedColor: string | null = null;
 let lastAppliedScheme: "dark" | "light" | null = null;
 
+/** Pending frame-split meta re-insertion handles, keyed by meta name. */
+const pendingMeta = new Map<string, { raf: number; timer: number }>();
+
 const PROBE_ID = "orbit-statusbar-probe";
 
 function parseHex(hex: string): [number, number, number] | null {
@@ -72,7 +77,7 @@ function toHex(rgb: [number, number, number]): string {
   return "#" + rgb.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("").toUpperCase();
 }
 
-/** Perceived luminance check (WCAG-ish): true when white status-bar icons read better. */
+/** Perceived luminance check: true when white status-bar icons read better. */
 function isDarkColor(hex: string, fallbackDark: boolean): boolean {
   const rgb = parseHex(hex);
   if (!rgb) return fallbackDark;
@@ -115,31 +120,48 @@ function targetColor(): { color: string; scheme: "dark" | "light" } {
 }
 
 /**
- * Replaces the `<meta name="theme-color">` node cleanly instead of mutating its
- * `content` attribute in place, which iOS standalone WebClips often ignore.
+ * Replaces a `<meta name="...">` tag across a frame boundary (remove now, then
+ * append a fresh element after rAF + 20ms). WebKit often coalesces synchronous
+ * same-tick attribute updates or replaceChild calls on live theme switches.
  */
-function replaceMeta(name: string, content: string) {
+function replaceMetaDeferred(name: string, content: string) {
   const head = document.head;
   if (!head) return;
-  const existing = head.querySelectorAll(`meta[name="${name}"]`);
-  const fresh = document.createElement("meta");
-  fresh.name = name;
-  fresh.content = content;
-  if (existing.length > 0) {
-    const first = existing[0]!;
-    for (let i = 1; i < existing.length; i++) existing[i]!.remove();
-    head.replaceChild(fresh, first);
-  } else {
-    head.appendChild(fresh);
+
+  const prev = pendingMeta.get(name);
+  if (prev) {
+    cancelAnimationFrame(prev.raf);
+    window.clearTimeout(prev.timer);
+    pendingMeta.delete(name);
   }
+
+  for (const node of head.querySelectorAll(`meta[name="${name}"]`)) {
+    node.remove();
+  }
+
+  const entry = { raf: 0, timer: 0 };
+  entry.raf = requestAnimationFrame(() => {
+    entry.timer = window.setTimeout(() => {
+      pendingMeta.delete(name);
+      for (const node of head.querySelectorAll(`meta[name="${name}"]`)) {
+        node.remove();
+      }
+      const fresh = document.createElement("meta");
+      fresh.name = name;
+      fresh.content = content;
+      head.appendChild(fresh);
+    }, 20);
+  });
+  pendingMeta.set(name, entry);
 }
 
 /**
- * Keeps html, body, and a 1px fixed top-edge sentinel in sync on phones so
+ * Keeps html, body, and a 4px fixed top-edge probe in sync on phones so
  * iOS 26's PageColorSampler / FixedContainerEdges always samples the exact
- * opaque bar colour. On desktop, removes all inline overrides cleanly.
+ * opaque bar colour. Re-attaching the probe when the colour changes nudges
+ * WebKit's FixedContainerEdges transaction to resample immediately.
  */
-function syncPhoneSurface(color: string | null) {
+function syncPhoneSurface(color: string | null, colorChanged: boolean) {
   for (const el of [document.documentElement, document.body]) {
     if (!el) continue;
     if (color) el.style.backgroundColor = color;
@@ -151,15 +173,20 @@ function syncPhoneSurface(color: string | null) {
     return;
   }
   let probe = existing;
+  if (probe && colorChanged) {
+    // Recreating the fixed top-edge node forces WebKit's FixedContainerEdges to re-sample.
+    probe.remove();
+    probe = null;
+  }
   if (!probe && document.body) {
     probe = document.createElement("div");
     probe.id = PROBE_ID;
     probe.setAttribute("aria-hidden", "true");
     probe.style.cssText =
-      "position:fixed;top:0;left:0;right:0;height:1px;pointer-events:none;z-index:60;";
+      "position:fixed;top:0;left:0;right:0;height:4px;pointer-events:none;z-index:60;transform:translateZ(0);";
+    probe.style.backgroundColor = color;
     document.body.appendChild(probe);
-  }
-  if (probe) {
+  } else if (probe) {
     probe.style.backgroundColor = color;
   }
 }
@@ -169,17 +196,31 @@ function apply() {
   const phone = isPhone();
   const { color, scheme } = targetColor();
 
-  syncPhoneSurface(phone ? color : null);
-
-  if (lastAppliedScheme !== scheme) {
-    lastAppliedScheme = scheme;
-    document.documentElement.style.colorScheme = scheme;
-    replaceMeta("color-scheme", scheme);
+  // Seed from index.html's boot-time meta tags on first run so we never flash by
+  // removing and re-adding identical tags on initial React mount.
+  if (lastAppliedColor === null) {
+    const bootColor = document.head?.querySelector('meta[name="theme-color"]')?.getAttribute("content")?.trim().toUpperCase() ?? null;
+    if (bootColor) lastAppliedColor = bootColor;
+  }
+  if (lastAppliedScheme === null) {
+    const bootScheme = document.head?.querySelector('meta[name="color-scheme"]')?.getAttribute("content")?.trim().toLowerCase();
+    if (bootScheme === "dark" || bootScheme === "light") lastAppliedScheme = bootScheme;
   }
 
-  if (lastAppliedColor !== color) {
+  const colorChanged = lastAppliedColor !== color;
+  const schemeChanged = lastAppliedScheme !== scheme;
+
+  syncPhoneSurface(phone ? color : null, colorChanged);
+
+  if (schemeChanged) {
+    lastAppliedScheme = scheme;
+    document.documentElement.style.colorScheme = scheme;
+    replaceMetaDeferred("color-scheme", scheme);
+  }
+
+  if (colorChanged) {
     lastAppliedColor = color;
-    replaceMeta("theme-color", color);
+    replaceMetaDeferred("theme-color", color);
   }
 }
 
