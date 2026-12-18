@@ -92,6 +92,8 @@ export interface ReportTeam {
   sortOrder: string;
   /** Lowercased emails of its members, sorted. */
   members: string[];
+  /** Lowercased emails of team leads/admins (subset of members), sorted. */
+  leads?: string[];
 }
 
 /** Public view of a team on /board: never exposes member emails. */
@@ -296,6 +298,8 @@ export interface ReportsViewer {
   isSuperAdmin: boolean;
   /** Team ids this viewer is a member of. */
   teamIds: string[];
+  /** Team ids this viewer is a lead/admin of (can manage that team's members & settings). */
+  leadTeamIds?: string[];
 }
 
 export interface ReportsPayload {
@@ -447,6 +451,8 @@ export const createReportTeamSchema = z.object({
   isPublic: z.boolean().optional(),
   /** Emails of Orbit users. */
   members: z.array(email).max(100).optional(),
+  /** Emails of team leads/admins (automatically included in members). */
+  leads: z.array(email).max(100).optional(),
 });
 
 export const updateReportTeamSchema = z.object({
@@ -457,6 +463,8 @@ export const updateReportTeamSchema = z.object({
   isPublic: z.boolean().optional(),
   /** The exact list of members (emails of Orbit users). */
   members: z.array(email).max(100).optional(),
+  /** The exact list of team leads/admins (subset of members; any listed lead is kept in members). */
+  leads: z.array(email).max(100).optional(),
   sortOrder: z.string().min(1).max(1024).optional(),
 });
 

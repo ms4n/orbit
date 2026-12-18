@@ -340,6 +340,7 @@ export const reportTeamMembers = pgTable(
       .notNull()
       .references(() => reportTeams.id, { onDelete: "cascade" }),
     email: text("email").notNull(),
+    role: text("role").notNull().default("member"),
   },
   (table) => ({
     pk: primaryKey({ columns: [table.teamId, table.email] }),

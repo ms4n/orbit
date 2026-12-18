@@ -114,6 +114,7 @@ export async function runAssistant(
       : undefined;
     const callerEmail = req.reports.userEmail.trim().toLowerCase();
     const callerTeams = reportTeams.filter((t) => t.members.includes(callerEmail)).map((t) => t.name);
+    const callerLeadTeams = reportTeams.filter((t) => (t.leads ?? []).includes(callerEmail)).map((t) => t.name);
     const unassignedProjects = reportProjects.filter((p) => p.teamId == null).map((p) => p.name);
     reportContext = {
       recent: recent.map((r) => compactReport(r, reportProjects, reportTeams)),
@@ -128,11 +129,13 @@ export async function runAssistant(
         boardMode: t.boardMode,
         isPublic: t.isPublic,
         members: t.members,
+        leads: t.leads ?? [],
       })),
       activeTeam: activeTeam ? `${activeTeam.name} (${activeTeam.slug}, mode=${activeTeam.boardMode})` : undefined,
       activeProject,
       callerEmail,
       callerTeams,
+      callerLeadTeams,
       unassignedProjects,
       isSuperAdmin,
       isOwner: isSuperAdmin,
