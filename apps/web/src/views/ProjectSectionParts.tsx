@@ -1,9 +1,28 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { motion } from "motion/react";
 import { ChevronRight, Pencil, Plus, Trash2 } from "../components/ui/Icon";
 import { cn } from "../components/ui";
 import { PANEL_TRANSITION } from "../lib/motion";
+
+/**
+ * The one left axis every list action shares (+ Add task, + Add section,
+ * Show completed and section chevrons): the same inset as a task row's
+ * checkbox on phones, a 20px icon slot, a 16px icon and a 10px gap to the label.
+ */
+export const ACTION_ROW_PAD = "px-2.5 max-md:px-2";
+export const ACTION_ROW_GAP = "gap-2.5";
+export const ACTION_ICON = { width: "var(--icon-md)", height: "var(--icon-md)" } as const;
+export const ACTION_STROKE = 1.75;
+
+/** The 20px slot an action row's icon sits in, so every glyph centres on one axis. */
+export function ActionIconSlot({ children }: { children: ReactNode }) {
+  return (
+    <span aria-hidden className="w-5 shrink-0 flex items-center justify-center">
+      {children}
+    </span>
+  );
+}
 
 /** Drop ids for the two targets every project section exposes. */
 export const SECTION_HEAD_PREFIX = "section-head:";
@@ -77,14 +96,19 @@ export function ProjectSectionHeader({
     <div
       ref={setNodeRef}
       style={{ backgroundColor: isOver ? "var(--bg-hover)" : undefined }}
-      className="group/section flex items-center gap-1.5 h-8 pl-1 pr-3 rounded-[8px] border-b border-[var(--border-hairline)] transition-colors"
+      className={cn(
+        "group/section flex items-center h-8 pr-3 max-md:pr-2 rounded-[8px] border-b border-[var(--border-hairline)] transition-colors",
+        // The chevron's slot sits on the same left axis as the action rows' icons.
+        "pl-2.5 max-md:pl-2",
+        ACTION_ROW_GAP
+      )}
     >
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={!collapsed}
         aria-label={`${collapsed ? "Expand" : "Collapse"} ${title}`}
-        className="inline-flex items-center justify-center w-6 h-6 rounded-[6px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+        className="shrink-0 inline-flex items-center justify-center w-5 h-6 rounded-[6px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
       >
         <motion.span
           className="inline-flex"
@@ -92,7 +116,7 @@ export function ProjectSectionHeader({
           animate={{ rotate: collapsed ? 0 : 90 }}
           transition={PANEL_TRANSITION}
         >
-          <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+          <ChevronRight style={ACTION_ICON} strokeWidth={ACTION_STROKE} />
         </motion.span>
       </button>
 
@@ -187,7 +211,7 @@ export function InlineAddTask({ onCreate, dropId, className }: InlineAddTaskProp
     <div
       ref={setNodeRef}
       style={{ backgroundColor: isOver ? "var(--bg-hover)" : undefined }}
-      className={cn("px-2.5 rounded-[8px] transition-colors", className)}
+      className={cn(ACTION_ROW_PAD, "rounded-[8px] transition-colors", className)}
     >
       {adding ? (
         <form
@@ -198,9 +222,11 @@ export function InlineAddTask({ onCreate, dropId, className }: InlineAddTaskProp
               setTitle("");
             }
           }}
-          className="flex items-center gap-2.5 max-md:gap-3 py-1.5 max-md:min-h-11"
+          className={cn("flex items-center py-1.5 max-md:min-h-11", ACTION_ROW_GAP)}
         >
-          <span className="w-[18px] h-[18px] max-md:w-5 max-md:h-5 max-md:rounded-[6px] rounded-[5px] border-[1.5px] border-dashed border-[var(--border-strong)] shrink-0" />
+          <ActionIconSlot>
+            <span className="w-[18px] h-[18px] max-md:w-5 max-md:h-5 max-md:rounded-[6px] rounded-[5px] border-[1.5px] border-dashed border-[var(--border-strong)] shrink-0" />
+          </ActionIconSlot>
           <input
             autoFocus
             type="text"
@@ -223,9 +249,15 @@ export function InlineAddTask({ onCreate, dropId, className }: InlineAddTaskProp
         <button
           type="button"
           onClick={() => setAdding(true)}
-          className="inline-flex items-center gap-2 max-md:gap-3 py-1.5 max-md:min-h-11 max-md:w-full text-[13px] max-md:text-[15px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
+          className={cn(
+            "inline-flex items-center py-1.5 max-md:min-h-11 max-md:w-full text-[13px] max-md:text-[15px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer",
+            ACTION_ROW_GAP
+          )}
         >
-          <Plus className="w-3.5 h-3.5 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.75} /> Add task
+          <ActionIconSlot>
+            <Plus style={ACTION_ICON} strokeWidth={ACTION_STROKE} />
+          </ActionIconSlot>
+          Add task
         </button>
       )}
     </div>
