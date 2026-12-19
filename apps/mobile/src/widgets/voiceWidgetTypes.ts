@@ -5,32 +5,14 @@ import {
   type AssistantAction,
   type AssistantResult,
 } from "../lib/assistantApi";
+import {
+  INITIAL_VOICE_WIDGET_PROPS,
+  type OrbitVoiceWidgetProps,
+  type OrbitVoiceWidgetStatus,
+} from "./voiceWidgetSchema";
 
-export type OrbitVoiceWidgetStatus = "idle" | "listening" | "processing" | "confirmed";
-
-export interface OrbitVoiceWidgetProps {
-  status: OrbitVoiceWidgetStatus;
-  handsFree: boolean;
-  badge: string;
-  headline: string;
-  subtitle: string;
-  lastAction: string;
-  lastWhen: string;
-  openUrl: string;
-  canUndo: boolean;
-}
-
-export const INITIAL_VOICE_WIDGET_PROPS: OrbitVoiceWidgetProps = {
-  status: "idle",
-  handsFree: false,
-  badge: "Ready",
-  headline: "Quick add",
-  subtitle: "Say a task, bug or update",
-  lastAction: "Tap orb to capture by voice",
-  lastWhen: "",
-  openUrl: "orbit://voice?mode=handsfree",
-  canUndo: false,
-};
+export { INITIAL_VOICE_WIDGET_PROPS };
+export type { OrbitVoiceWidgetProps, OrbitVoiceWidgetStatus };
 
 const LAST_VOICE_STATE_KEY = "orbit.mobile.last_voice_widget_state";
 

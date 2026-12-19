@@ -31,22 +31,22 @@ import {
 import {
   INITIAL_VOICE_WIDGET_PROPS,
   type OrbitVoiceWidgetProps,
-} from "./voiceWidgetTypes";
-
-const ORBIT_GREEN_GRADIENT = {
-  type: "linearGradient" as const,
-  colors: ["#A8F294", "#A3E67A", "#97CD45", "#659B22", "#497E0D"],
-  startPoint: { x: 0.1, y: 0.1 },
-  endPoint: { x: 0.72, y: 0.89 },
-};
+} from "./voiceWidgetSchema";
 
 export const OrbitVoiceWidget = createWidget<OrbitVoiceWidgetProps>(
   "OrbitVoiceWidget",
   (props, environment: WidgetEnvironment) => {
     "widget";
 
-    const isDark = environment.colorScheme !== "light";
-    const family = environment.widgetFamily ?? "systemMedium";
+    const orbitGreenGradient = {
+      type: "linearGradient" as const,
+      colors: ["#A8F294", "#A3E67A", "#97CD45", "#659B22", "#497E0D"],
+      startPoint: { x: 0.1, y: 0.1 },
+      endPoint: { x: 0.72, y: 0.89 },
+    };
+
+    const isDark = environment?.colorScheme !== "light";
+    const family = environment?.widgetFamily ?? "systemMedium";
 
     const bgSurface = isDark ? "#1E1E1E" : "#FFFFFF";
     const textPrimary = isDark ? "#EDEDED" : "#1D1D1F";
@@ -68,7 +68,7 @@ export const OrbitVoiceWidget = createWidget<OrbitVoiceWidgetProps>(
       <ZStack modifiers={[frame({ width: 17, height: 17 })]}>
         <RoundedRectangle
           cornerRadius={4.5}
-          modifiers={[foregroundStyle(ORBIT_GREEN_GRADIENT), frame({ width: 17, height: 17 })]}
+          modifiers={[foregroundStyle(orbitGreenGradient), frame({ width: 17, height: 17 })]}
         />
         <Ellipse
           modifiers={[
@@ -84,7 +84,7 @@ export const OrbitVoiceWidget = createWidget<OrbitVoiceWidgetProps>(
       <ZStack modifiers={[frame({ width: size, height: size })]}>
         <Circle
           modifiers={[
-            foregroundStyle(ORBIT_GREEN_GRADIENT),
+            foregroundStyle(orbitGreenGradient),
             frame({ width: size, height: size }),
           ]}
         />

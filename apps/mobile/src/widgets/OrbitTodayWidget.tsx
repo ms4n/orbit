@@ -37,7 +37,7 @@ export const OrbitTodayWidget = createWidget<OrbitTodayWidgetProps>(
   (props, environment: WidgetEnvironment) => {
     "widget";
 
-    const isDark = environment.colorScheme !== "light";
+    const isDark = environment?.colorScheme !== "light";
     const bgSurface = isDark ? "#1E1E1E" : "#FFFFFF";
     const textPrimary = isDark ? "#EDEDED" : "#1D1D1F";
     const textSecondary = isDark ? "#8E8E93" : "#86868B";
