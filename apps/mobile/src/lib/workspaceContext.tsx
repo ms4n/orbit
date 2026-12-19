@@ -1,6 +1,21 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { AssistantScreenContext } from "./assistantApi";
+import type { AssistantAttachment, AssistantScreenContext } from "./assistantApi";
+
+export interface ReportDraftPrefill {
+  title?: string;
+  body?: string;
+}
+
+export interface VoiceDraftPrefill {
+  text?: string;
+  attachments?: AssistantAttachment[];
+}
+
+export interface QuickCaptureDraftPrefill {
+  text?: string;
+  notes?: string;
+}
 
 const TEAM_STORAGE_KEY = "orbit.mobile.active_team";
 const PINNED_PROJECTS_KEY = "orbit.mobile.pinned_projects";
@@ -31,12 +46,20 @@ interface WorkspaceContextValue {
   togglePinProject: (id: string) => void;
   /** Global sheets / modals */
   voiceOpen: boolean;
+  voiceDraft: VoiceDraftPrefill | null;
   setVoiceOpen: (open: boolean) => void;
+  openVoiceWithDraft: (draft: VoiceDraftPrefill) => void;
+  clearVoiceDraft: () => void;
   quickCaptureOpen: boolean;
+  quickCaptureDraft: QuickCaptureDraftPrefill | null;
   setQuickCaptureOpen: (open: boolean) => void;
+  openQuickCaptureWithDraft: (draft: QuickCaptureDraftPrefill) => void;
+  clearQuickCaptureDraft: () => void;
   newReportOpen: boolean;
   newReportProjectId: string | null;
-  openNewReport: (projectId?: string | null) => void;
+  newReportDraft: ReportDraftPrefill | null;
+  openNewReport: (projectId?: string | null, draft?: ReportDraftPrefill | null) => void;
+  clearNewReportDraft: () => void;
   closeNewReport: () => void;
   searchOpen: boolean;
   setSearchOpen: (open: boolean) => void;
@@ -53,9 +76,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [pinnedProjectIds, setPinnedProjectIds] = useState<string[]>([]);
 
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceDraft, setVoiceDraft] = useState<VoiceDraftPrefill | null>(null);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [quickCaptureDraft, setQuickCaptureDraft] = useState<QuickCaptureDraftPrefill | null>(null);
   const [newReportOpen, setNewReportOpen] = useState(false);
   const [newReportProjectId, setNewReportProjectId] = useState<string | null>(null);
+  const [newReportDraft, setNewReportDraft] = useState<ReportDraftPrefill | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -90,14 +116,35 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const openNewReport = useCallback((projectId?: string | null) => {
-    setNewReportProjectId(projectId ?? null);
-    setNewReportOpen(true);
+  const openVoiceWithDraft = useCallback((draft: VoiceDraftPrefill) => {
+    setVoiceDraft(draft);
+    setVoiceOpen(true);
   }, []);
+
+  const clearVoiceDraft = useCallback(() => setVoiceDraft(null), []);
+
+  const openQuickCaptureWithDraft = useCallback((draft: QuickCaptureDraftPrefill) => {
+    setQuickCaptureDraft(draft);
+    setQuickCaptureOpen(true);
+  }, []);
+
+  const clearQuickCaptureDraft = useCallback(() => setQuickCaptureDraft(null), []);
+
+  const openNewReport = useCallback(
+    (projectId?: string | null, draft?: ReportDraftPrefill | null) => {
+      setNewReportProjectId(projectId ?? null);
+      setNewReportDraft(draft ?? null);
+      setNewReportOpen(true);
+    },
+    []
+  );
+
+  const clearNewReportDraft = useCallback(() => setNewReportDraft(null), []);
 
   const closeNewReport = useCallback(() => {
     setNewReportOpen(false);
     setNewReportProjectId(null);
+    setNewReportDraft(null);
   }, []);
 
   const value = useMemo<WorkspaceContextValue>(
@@ -111,12 +158,20 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       pinnedProjectIds,
       togglePinProject,
       voiceOpen,
+      voiceDraft,
       setVoiceOpen,
+      openVoiceWithDraft,
+      clearVoiceDraft,
       quickCaptureOpen,
+      quickCaptureDraft,
       setQuickCaptureOpen,
+      openQuickCaptureWithDraft,
+      clearQuickCaptureDraft,
       newReportOpen,
       newReportProjectId,
+      newReportDraft,
       openNewReport,
+      clearNewReportDraft,
       closeNewReport,
       searchOpen,
       setSearchOpen,
@@ -131,10 +186,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       pinnedProjectIds,
       togglePinProject,
       voiceOpen,
+      voiceDraft,
+      openVoiceWithDraft,
+      clearVoiceDraft,
       quickCaptureOpen,
+      quickCaptureDraft,
+      openQuickCaptureWithDraft,
+      clearQuickCaptureDraft,
       newReportOpen,
       newReportProjectId,
+      newReportDraft,
       openNewReport,
+      clearNewReportDraft,
       closeNewReport,
       searchOpen,
       drawerOpen,

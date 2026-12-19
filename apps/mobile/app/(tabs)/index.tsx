@@ -9,7 +9,7 @@ import {
   View,
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
-import { useRouter } from "expo-router";
+import { Link } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import {
   REPORT_STATUSES,
@@ -34,7 +34,6 @@ type StatusFilter = "all" | ReportStatus;
 type TypeFilter = "all" | ReportType;
 
 export default function BoardScreen() {
-  const router = useRouter();
   const { theme } = useOrbitTheme();
   const { activeTeamId, openNewReport, setScreenContext } = useWorkspace();
   const { data, isLoading, isRefetching, refetch, error } = useReports();
@@ -127,17 +126,18 @@ export default function BoardScreen() {
             },
           }}
         >
-          <Pressable
-            onPress={() => router.push(`/report/${item.id}`)}
-            style={({ pressed }) => [
-              styles.card,
-              {
-                backgroundColor: theme.bgSurface,
-                borderColor: theme.borderHairline,
-                opacity: pressed ? 0.88 : 1,
-              },
-            ]}
-          >
+          <Link href={`/report/${item.id}`} asChild>
+            <Link.AppleZoom>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.card,
+                  {
+                    backgroundColor: theme.bgSurface,
+                    borderColor: theme.borderHairline,
+                    opacity: pressed ? 0.88 : 1,
+                  },
+                ]}
+              >
             <View style={styles.cardTop}>
               <View style={styles.metaLeft}>
                 <Text style={[styles.number, { color: theme.textTertiary }]}>#{item.number}</Text>
@@ -221,6 +221,8 @@ export default function BoardScreen() {
               </View>
             </View>
           </Pressable>
+            </Link.AppleZoom>
+          </Link>
         </SwipeableRow>
       </View>
     );
@@ -338,7 +340,9 @@ export default function BoardScreen() {
           refreshControl={
             <RefreshControl
               refreshing={isRefetching}
-              onRefresh={() => refetch()}
+              onRefresh={() => {
+                void refetch();
+              }}
               tintColor={theme.textSecondary}
             />
           }

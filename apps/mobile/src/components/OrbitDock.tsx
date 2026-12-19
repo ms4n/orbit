@@ -4,6 +4,7 @@ import type { Tabs } from "expo-router";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BlurView } from "expo-blur";
+import { GlassContainer, GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
 import { Ionicons } from "@expo/vector-icons";
 import { AudioModule, RecordingPresets, useAudioRecorder, useAudioRecorderState } from "expo-audio";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -32,15 +33,15 @@ import { BoardDockIcon, MyWorkDockIcon, OrbitOrbSvg, ProjectsDockIcon } from "./
 type OrbitTabBarProps = Parameters<NonNullable<React.ComponentProps<typeof Tabs>["tabBar"]>>[0];
 
 const TABS = [
-  { name: "index", label: "Board", Icon: BoardDockIcon },
-  { name: "my-work", label: "My Work", Icon: MyWorkDockIcon },
-  { name: "projects", label: "Projects", Icon: ProjectsDockIcon },
+  { name: "index", href: "/(tabs)" as const, label: "Board", Icon: BoardDockIcon },
+  { name: "my-work", href: "/(tabs)/my-work" as const, label: "My Work", Icon: MyWorkDockIcon },
+  { name: "projects", href: "/(tabs)/projects" as const, label: "Projects", Icon: ProjectsDockIcon },
 ] as const;
 
 const PAD = 5;
 const CANCEL_SLIDE_PX = -72;
 
-export function OrbitDock({ state, navigation }: OrbitTabBarProps) {
+export function OrbitDock({ state }: OrbitTabBarProps) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme, mode } = useOrbitTheme();
@@ -109,18 +110,11 @@ export function OrbitDock({ state, navigation }: OrbitTabBarProps) {
 
   const navigateToIndex = useCallback(
     (index: number) => {
-      const target = state.routes[index];
-      if (!target) return;
-      const event = navigation.emit({
-        type: "tabPress",
-        target: target.key,
-        canPreventDefault: true,
-      });
-      if (state.index !== index && !event.defaultPrevented) {
-        navigation.navigate(target.name);
-      }
+      const target = TABS[index];
+      if (!target || state.index === index) return;
+      router.navigate(target.href);
     },
-    [navigation, state.index, state.routes]
+    [router, state.index]
   );
 
   const onTabHoverChange = useCallback((idx: number | null) => {
@@ -294,6 +288,185 @@ export function OrbitDock({ state, navigation }: OrbitTabBarProps) {
 
   const shownIndex = hoverIndex ?? state.index;
   const recSec = Math.floor((recorderState.durationMillis ?? 0) / 1000);
+  const useLiquidGlass = isLiquidGlassAvailable();
+
+  const dockBarContent = (
+    <>
+      {!useLiquidGlass ? (
+        <>
+          <BlurView
+            intensity={mode === "dark" ? 68 : 75}
+            tint={mode === "dark" ? "dark" : "light"}
+            style={StyleSheet.absoluteFill}
+          />
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                backgroundColor:
+                  mode === "dark" ? "rgba(24,24,26,0.52)" : "rgba(255,255,255,0.62)",
+              },
+            ]}
+          />
+          <View
+            pointerEvents="none"
+            style={[
+              styles.specularRim,
+              {
+                borderTopColor:
+                  mode === "dark" ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.85)",
+              },
+            ]}
+          />
+        </>
+      ) : null}
+
+      {slotWidth > 0 ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.indicator,
+            {
+              width: slotWidth,
+              backgroundColor:
+                mode === "dark" ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.065)",
+              borderColor:
+                mode === "dark" ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.05)",
+            },
+            indicatorStyle,
+          ]}
+        />
+      ) : null}
+
+      <View style={styles.tabsRow}>
+        {TABS.map((tab, idx) => {
+          const active = shownIndex === idx;
+          const Icon = tab.Icon;
+          return (
+            <View key={tab.name} style={styles.tabSlot}>
+              <Icon active={active} size={23} />
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.tabLabel,
+                  { color: active ? theme.textPrimary : theme.textSecondary },
+                  active && styles.tabLabelActive,
+                ]}
+              >
+                {tab.label}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+    </>
+  );
+
+  const orbInnerContent = (
+    <>
+      {!useLiquidGlass ? (
+        <>
+          <BlurView
+            intensity={mode === "dark" ? 65 : 75}
+            tint={mode === "dark" ? "dark" : "light"}
+            style={StyleSheet.absoluteFill}
+          />
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                backgroundColor:
+                  mode === "dark" ? "rgba(24,24,28,0.5)" : "rgba(255,255,255,0.62)",
+              },
+            ]}
+          />
+        </>
+      ) : null}
+      {sendingVoice ? (
+        <ActivityIndicator size="small" color="#7DD3FC" />
+      ) : (
+        <OrbitOrbSvg size={42} />
+      )}
+    </>
+  );
+
+  const dockRowChildren = (
+    <>
+      <GestureDetector gesture={dockGesture}>
+        {useLiquidGlass ? (
+          <GlassView
+            onLayout={onPillLayout}
+            glassEffectStyle="regular"
+            colorScheme={mode}
+            isInteractive
+            style={[styles.pillOuter, { borderColor: "transparent" }]}
+          >
+            {dockBarContent}
+          </GlassView>
+        ) : (
+          <View
+            onLayout={onPillLayout}
+            style={[styles.pillOuter, { borderColor: theme.borderStrong }]}
+          >
+            {dockBarContent}
+          </View>
+        )}
+      </GestureDetector>
+
+      {/* Floating Voice Orb: Tap to open sheet, Hold to talk immediately */}
+      <GestureDetector gesture={orbGesture}>
+        <Animated.View style={[styles.orbWrap, orbAnimStyle]}>
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.orbAura,
+              {
+                backgroundColor: cancellingVoice ? theme.p1Urgent : "#4F7DFF",
+              },
+              auraStyle,
+            ]}
+          />
+          {useLiquidGlass ? (
+            <GlassView
+              glassEffectStyle="regular"
+              colorScheme={mode}
+              isInteractive
+              tintColor={holdingVoice ? (cancellingVoice ? theme.p1Urgent : "#4F7DFF") : undefined}
+              style={[
+                styles.orbShell,
+                {
+                  borderColor: holdingVoice
+                    ? cancellingVoice
+                      ? theme.p1Urgent
+                      : "#7DD3FC"
+                    : "transparent",
+                },
+              ]}
+            >
+              {orbInnerContent}
+            </GlassView>
+          ) : (
+            <View
+              style={[
+                styles.orbShell,
+                {
+                  borderColor: holdingVoice
+                    ? cancellingVoice
+                      ? theme.p1Urgent
+                      : "#7DD3FC"
+                    : theme.borderStrong,
+                },
+              ]}
+            >
+              {orbInnerContent}
+            </View>
+          )}
+        </Animated.View>
+      </GestureDetector>
+    </>
+  );
 
   return (
     <View
@@ -400,134 +573,15 @@ export function OrbitDock({ state, navigation }: OrbitTabBarProps) {
         </Pressable>
       ) : null}
 
-      <View pointerEvents="box-none" style={styles.row}>
-        <GestureDetector gesture={dockGesture}>
-          <View
-            onLayout={onPillLayout}
-            style={[
-              styles.pillOuter,
-              {
-                borderColor: theme.borderStrong,
-              },
-            ]}
-          >
-            <BlurView
-              intensity={mode === "dark" ? 68 : 75}
-              tint={mode === "dark" ? "dark" : "light"}
-              style={StyleSheet.absoluteFill}
-            />
-            {/* Translucent atmospheric backing + specular top hairline */}
-            <View
-              pointerEvents="none"
-              style={[
-                StyleSheet.absoluteFill,
-                {
-                  backgroundColor:
-                    mode === "dark" ? "rgba(24,24,26,0.52)" : "rgba(255,255,255,0.62)",
-                },
-              ]}
-            />
-            <View
-              pointerEvents="none"
-              style={[
-                styles.specularRim,
-                {
-                  borderTopColor:
-                    mode === "dark" ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.85)",
-                },
-              ]}
-            />
-
-            {slotWidth > 0 ? (
-              <Animated.View
-                pointerEvents="none"
-                style={[
-                  styles.indicator,
-                  {
-                    width: slotWidth,
-                    backgroundColor:
-                      mode === "dark" ? "rgba(255,255,255,0.11)" : "rgba(0,0,0,0.065)",
-                    borderColor:
-                      mode === "dark" ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.05)",
-                  },
-                  indicatorStyle,
-                ]}
-              />
-            ) : null}
-
-            <View style={styles.tabsRow}>
-              {TABS.map((tab, idx) => {
-                const active = shownIndex === idx;
-                const Icon = tab.Icon;
-                return (
-                  <View key={tab.name} style={styles.tabSlot}>
-                    <Icon active={active} size={23} />
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.tabLabel,
-                        { color: active ? theme.textPrimary : theme.textSecondary },
-                        active && styles.tabLabelActive,
-                      ]}
-                    >
-                      {tab.label}
-                    </Text>
-                  </View>
-                );
-              })}
-            </View>
-          </View>
-        </GestureDetector>
-
-        {/* Floating Voice Orb: Tap to open sheet, Hold to talk immediately */}
-        <GestureDetector gesture={orbGesture}>
-          <Animated.View style={[styles.orbWrap, orbAnimStyle]}>
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                styles.orbAura,
-                {
-                  backgroundColor: cancellingVoice ? theme.p1Urgent : "#4F7DFF",
-                },
-                auraStyle,
-              ]}
-            />
-            <View
-              style={[
-                styles.orbShell,
-                {
-                  borderColor: holdingVoice
-                    ? cancellingVoice
-                      ? theme.p1Urgent
-                      : "#7DD3FC"
-                    : theme.borderStrong,
-                },
-              ]}
-            >
-              <BlurView
-                intensity={mode === "dark" ? 65 : 75}
-                tint={mode === "dark" ? "dark" : "light"}
-                style={StyleSheet.absoluteFill}
-              />
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFill,
-                  {
-                    backgroundColor:
-                      mode === "dark" ? "rgba(24,24,28,0.5)" : "rgba(255,255,255,0.62)",
-                  },
-                ]}
-              />
-              {sendingVoice ? (
-                <ActivityIndicator size="small" color="#7DD3FC" />
-              ) : (
-                <OrbitOrbSvg size={42} />
-              )}
-            </View>
-          </Animated.View>
-        </GestureDetector>
-      </View>
+      {useLiquidGlass ? (
+        <GlassContainer spacing={12} pointerEvents="box-none" style={styles.row}>
+          {dockRowChildren}
+        </GlassContainer>
+      ) : (
+        <View pointerEvents="box-none" style={styles.row}>
+          {dockRowChildren}
+        </View>
+      )}
     </View>
   );
 }
@@ -561,7 +615,11 @@ const styles = StyleSheet.create({
     elevation: 12,
   },
   specularRim: {
-    ...StyleSheet.absoluteFillObject,
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     borderRadius: RADII.pill,
     borderTopWidth: StyleSheet.hairlineWidth,
   },

@@ -8,16 +8,19 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BiometricLockOverlay } from "../src/components/BiometricLockOverlay";
 import { DrawerSheet } from "../src/components/DrawerSheet";
+import { IncomingShareHandler } from "../src/components/IncomingShareHandler";
 import { NewReportSheet } from "../src/components/NewReportSheet";
 import { OfflineBanner } from "../src/components/OfflineBanner";
 import { QuickCaptureSheet } from "../src/components/QuickCaptureSheet";
 import { SearchSheet } from "../src/components/SearchSheet";
 import { VoiceDockSheet } from "../src/components/VoiceDockSheet";
-import { useBootstrap, useInstantCacheAndSync } from "../src/hooks/useOrbitData";
+import { useBootstrap, useInstantCacheAndSync, useReports } from "../src/hooks/useOrbitData";
 import { AuthProvider, useAuth } from "../src/lib/auth";
 import { syncNativeRemindersAndBadge } from "../src/lib/notifications";
+import { useOrbitQuickActions } from "../src/lib/quickActions";
 import { WorkspaceProvider } from "../src/lib/workspaceContext";
 import { ThemeProvider, useOrbitTheme } from "../src/theme/ThemeProvider";
+import { syncOrbitTodayWidget } from "../src/widgets/OrbitTodayWidget";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -32,15 +35,24 @@ function RootNavigator() {
   const router = useRouter();
   const segments = useSegments();
   const { theme, mode } = useOrbitTheme();
-  const { ready, token } = useAuth();
+  const { ready, token, user } = useAuth();
   const { pendingCount, refreshPendingCount } = useInstantCacheAndSync();
   const { data: bootstrap } = useBootstrap();
+  const { data: reportsData } = useReports();
 
-  // Keep native iOS/Android reminder notifications & home-screen badge count synced.
+  // Register Home Screen icon Quick Actions (Voice, Quick Capture, File Bug, Search)
+  useOrbitQuickActions(Boolean(token));
+
+  // Keep native iOS/Android reminder notifications, app badge, and Home Screen widget synced.
   useEffect(() => {
     if (!token || !bootstrap) return;
     syncNativeRemindersAndBadge(bootstrap).catch(() => {});
   }, [token, bootstrap]);
+
+  useEffect(() => {
+    if (!token) return;
+    syncOrbitTodayWidget(bootstrap, reportsData, user?.email);
+  }, [token, bootstrap, reportsData, user?.email]);
 
   // Deep-link straight into the task when tapping a native Orbit reminder notification.
   useEffect(() => {
@@ -105,6 +117,7 @@ function RootNavigator() {
           <NewReportSheet />
           <SearchSheet />
           <DrawerSheet />
+          <IncomingShareHandler />
           <BiometricLockOverlay active={Boolean(token)} />
         </>
       ) : null}

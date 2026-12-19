@@ -3,25 +3,28 @@ import type { ExpoConfig } from "expo/config";
 const appName = process.env.EXPO_APP_NAME ?? "Orbit";
 const bundleId = process.env.EXPO_IOS_BUNDLE_IDENTIFIER ?? "com.liwip.orbit";
 const androidPackage = process.env.EXPO_ANDROID_PACKAGE ?? "com.liwip.orbit";
+const appGroupId = `group.${bundleId}`;
 const apiUrl = process.env.EXPO_PUBLIC_ORBIT_API_URL ?? "https://orbit.liwip.com";
 
 const config: ExpoConfig = {
   name: appName,
   slug: "orbit",
-  version: "0.1.0",
+  version: "0.2.0",
   scheme: "orbit",
   orientation: "portrait",
   userInterfaceStyle: "dark",
   backgroundColor: "#161616",
   icon: "./assets/icon.png",
-  splash: {
-    image: "./assets/splash-icon.png",
-    resizeMode: "contain",
-    backgroundColor: "#161616",
+  updates: {
+    // SDK 56+ Hermes bytecode diffing (~75% smaller OTA patches)
+    enableBsdiffPatchSupport: true,
   },
   ios: {
     supportsTablet: true,
     bundleIdentifier: bundleId,
+    entitlements: {
+      "com.apple.security.application-groups": [appGroupId],
+    },
     config: {
       usesNonExemptEncryption: false,
     },
@@ -49,7 +52,24 @@ const config: ExpoConfig = {
   },
   plugins: [
     "expo-router",
+    "expo-asset",
+    "expo-font",
+    "expo-image",
+    "expo-web-browser",
     "expo-secure-store",
+    "expo-notifications",
+    "expo-quick-actions",
+    [
+      "expo-build-properties",
+      {
+        ios: {
+          useHermesV1: true,
+        },
+        android: {
+          useHermesV1: true,
+        },
+      },
+    ],
     [
       "expo-audio",
       {
@@ -72,17 +92,56 @@ const config: ExpoConfig = {
         imageWidth: 112,
       },
     ],
-    "expo-notifications",
     [
       "expo-local-authentication",
       {
-        faceIDPermission:
-          "Allow Orbit to use Face ID to unlock your workspace.",
+        faceIDPermission: "Allow Orbit to use Face ID to unlock your workspace.",
+      },
+    ],
+    [
+      "expo-sharing",
+      {
+        ios: {
+          enabled: true,
+          appGroupId,
+          activationRule: {
+            supportsText: true,
+            supportsWebUrlWithMaxCount: 2,
+            supportsImageWithMaxCount: 4,
+          },
+        },
+        android: {
+          enabled: true,
+          singleShareMimeTypes: ["text/plain", "image/*"],
+          multipleShareMimeTypes: ["image/*"],
+        },
+      },
+    ],
+    [
+      "expo-widgets",
+      {
+        groupIdentifier: appGroupId,
+        enableAndroid: true,
+        frequentUpdates: true,
+        widgets: [
+          {
+            name: "OrbitTodayWidget",
+            displayName: "Orbit Today",
+            description: "Today's open tasks and assigned team reports at a glance.",
+            supportedFamilies: ["systemSmall", "systemMedium", "accessoryRectangular"],
+            android: {
+              targetCellWidth: 3,
+              targetCellHeight: 2,
+              resizeMode: "both",
+            },
+          },
+        ],
       },
     ],
   ],
   experiments: {
     typedRoutes: true,
+    reactCompiler: true,
   },
   extra: {
     apiUrl,

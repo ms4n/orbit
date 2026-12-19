@@ -33,6 +33,7 @@ import { reportsApi } from "../../src/lib/reportsApi";
 import { useWorkspace } from "../../src/lib/workspaceContext";
 import { useOrbitTheme } from "../../src/theme/ThemeProvider";
 import { RADII, priorityColor, statusColor } from "../../src/theme/tokens";
+import { startOrbitLiveActivity, updateOrbitLiveActivity } from "../../src/widgets/OrbitFocusActivity";
 
 export default function ReportDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -212,6 +213,26 @@ export default function ReportDetailScreen() {
     }
   };
 
+  const handlePinToDynamicIsland = async () => {
+    const ok = await startOrbitLiveActivity(
+      {
+        kind: "report",
+        badge: `#${report.number}`,
+        title: report.title,
+        subtitle: report.target ? `Target: ${report.target}` : "Live report tracker",
+        statusLabel: REPORT_STATUS_LABELS[report.status],
+        accentHex: statusColor(report.status, theme),
+      },
+      `orbit://report/${report.id}`
+    );
+    if (ok) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      Alert.alert("Pinned to Dynamic Island", `#${report.number} is now live on your Lock Screen & Dynamic Island.`);
+    } else {
+      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
+    }
+  };
+
   const handleShare = async () => {
     const url = reportsApi.publicReportUrl(report.number);
     await Clipboard.setStringAsync(url).catch(() => {});
@@ -251,6 +272,15 @@ export default function ReportDetailScreen() {
         <Pressable onPress={() => setVoiceOpen(true)} style={styles.iconBtn}>
           <Ionicons name="mic-outline" size={19} color={theme.focusRing} />
         </Pressable>
+        {Platform.OS === "ios" ? (
+          <Pressable
+            accessibilityLabel="Pin report to Dynamic Island"
+            onPress={handlePinToDynamicIsland}
+            style={styles.iconBtn}
+          >
+            <Ionicons name="radio-outline" size={19} color={theme.statusSuccess} />
+          </Pressable>
+        ) : null}
         <Pressable onPress={handleShare} style={styles.iconBtn}>
           <Ionicons name="share-outline" size={19} color={theme.textPrimary} />
         </Pressable>
@@ -276,6 +306,14 @@ export default function ReportDetailScreen() {
                   onPress={() => {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                     updateReport.mutate({ id: report.id, patch: { status: st } });
+                    updateOrbitLiveActivity({
+                      kind: "report",
+                      badge: `#${report.number}`,
+                      title: report.title,
+                      subtitle: report.target ? `Target: ${report.target}` : "Live report tracker",
+                      statusLabel: REPORT_STATUS_LABELS[st],
+                      accentHex: statusColor(st, theme),
+                    }).catch(() => {});
                   }}
                   style={[
                     styles.chip,

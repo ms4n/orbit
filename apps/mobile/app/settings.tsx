@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,10 +13,11 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { isLiquidGlassAvailable } from "expo-glass-effect";
 import { Ionicons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { queryKeys, useBootstrap, useOrbitMutations } from "../src/hooks/useOrbitData";
+import { queryKeys, useBootstrap, useOrbitMutations, useReports } from "../src/hooks/useOrbitData";
 import { api } from "../src/lib/api";
 import { useAuth } from "../src/lib/auth";
 import {
@@ -32,6 +34,8 @@ import {
 import { flushOfflineMutations, listOfflineMutations } from "../src/lib/offlineQueue";
 import { useOrbitTheme } from "../src/theme/ThemeProvider";
 import { RADII } from "../src/theme/tokens";
+import { getActiveLiveActivityCount, stopOrbitLiveActivity } from "../src/widgets/OrbitFocusActivity";
+import { syncOrbitTodayWidget } from "../src/widgets/OrbitTodayWidget";
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -40,6 +44,7 @@ export default function SettingsScreen() {
   const { theme, mode, setMode } = useOrbitTheme();
   const { user, accounts, serverUrl, signInWithGoogle, switchAccount, signOut } = useAuth();
   const { data: bootstrap } = useBootstrap();
+  const { data: reportsData } = useReports();
   const { invalidateAll } = useOrbitMutations();
 
   const [queuedCount, setQueuedCount] = useState(0);
@@ -304,6 +309,44 @@ export default function SettingsScreen() {
                 onValueChange={handleToggleNotifications}
                 trackColor={{ true: theme.statusSuccess, false: theme.borderStrong }}
               />
+            </View>
+
+            <View style={styles.accountActions}>
+              <Pressable
+                onPress={() => {
+                  haptics.light();
+                  syncOrbitTodayWidget(bootstrap, reportsData, user?.email);
+                  Alert.alert("Widget refreshed", "Orbit Today Home Screen widget snapshot updated.");
+                }}
+                style={[styles.actionBtn, { backgroundColor: theme.bgCanvas, borderColor: theme.borderHairline }]}
+              >
+                <Ionicons name="apps-outline" size={16} color={theme.textPrimary} />
+                <Text style={[styles.actionText, { color: theme.textPrimary }]}>Refresh Widget</Text>
+              </Pressable>
+              {Platform.OS === "ios" ? (
+                <Pressable
+                  onPress={async () => {
+                    const activeCount = getActiveLiveActivityCount();
+                    await stopOrbitLiveActivity();
+                    haptics.light();
+                    Alert.alert(
+                      "Live Activity",
+                      activeCount > 0 ? "Cleared active Dynamic Island tracker." : "No active Live Activity."
+                    );
+                  }}
+                  style={[styles.actionBtn, { backgroundColor: theme.bgCanvas, borderColor: theme.borderHairline }]}
+                >
+                  <Ionicons name="radio-outline" size={16} color={theme.textPrimary} />
+                  <Text style={[styles.actionText, { color: theme.textPrimary }]}>Stop Live</Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <View style={styles.kvRow}>
+              <Text style={[styles.rowSub, { color: theme.textSecondary }]}>Engine</Text>
+              <Text style={[styles.rowSub, { color: theme.textPrimary }]}>
+                SDK 58 · Hermes V1 · React Compiler · {isLiquidGlassAvailable() ? "Liquid Glass" : "Blur"}
+              </Text>
             </View>
           </View>
         </View>

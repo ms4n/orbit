@@ -21,6 +21,7 @@ import { useBootstrap, useOrbitMutations, useTaskDetail } from "../../src/hooks/
 import { api } from "../../src/lib/api";
 import { useOrbitTheme } from "../../src/theme/ThemeProvider";
 import { RADII, priorityColor } from "../../src/theme/tokens";
+import { startOrbitLiveActivity, stopOrbitLiveActivity } from "../../src/widgets/OrbitFocusActivity";
 
 const PRIORITIES: TaskPriority[] = [1, 2, 3, 4];
 
@@ -76,6 +77,25 @@ export default function TaskDetailScreen() {
       </View>
     );
   }
+
+  const handlePinTaskLiveActivity = async () => {
+    const ok = await startOrbitLiveActivity(
+      {
+        kind: "task",
+        badge: `P${shown.priority}`,
+        title: shown.title,
+        subtitle: shown.scheduledDate ? `Scheduled ${shown.scheduledDate}` : "Focus session in Orbit",
+        statusLabel: shown.status === "completed" ? "Done" : "Focusing",
+        accentHex: priorityColor(shown.priority, theme),
+      },
+      `orbit://task/${shown.id}`
+    );
+    if (ok) {
+      Alert.alert("Pinned to Dynamic Island", "This task is now live on your Lock Screen & Dynamic Island.");
+    } else {
+      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
+    }
+  };
 
   const today = getLocalToday();
   const tomorrow = addDays(today, 1);
@@ -182,6 +202,15 @@ export default function TaskDetailScreen() {
         </Pressable>
         <Text style={[styles.headerTitle, { color: theme.textSecondary }]}>Task</Text>
         <View style={styles.flex1} />
+        {Platform.OS === "ios" && !shown.deletedAt ? (
+          <Pressable
+            accessibilityLabel="Pin task to Dynamic Island"
+            onPress={handlePinTaskLiveActivity}
+            style={styles.iconBtn}
+          >
+            <Ionicons name="radio-outline" size={19} color={theme.statusSuccess} />
+          </Pressable>
+        ) : null}
         {shown.deletedAt ? (
           <Pressable
             onPress={async () => {
@@ -220,7 +249,10 @@ export default function TaskDetailScreen() {
       >
         <View style={styles.titleRow}>
           <Pressable
-            onPress={() => toggleCompleteTask.mutate({ id: shown.id, completed: isCompleted })}
+            onPress={() => {
+              toggleCompleteTask.mutate({ id: shown.id, completed: isCompleted });
+              if (!isCompleted) stopOrbitLiveActivity().catch(() => {});
+            }}
             style={[
               styles.checkbox,
               {
@@ -251,7 +283,26 @@ export default function TaskDetailScreen() {
             { label: "Someday", date: null },
           ].map((preset) => {
             const active = shown.scheduledDate === preset.date;
-            return (
+            const handlePinTaskLiveActivity = async () => {
+    const ok = await startOrbitLiveActivity(
+      {
+        kind: "task",
+        badge: `P${shown.priority}`,
+        title: shown.title,
+        subtitle: shown.scheduledDate ? `Scheduled ${shown.scheduledDate}` : "Focus session in Orbit",
+        statusLabel: shown.status === "completed" ? "Done" : "Focusing",
+        accentHex: priorityColor(shown.priority, theme),
+      },
+      `orbit://task/${shown.id}`
+    );
+    if (ok) {
+      Alert.alert("Pinned to Dynamic Island", "This task is now live on your Lock Screen & Dynamic Island.");
+    } else {
+      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
+    }
+  };
+
+  return (
               <Pressable
                 key={preset.label}
                 onPress={() =>
@@ -284,7 +335,26 @@ export default function TaskDetailScreen() {
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
           {PRIORITIES.map((p) => {
             const active = shown.priority === p;
-            return (
+            const handlePinTaskLiveActivity = async () => {
+    const ok = await startOrbitLiveActivity(
+      {
+        kind: "task",
+        badge: `P${shown.priority}`,
+        title: shown.title,
+        subtitle: shown.scheduledDate ? `Scheduled ${shown.scheduledDate}` : "Focus session in Orbit",
+        statusLabel: shown.status === "completed" ? "Done" : "Focusing",
+        accentHex: priorityColor(shown.priority, theme),
+      },
+      `orbit://task/${shown.id}`
+    );
+    if (ok) {
+      Alert.alert("Pinned to Dynamic Island", "This task is now live on your Lock Screen & Dynamic Island.");
+    } else {
+      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
+    }
+  };
+
+  return (
               <Pressable
                 key={p}
                 onPress={() =>
@@ -363,7 +433,26 @@ export default function TaskDetailScreen() {
           </Pressable>
           {(task?.pages ?? shown.pages).map((p) => {
             const active = activeTab === p.id;
-            return (
+            const handlePinTaskLiveActivity = async () => {
+    const ok = await startOrbitLiveActivity(
+      {
+        kind: "task",
+        badge: `P${shown.priority}`,
+        title: shown.title,
+        subtitle: shown.scheduledDate ? `Scheduled ${shown.scheduledDate}` : "Focus session in Orbit",
+        statusLabel: shown.status === "completed" ? "Done" : "Focusing",
+        accentHex: priorityColor(shown.priority, theme),
+      },
+      `orbit://task/${shown.id}`
+    );
+    if (ok) {
+      Alert.alert("Pinned to Dynamic Island", "This task is now live on your Lock Screen & Dynamic Island.");
+    } else {
+      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
+    }
+  };
+
+  return (
               <Pressable
                 key={p.id}
                 onPress={() => {

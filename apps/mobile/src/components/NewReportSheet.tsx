@@ -31,7 +31,8 @@ import { RADII, priorityColor } from "../theme/tokens";
 
 export function NewReportSheet() {
   const { theme } = useOrbitTheme();
-  const { newReportOpen, newReportProjectId, closeNewReport, activeTeamId } = useWorkspace();
+  const { newReportOpen, newReportProjectId, newReportDraft, clearNewReportDraft, closeNewReport, activeTeamId } =
+    useWorkspace();
   const { data: reportsData } = useReports();
   const { createReport } = useOrbitMutations();
 
@@ -50,8 +51,13 @@ export function NewReportSheet() {
   useEffect(() => {
     if (newReportOpen) {
       setSelectedProjectId(newReportProjectId);
+      if (newReportDraft) {
+        if (newReportDraft.title) setTitle(newReportDraft.title);
+        if (newReportDraft.body) setBody(newReportDraft.body);
+        clearNewReportDraft();
+      }
     }
-  }, [newReportOpen, newReportProjectId]);
+  }, [newReportOpen, newReportProjectId, newReportDraft, clearNewReportDraft]);
 
   const projects = reportsData?.projects ?? [];
 
@@ -423,7 +429,7 @@ export function NewReportSheet() {
 
 const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: "flex-end" },
-  scrim: { ...StyleSheet.absoluteFillObject },
+  scrim: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
   sheet: {
     borderTopLeftRadius: RADII.sheet,
     borderTopRightRadius: RADII.sheet,

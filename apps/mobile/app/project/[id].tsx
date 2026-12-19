@@ -96,7 +96,9 @@ export default function ProjectWorkspaceScreen() {
         refreshControl={
           <RefreshControl
             refreshing={isRefetching}
-            onRefresh={() => refetch()}
+            onRefresh={() => {
+              void refetch();
+            }}
             tintColor={theme.textSecondary}
           />
         }

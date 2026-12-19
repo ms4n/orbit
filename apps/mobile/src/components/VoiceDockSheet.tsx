@@ -42,7 +42,7 @@ interface Turn extends AssistantResult {
 export function VoiceDockSheet() {
   const router = useRouter();
   const { theme } = useOrbitTheme();
-  const { voiceOpen, setVoiceOpen, screenContext } = useWorkspace();
+  const { voiceOpen, voiceDraft, clearVoiceDraft, setVoiceOpen, screenContext } = useWorkspace();
   const { invalidateAll } = useOrbitMutations();
 
   const [text, setText] = useState("");
@@ -55,8 +55,16 @@ export function VoiceDockSheet() {
   const [undoingId, setUndoingId] = useState<string | null>(null);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+
+  useEffect(() => {
+    if (voiceOpen && voiceDraft) {
+      if (voiceDraft.text) setText(voiceDraft.text);
+      if (voiceDraft.attachments?.length) setAttachments(voiceDraft.attachments);
+      clearVoiceDraft();
+    }
+  }, [voiceOpen, voiceDraft, clearVoiceDraft]);
 
   useEffect(() => {
     if (!recording) {
@@ -445,7 +453,7 @@ export function VoiceDockSheet() {
 
 const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: "flex-end" },
-  scrim: { ...StyleSheet.absoluteFillObject },
+  scrim: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
   sheet: {
     borderTopLeftRadius: RADII.sheet,
     borderTopRightRadius: RADII.sheet,

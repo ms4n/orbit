@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -21,12 +21,21 @@ import { RADII } from "../theme/tokens";
 
 export function QuickCaptureSheet() {
   const { theme } = useOrbitTheme();
-  const { quickCaptureOpen, setQuickCaptureOpen } = useWorkspace();
+  const { quickCaptureOpen, quickCaptureDraft, clearQuickCaptureDraft, setQuickCaptureOpen } =
+    useWorkspace();
   const { data: bootstrap } = useBootstrap();
   const { createTask } = useOrbitMutations();
 
   const [raw, setRaw] = useState("");
   const [notes, setNotes] = useState("");
+
+  useEffect(() => {
+    if (quickCaptureOpen && quickCaptureDraft) {
+      if (quickCaptureDraft.text) setRaw(quickCaptureDraft.text);
+      if (quickCaptureDraft.notes) setNotes(quickCaptureDraft.notes);
+      clearQuickCaptureDraft();
+    }
+  }, [quickCaptureOpen, quickCaptureDraft, clearQuickCaptureDraft]);
 
   const parsed = useMemo(() => {
     if (!raw.trim()) return null;
@@ -195,7 +204,11 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   scrim: {
-    ...StyleSheet.absoluteFillObject,
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   sheet: {
     borderTopLeftRadius: RADII.sheet,

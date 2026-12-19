@@ -13,7 +13,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { Link } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { reportProjectIds, type ReportProject } from "@orbit/shared";
@@ -24,7 +24,6 @@ import { useOrbitTheme } from "../../src/theme/ThemeProvider";
 import { PROJECT_SWATCHES, RADII } from "../../src/theme/tokens";
 
 export default function ProjectsScreen() {
-  const router = useRouter();
   const { theme } = useOrbitTheme();
   const { activeTeamId, pinnedProjectIds, togglePinProject, setScreenContext } = useWorkspace();
   const { data, isLoading, isRefetching, refetch } = useReports();
@@ -81,50 +80,54 @@ export default function ProjectsScreen() {
     const pinned = pinnedProjectIds.includes(item.id);
 
     return (
-      <Pressable
-        onPress={() => router.push(`/project/${item.id}`)}
-        style={({ pressed }) => [
-          styles.card,
-          {
-            backgroundColor: theme.bgSurface,
-            borderColor: theme.borderHairline,
-            opacity: pressed ? 0.86 : 1,
-          },
-        ]}
-      >
-        {/* Matches Orbit's latest 2-column project card style: one flat color dot + unboxed inline visibility & pin icons */}
-        <View style={styles.cardTop}>
-          <View style={[styles.colorDot, { backgroundColor: item.color }]} />
-          <View style={styles.inlineIcons}>
-            <Ionicons
-              name="globe-outline"
-              size={15}
-              color={item.isPublic ? theme.statusSuccess : theme.p1Urgent}
-            />
-            <Pressable
-              hitSlop={8}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                togglePinProject(item.id);
-              }}
-            >
-              <Ionicons
-                name={pinned ? "pin" : "pin-outline"}
-                size={15}
-                color={pinned ? theme.textPrimary : theme.textTertiary}
-              />
-            </Pressable>
-          </View>
-        </View>
+      <Link href={`/project/${item.id}`} asChild>
+        <Link.AppleZoom>
+          <Pressable
+            style={({ pressed }) => [
+              styles.card,
+              {
+                backgroundColor: theme.bgSurface,
+                borderColor: theme.borderHairline,
+                opacity: pressed ? 0.86 : 1,
+              },
+            ]}
+          >
+            {/* Matches Orbit's latest 2-column project card style: one flat color dot + unboxed inline visibility & pin icons */}
+            <View style={styles.cardTop}>
+              <View style={[styles.colorDot, { backgroundColor: item.color }]} />
+              <View style={styles.inlineIcons}>
+                <Ionicons
+                  name="globe-outline"
+                  size={15}
+                  color={item.isPublic ? theme.statusSuccess : theme.p1Urgent}
+                />
+                <Pressable
+                  hitSlop={8}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                    togglePinProject(item.id);
+                  }}
+                >
+                  <Ionicons
+                    name={pinned ? "pin" : "pin-outline"}
+                    size={15}
+                    color={pinned ? theme.textPrimary : theme.textTertiary}
+                  />
+                </Pressable>
+              </View>
+            </View>
 
-        <Text numberOfLines={2} style={[styles.cardName, { color: theme.textPrimary }]}>
-          {item.name}
-        </Text>
+            <Text numberOfLines={2} style={[styles.cardName, { color: theme.textPrimary }]}>
+              {item.name}
+            </Text>
 
-        <Text style={[styles.cardCount, { color: theme.textSecondary }]}>
-          {counts.open} open · {counts.total} total
-        </Text>
-      </Pressable>
+            <Text style={[styles.cardCount, { color: theme.textSecondary }]}>
+              {counts.open} open · {counts.total} total
+            </Text>
+          </Pressable>
+        </Link.AppleZoom>
+      </Link>
     );
   };
 
@@ -152,7 +155,9 @@ export default function ProjectsScreen() {
           refreshControl={
             <RefreshControl
               refreshing={isRefetching}
-              onRefresh={() => refetch()}
+              onRefresh={() => {
+                void refetch();
+              }}
               tintColor={theme.textSecondary}
             />
           }
@@ -260,7 +265,7 @@ const styles = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 40, gap: 10 },
   emptyText: { fontSize: 13, textAlign: "center" },
   modalOverlay: { flex: 1, justifyContent: "flex-end" },
-  scrim: { ...StyleSheet.absoluteFillObject },
+  scrim: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
   sheet: {
     borderTopLeftRadius: RADII.sheet,
     borderTopRightRadius: RADII.sheet,
