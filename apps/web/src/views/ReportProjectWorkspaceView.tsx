@@ -54,14 +54,11 @@ export function PinToggle({
       className={cn(
         "relative shrink-0 inline-flex items-center justify-center cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent] transition-colors duration-150",
         compact
-          ? "w-[30px] h-[30px] rounded-[9px] after:absolute after:-inset-[7px] after:content-['']"
+          ? "w-7 h-7 rounded-[8px] after:absolute after:-inset-[8px] after:content-['']"
           : "w-[var(--ctrl-btn-h)] h-[var(--ctrl-btn-h)] rounded-[8px]",
         pinned
           ? "text-[var(--accent-primary)] bg-[color-mix(in_srgb,var(--text-primary)_14%,transparent)] hover:bg-[color-mix(in_srgb,var(--text-primary)_18%,transparent)]"
-          : cn(
-              "text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]",
-              compact && "bg-[color-mix(in_srgb,var(--text-primary)_5%,transparent)]"
-            )
+          : "text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
       )}
     >
       <Pin style={{ width: "var(--icon-md)", height: "var(--icon-md)" }} strokeWidth={pinned ? 2.1 : 1.75} />

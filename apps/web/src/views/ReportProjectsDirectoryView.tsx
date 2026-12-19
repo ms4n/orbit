@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ReportProject, ReportTeam } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
-import { StickyBlurHeader, TaskSheet, VisibilityIcon, cn, visibilityTint } from "../components/ui";
+import { StickyBlurHeader, TaskSheet, VisibilityIcon, cn } from "../components/ui";
 import { CheckCircle2, Search, X } from "../components/ui/Icon";
 import { TeamDot } from "../components/TeamSwitcher";
 import { TYPE_META } from "../components/reportTypeMeta";
@@ -242,20 +242,15 @@ function ProjectCard({
   return (
     <li
       className={cn(
-        "relative min-w-0 flex flex-col min-h-[148px] md:min-h-[156px] rounded-[16px] border",
+        "relative min-w-0 flex flex-col min-h-[128px] md:min-h-[136px] rounded-[14px] border",
         "transition-[scale,border-color,box-shadow,background-color] duration-200 ease-[var(--ease-orbit)]",
         "has-[[data-card-open]:active]:scale-[0.985] motion-reduce:has-[[data-card-open]:active]:scale-100",
-        // Quiet projects drop the satin fill and read a step calmer.
         quiet && !pinned
           ? "bg-[color-mix(in_srgb,var(--bg-surface)_55%,transparent)]"
-          : "bg-[linear-gradient(180deg,color-mix(in_srgb,var(--text-primary)_3.5%,var(--bg-surface))_0%,var(--bg-surface)_55%)]",
-        // Pinned projects lift a touch, with an accent edge.
+          : "bg-[var(--bg-surface)]",
         pinned
-          ? "border-[color-mix(in_srgb,var(--accent-primary)_34%,var(--border-hairline))] hover:border-[color-mix(in_srgb,var(--accent-primary)_52%,var(--border-strong))] shadow-[inset_0_1px_0_var(--border-highlight),0_8px_20px_-12px_color-mix(in_srgb,var(--accent-primary)_55%,transparent)]"
-          : cn(
-              "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
-              !quiet && "shadow-[inset_0_1px_0_var(--border-highlight)]"
-            )
+          ? "border-[color-mix(in_srgb,var(--accent-primary)_30%,var(--border-hairline))] hover:border-[color-mix(in_srgb,var(--accent-primary)_48%,var(--border-strong))]"
+          : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
       )}
     >
       {/* The card's one open target, under everything; the pin sits above it. */}
@@ -265,23 +260,15 @@ function ProjectCard({
         data-card-open
         onClick={onOpen}
         aria-label={`Open ${project.name}`}
-        className="absolute inset-0 rounded-[16px] cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] max-md:active:bg-[var(--bg-hover)] transition-colors duration-100"
+        className="absolute inset-0 rounded-[14px] cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] max-md:active:bg-[var(--bg-hover)] transition-colors duration-100"
       />
-      <div className="relative pointer-events-none flex flex-col flex-1 min-w-0 p-3 pb-[11px]">
-        <div className="flex items-center justify-between gap-1.5 h-[30px] -mt-0.5 -mr-1">
-          <span
-            aria-hidden
-            className="ml-0.5 w-[11px] h-[11px] rounded-full shrink-0"
-            style={{
-              background: `radial-gradient(circle at 35% 30%, color-mix(in srgb, ${color} 55%, white) 0%, ${color} 58%)`,
-              boxShadow: `0 0 0 3px color-mix(in srgb, ${color} ${quiet ? 10 : 16}%, transparent), 0 0 10px color-mix(in srgb, ${color} ${quiet ? 0 : 35}%, transparent)`,
-            }}
-          />
-          <span className="flex items-center gap-1">
-            <span
-              className="w-[30px] h-[30px] rounded-[9px] inline-flex items-center justify-center shrink-0"
-              style={{ backgroundColor: visibilityTint(project.isPublic, 12) }}
-            >
+      <div className="relative pointer-events-none flex flex-col flex-1 min-w-0 p-3 pb-2.5">
+        <div className="flex items-center justify-between gap-1.5 h-[28px] -mt-0.5 -mr-1">
+          <span className="min-w-0 truncate text-[11.5px] font-medium leading-4 text-[var(--text-tertiary)]" title={team ? `${team.name} team` : undefined}>
+            {team ? team.name : ""}
+          </span>
+          <span className="flex items-center gap-0.5 shrink-0">
+            <span className="w-7 h-7 rounded-[8px] inline-flex items-center justify-center shrink-0">
               <VisibilityIcon
                 isPublic={project.isPublic}
                 size="md"
@@ -293,20 +280,21 @@ function ProjectCard({
             </span>
           </span>
         </div>
-        <span
-          className={cn(
-            "mt-2.5 line-clamp-2 [overflow-wrap:anywhere] text-[15px] leading-[19px] tracking-[-0.015em]",
-            quiet ? "font-medium text-[color-mix(in_srgb,var(--text-primary)_82%,transparent)]" : "font-semibold text-[var(--text-primary)]"
-          )}
-        >
-          {project.name}
-        </span>
-        {team && (
-          <span className="mt-1 min-w-0 flex items-center gap-1.5 text-[12px] leading-4 text-[var(--text-tertiary)]" title={`${team.name} team`}>
-            <TeamDot color={team.color} className="w-1.5 h-1.5" />
-            <span className="truncate">{team.name}</span>
+        <span className="mt-1.5 flex items-start gap-2 min-w-0">
+          <span
+            aria-hidden
+            className="mt-[6px] w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: color }}
+          />
+          <span
+            className={cn(
+              "min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere] text-[14.5px] leading-[19px] tracking-[-0.015em]",
+              quiet ? "font-medium text-[color-mix(in_srgb,var(--text-primary)_84%,transparent)]" : "font-semibold text-[var(--text-primary)]"
+            )}
+          >
+            {project.name}
           </span>
-        )}
+        </span>
         <div className="mt-auto pt-3 flex flex-wrap items-center gap-1 min-w-0">
           {quiet ? (
             <span className="min-w-0 inline-flex items-center gap-1 h-[22px] text-[12px] text-[var(--text-tertiary)]">
