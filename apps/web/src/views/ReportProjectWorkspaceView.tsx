@@ -1,8 +1,8 @@
 import { memo, useMemo, type ComponentProps } from "react";
 import type { ReportProject, ReportType } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
-import { Badge, Button, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
-import { Globe, Lock, Pin, PinOff } from "../components/ui/Icon";
+import { Button, StickyBlurHeader, TaskSheet, VisibilityBadge, VisibilityIcon, cn } from "../components/ui";
+import { Pin } from "../components/ui/Icon";
 import { TeamDot } from "../components/TeamSwitcher";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
@@ -22,43 +22,49 @@ interface ReportProjectWorkspaceViewProps
   onOpenAllProjects: () => void;
 }
 
-/** "Public" or "Private": whether the project's reports show on In the Works. */
-export function VisibilityBadge({ project, className }: { project: ReportProject; className?: string }) {
-  return project.isPublic ? (
-    <Badge tone="accent" className={className} title="Its reports show on In the Works, the public board">
-      <Globe style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} aria-hidden />
-      Public
-    </Badge>
-  ) : (
-    <Badge tone="neutral" className={className} title="Only people in Orbit see its reports">
-      <Lock style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} aria-hidden />
-      Private
-    </Badge>
-  );
-}
-
-/** Round pin toggle: a pinned project always stays in the sidebar's top five. */
-export function PinToggle({ pinned, onToggle, name }: { pinned: boolean; onToggle: () => void; name: string }) {
-  const Icon = pinned ? PinOff : Pin;
+/**
+ * Pin toggle: a pinned project always stays in the sidebar's top five.
+ * `compact` is the 30px square used on project cards, beside the matching
+ * visibility glyph; the default is the 36px header button.
+ */
+export function PinToggle({
+  pinned,
+  onToggle,
+  name,
+  compact = false,
+}: {
+  pinned: boolean;
+  onToggle: () => void;
+  name: string;
+  compact?: boolean;
+}) {
   return (
     <button
       type="button"
       data-haptic
       aria-pressed={pinned}
-      onClick={() => {
+      onClick={(e) => {
+        // On a card, pinning never opens the project underneath.
+        e.stopPropagation();
         haptic("light");
         onToggle();
       }}
       title={pinned ? "Unpin from the sidebar" : "Pin to the sidebar"}
       aria-label={pinned ? `Unpin ${name} from the sidebar` : `Pin ${name} to the sidebar`}
       className={cn(
-        "w-[var(--ctrl-btn-h)] h-[var(--ctrl-btn-h)] shrink-0 inline-flex items-center justify-center rounded-[8px] cursor-pointer touch-manipulation transition-colors duration-150",
+        "relative shrink-0 inline-flex items-center justify-center cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent] transition-colors duration-150",
+        compact
+          ? "w-[30px] h-[30px] rounded-[9px] after:absolute after:-inset-[7px] after:content-['']"
+          : "w-[var(--ctrl-btn-h)] h-[var(--ctrl-btn-h)] rounded-[8px]",
         pinned
-          ? "text-[var(--accent-primary)] bg-[var(--accent-soft)] hover:bg-[var(--bg-active)]"
-          : "text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
+          ? "text-[var(--accent-primary)] bg-[color-mix(in_srgb,var(--text-primary)_14%,transparent)] hover:bg-[color-mix(in_srgb,var(--text-primary)_18%,transparent)]"
+          : cn(
+              "text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]",
+              compact && "bg-[color-mix(in_srgb,var(--text-primary)_5%,transparent)]"
+            )
       )}
     >
-      <Icon style={{ width: "var(--icon-md)", height: "var(--icon-md)" }} strokeWidth={1.75} />
+      <Pin style={{ width: "var(--icon-md)", height: "var(--icon-md)" }} strokeWidth={pinned ? 2.1 : 1.75} />
     </button>
   );
 }
@@ -114,7 +120,17 @@ export const ReportProjectWorkspaceView = memo(function ReportProjectWorkspaceVi
           {team.name}
         </span>
       )}
-      <VisibilityBadge project={project} className="max-sm:hidden" />
+      <VisibilityBadge
+        isPublic={project.isPublic}
+        className="max-sm:hidden"
+        title={project.isPublic ? "Its reports show on In the Works, the public board" : "Only people in Orbit see its reports"}
+      />
+      <VisibilityIcon
+        isPublic={project.isPublic}
+        size="sm"
+        className="sm:hidden"
+        label={project.isPublic ? "Public project" : "Private project"}
+      />
     </div>
   );
 
