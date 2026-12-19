@@ -121,15 +121,34 @@ const config: ExpoConfig = {
       "expo-widgets",
       {
         groupIdentifier: appGroupId,
-        // Android widget requires Jetpack Compose layout; keep iOS SwiftUI widget enabled cleanly.
-        enableAndroid: false,
+        enableAndroid: true,
         frequentUpdates: true,
         widgets: [
+          {
+            name: "OrbitVoiceWidget",
+            displayName: "Orbit Quick Voice",
+            description: "Tap the Orbit orb to add tasks, bugs, or updates by voice with instant confirmation and undo.",
+            supportedFamilies: ["systemSmall", "systemMedium", "accessoryCircular"],
+            android: {
+              minWidth: 160,
+              minHeight: 110,
+              targetCellWidth: 4,
+              targetCellHeight: 2,
+              resizeMode: "both",
+            },
+          },
           {
             name: "OrbitTodayWidget",
             displayName: "Orbit Today",
             description: "Today's open tasks and assigned team reports at a glance.",
             supportedFamilies: ["systemSmall", "systemMedium", "accessoryRectangular"],
+            android: {
+              minWidth: 180,
+              minHeight: 110,
+              targetCellWidth: 4,
+              targetCellHeight: 2,
+              resizeMode: "both",
+            },
           },
         ],
       },

@@ -40,7 +40,12 @@ import {
 import { useWorkspace } from "../lib/workspaceContext";
 import { useOrbitTheme } from "../theme/ThemeProvider";
 import { RADII } from "../theme/tokens";
-import { OrbitOrbSvg } from "./OrbitIcons";
+import { syncOrbitVoiceWidget } from "../widgets/OrbitVoiceWidget";
+import {
+  saveLastVoiceActionState,
+  summarizeAssistantResult,
+} from "../widgets/voiceWidgetTypes";
+import { OrbitOrb } from "./OrbitOrb";
 
 interface Turn extends AssistantResult {
   id: string;
@@ -109,6 +114,9 @@ export function VoiceDockSheet() {
   const pushResult = (result: AssistantResult) => {
     setTurns((prev) => [...prev, { ...result, id: `${Date.now()}-${prev.length}` }]);
     invalidateAll();
+    const widgetProps = summarizeAssistantResult(result);
+    syncOrbitVoiceWidget(widgetProps);
+    void saveLastVoiceActionState(result, widgetProps.lastAction, widgetProps.openUrl);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
   };
@@ -293,7 +301,10 @@ export function VoiceDockSheet() {
           <View style={styles.handle} />
           <View style={styles.header}>
             <View style={styles.titleWrap}>
-              <OrbitOrbSvg size={28} />
+              <OrbitOrb
+                size={30}
+                phase={busy ? "thinking" : recording ? "listening" : "idle"}
+              />
               <View>
                 <Text style={[styles.title, { color: theme.textPrimary }]}>Orbit Assistant</Text>
                 <Text style={[styles.contextText, { color: theme.textSecondary }]}>

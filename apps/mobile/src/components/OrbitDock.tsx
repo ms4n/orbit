@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Alert,
   Linking,
   Pressable,
@@ -31,6 +30,7 @@ import {
   isReportAction,
   sendAssistantVoice,
   undoAssistantActions,
+  type AssistantAction,
   type AssistantResult,
 } from "../lib/assistantApi";
 import { haptics } from "../lib/haptics";
@@ -39,7 +39,18 @@ import { saveVoiceBackup } from "../lib/voiceBackup";
 import { useWorkspace } from "../lib/workspaceContext";
 import { useOrbitTheme } from "../theme/ThemeProvider";
 import { RADII } from "../theme/tokens";
-import { BoardDockIcon, MyWorkDockIcon, OrbitOrbSvg, ProjectsDockIcon } from "./OrbitIcons";
+import { syncOrbitVoiceLiveActivity } from "../widgets/OrbitVoiceActivity";
+import { syncOrbitVoiceWidget } from "../widgets/OrbitVoiceWidget";
+import {
+  INITIAL_VOICE_WIDGET_PROPS,
+  clearLastVoiceActionState,
+  loadLastVoiceActionState,
+  resolveResultOpenUrl,
+  saveLastVoiceActionState,
+  summarizeAssistantResult,
+} from "../widgets/voiceWidgetTypes";
+import { BoardDockIcon, MyWorkDockIcon, ProjectsDockIcon } from "./OrbitIcons";
+import { OrbitOrb, VoiceGlow, VoiceThinkBars, type OrbPhase } from "./OrbitOrb";
 
 type OrbitTabBarProps = Parameters<NonNullable<React.ComponentProps<typeof Tabs>["tabBar"]>>[0];
 
@@ -51,8 +62,12 @@ const TABS = [
 
 const PAD = 5;
 const CANCEL_SLIDE_PX = -72;
-const MAX_HOLD_SECONDS = 60;
-const WARN_HOLD_SECONDS = 50;
+const MAX_PTT_SECONDS = 60;
+const WARN_PTT_SECONDS = 50;
+const MAX_HANDSFREE_SECONDS = 120;
+const WARN_HANDSFREE_SECONDS = 105;
+
+type VoiceCaptureMode = "idle" | "ptt" | "handsfree";
 
 function formatMmSs(totalSec: number): string {
   const m = Math.floor(totalSec / 60);
@@ -64,8 +79,12 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme, mode } = useOrbitTheme();
-  const { setVoiceOpen, screenContext } = useWorkspace();
+  const { setVoiceOpen, screenContext, voiceCommand, clearVoiceCommand } = useWorkspace();
   const { invalidateAll } = useOrbitMutations();
+
+  const isDark = mode === "dark";
+  const voiceGreen = isDark ? "#B5E668" : "#44790C";
+  const voiceGreenTint = isDark ? "rgba(151, 205, 69, 0.18)" : "rgba(74, 127, 14, 0.12)";
 
   // Sliding dock indicator state (UI-thread 120fps)
   const [slotWidth, setSlotWidth] = useState(0);
@@ -75,21 +94,25 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
   const pillScale = useSharedValue(1);
   const lastCrossedSV = useSharedValue(state.index);
 
-  // Hold-to-Talk Voice Orb state
-  const [holdingVoice, setHoldingVoice] = useState(false);
+  // Voice capture state: idle | ptt (Push-to-Talk) | handsfree (Double-tap / widget locked)
+  const [voiceMode, setVoiceMode] = useState<VoiceCaptureMode>("idle");
   const [cancellingVoice, setCancellingVoice] = useState(false);
   const [sendingVoice, setSendingVoice] = useState(false);
   const [quickToast, setQuickToast] = useState<AssistantResult | null>(null);
   const [undoingToast, setUndoingToast] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdWantedRef = useRef(false);
+  const captureWantedRef = useRef<VoiceCaptureMode>("idle");
   const recordingActiveRef = useRef(false);
   const cancellingRef = useRef(false);
-  const warned50Ref = useRef(false);
+  const warnedCapRef = useRef(false);
+  const lastTapUpAtRef = useRef(0);
+  const lastSummaryRef = useRef<{ summary: string; openUrl: string }>({
+    summary: "Tap orb to capture by voice",
+    openUrl: "orbit://voice?mode=handsfree",
+  });
 
   const orbScale = useSharedValue(1);
-  const auraScale = useSharedValue(1);
-  const auraOpacity = useSharedValue(0);
+  const micLevel = useSharedValue(0);
 
   const recorder = useAudioRecorder({
     ...RecordingPresets.HIGH_QUALITY,
@@ -104,18 +127,27 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
     lastCrossedSV.value = state.index;
   }, [state.index, slotWidth, pillX, lastCrossedSV]);
 
-  // Live audio metering drives the glowing Voice Orb aura on the UI thread
+  // Hydrate last confirmed action summary for widget idle footer
   useEffect(() => {
-    if (!holdingVoice) {
-      auraScale.value = withTiming(1, { duration: 160 });
-      auraOpacity.value = withTiming(0, { duration: 160 });
+    loadLastVoiceActionState()
+      .then((saved) => {
+        if (saved?.summary) {
+          lastSummaryRef.current = { summary: saved.summary, openUrl: saved.openUrl };
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Live audio metering drives the soft bottom green VoiceGlow on the UI thread
+  useEffect(() => {
+    if (voiceMode === "idle") {
+      micLevel.value = withTiming(0, { duration: 180 });
       return;
     }
     const db = typeof recorderState.metering === "number" ? recorderState.metering : -50;
     const norm = Math.max(0, Math.min(1, (db + 55) / 50));
-    auraScale.value = withSpring(1.16 + norm * 0.42, PRESS_SPRING);
-    auraOpacity.value = withTiming(0.28 + norm * 0.45, { duration: 90 });
-  }, [holdingVoice, recorderState.metering, auraScale, auraOpacity]);
+    micLevel.value = withTiming(norm, { duration: 90 });
+  }, [voiceMode, recorderState.metering, micLevel]);
 
   useEffect(() => {
     return () => {
@@ -126,7 +158,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
   const showToast = useCallback((res: AssistantResult) => {
     setQuickToast(res);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setQuickToast(null), 6500);
+    toastTimerRef.current = setTimeout(() => setQuickToast(null), 7000);
   }, []);
 
   const navigateToIndex = useCallback(
@@ -193,55 +225,99 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
 
   const dockGesture = Gesture.Race(panDockGesture, tapDockGesture);
 
-  // Hold-to-Talk Voice Orb callbacks
-  const startHoldRecording = useCallback(async () => {
-    if (sendingVoice || holdWantedRef.current) return;
-    holdWantedRef.current = true;
-    cancellingRef.current = false;
-    warned50Ref.current = false;
-    setCancellingVoice(false);
+  // Unified voice capture start (supports both Push-to-Talk and Hands-Free Lock)
+  const startVoiceCapture = useCallback(
+    async (requestedMode: "ptt" | "handsfree") => {
+      if (sendingVoice || captureWantedRef.current !== "idle") return;
 
-    // Check existing permission first so we never launch an OS dialog mid-hold.
-    const existing = await AudioModule.getRecordingPermissionsAsync();
-    if (!existing.granted) {
-      holdWantedRef.current = false;
-      const req = await AudioModule.requestRecordingPermissionsAsync();
-      if (!req.granted) {
-        Alert.alert(
-          "Microphone access needed",
-          "Allow microphone access in Settings to use Orbit Hold-to-Talk.",
-          [
-            { text: "Cancel", style: "cancel" },
-            { text: "Open Settings", onPress: () => Linking.openSettings().catch(() => {}) },
-          ]
-        );
-      }
-      return;
-    }
+      // Double-tap-and-hold automatically promotes a hold right after a tap into Hands-Free Lock.
+      const effectiveMode: "ptt" | "handsfree" =
+        requestedMode === "ptt" && Date.now() - lastTapUpAtRef.current < 380
+          ? "handsfree"
+          : requestedMode;
 
-    // Finger may have already released while checking permissions.
-    if (!holdWantedRef.current) return;
+      captureWantedRef.current = effectiveMode;
+      cancellingRef.current = false;
+      warnedCapRef.current = false;
+      setCancellingVoice(false);
+      setQuickToast(null);
 
-    try {
-      await AudioModule.setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      await recorder.prepareToRecordAsync();
-      if (!holdWantedRef.current) {
-        await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+      // Check existing permission first so we never launch an OS dialog mid-hold.
+      const existing = await AudioModule.getRecordingPermissionsAsync();
+      if (!existing.granted) {
+        captureWantedRef.current = "idle";
+        const req = await AudioModule.requestRecordingPermissionsAsync();
+        if (!req.granted) {
+          Alert.alert(
+            "Microphone access needed",
+            "Allow microphone access in Settings to use Orbit Quick Voice.",
+            [
+              { text: "Cancel", style: "cancel" },
+              { text: "Open Settings", onPress: () => Linking.openSettings().catch(() => {}) },
+            ]
+          );
+        }
         return;
       }
-      recorder.record();
-      recordingActiveRef.current = true;
-      setHoldingVoice(true);
-      haptics.heavy();
-    } catch {
-      holdWantedRef.current = false;
-      recordingActiveRef.current = false;
-      setHoldingVoice(false);
-      await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
-    }
-  }, [recorder, sendingVoice]);
+
+      const isCancelledBeforeStart = () => captureWantedRef.current === "idle";
+      if (isCancelledBeforeStart()) return;
+
+      try {
+        await AudioModule.setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+        await recorder.prepareToRecordAsync();
+        if (isCancelledBeforeStart()) {
+          await AudioModule.setAudioModeAsync({
+            allowsRecording: false,
+            playsInSilentMode: true,
+          }).catch(() => {});
+          return;
+        }
+        recorder.record();
+        recordingActiveRef.current = true;
+        setVoiceMode(effectiveMode);
+        if (effectiveMode === "handsfree") {
+          haptics.success();
+        } else {
+          haptics.heavy();
+        }
+
+        const isHF = effectiveMode === "handsfree";
+        syncOrbitVoiceWidget({
+          ...INITIAL_VOICE_WIDGET_PROPS,
+          status: "listening",
+          handsFree: isHF,
+          badge: isHF ? "Hands-free" : "Listening",
+          headline: isHF ? "Hands-free" : "Listening",
+          subtitle: isHF ? "Listening until tapped again" : "Release to send",
+          lastAction: lastSummaryRef.current.summary,
+          openUrl: "orbit://voice?action=stop",
+        });
+        void syncOrbitVoiceLiveActivity(
+          {
+            status: "listening",
+            handsFree: isHF,
+            badge: isHF ? "Hands-free" : "Listening",
+            headline: "Listening...",
+            subtitle: isHF ? "Tap orb or Dynamic Island to finish" : "Release to send",
+          },
+          "orbit://voice?action=stop"
+        );
+      } catch {
+        captureWantedRef.current = "idle";
+        recordingActiveRef.current = false;
+        setVoiceMode("idle");
+        await AudioModule.setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+        }).catch(() => {});
+      }
+    },
+    [recorder, sendingVoice]
+  );
 
   const updateHoldCancel = useCallback((cancel: boolean) => {
+    if (captureWantedRef.current !== "ptt") return;
     if (cancellingRef.current === cancel) return;
     cancellingRef.current = cancel;
     setCancellingVoice(cancel);
@@ -249,107 +325,269 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
     else haptics.select();
   }, []);
 
-  const finishHoldRecording = useCallback(async () => {
-    const wasWanted = holdWantedRef.current;
-    holdWantedRef.current = false;
-    if (!wasWanted && !recordingActiveRef.current) return;
+  const finishVoiceCapture = useCallback(
+    async (forceCancel = false) => {
+      const wasWanted = captureWantedRef.current !== "idle";
+      captureWantedRef.current = "idle";
+      if (!wasWanted && !recordingActiveRef.current) return;
 
-    const wasRecording = recordingActiveRef.current;
-    recordingActiveRef.current = false;
-    const shouldCancel = cancellingRef.current;
-    setHoldingVoice(false);
-    setCancellingVoice(false);
-    cancellingRef.current = false;
+      const wasRecording = recordingActiveRef.current;
+      recordingActiveRef.current = false;
+      const shouldCancel = forceCancel || cancellingRef.current;
+      setVoiceMode("idle");
+      setCancellingVoice(false);
+      cancellingRef.current = false;
 
-    if (!wasRecording) return;
+      if (!wasRecording) return;
 
-    try {
-      await recorder.stop();
-    } finally {
-      // Reset iOS audio routing so subsequent playback uses speaker instead of earpiece.
-      await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
-    }
+      try {
+        await recorder.stop();
+      } finally {
+        // Reset iOS audio routing so subsequent playback uses speaker instead of earpiece.
+        await AudioModule.setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+        }).catch(() => {});
+      }
 
-    if (shouldCancel) {
-      haptics.error();
-      return;
-    }
+      if (shouldCancel) {
+        haptics.error();
+        syncOrbitVoiceWidget({
+          ...INITIAL_VOICE_WIDGET_PROPS,
+          lastAction: lastSummaryRef.current.summary,
+          openUrl: lastSummaryRef.current.openUrl,
+        });
+        void syncOrbitVoiceLiveActivity({
+          status: "idle",
+          handsFree: false,
+          badge: "Ready",
+          headline: "Quick add",
+          subtitle: "",
+        });
+        return;
+      }
 
-    const uri = recorder.uri;
-    if (!uri) return;
-    const idemKey = Crypto.randomUUID();
-    setSendingVoice(true);
-    try {
-      const res = await sendAssistantVoice(uri, screenContext, "audio/m4a", idemKey);
-      invalidateAll();
-      haptics.success();
-      showToast(res);
-    } catch (err) {
-      haptics.error();
-      await saveVoiceBackup({
-        id: idemKey,
-        uri,
-        idempotencyKey: idemKey,
-        screenContext,
-        createdAt: new Date().toISOString(),
-        error: err instanceof Error ? err.message : "Upload failed",
+      const uri = recorder.uri;
+      if (!uri) return;
+      const idemKey = Crypto.randomUUID();
+      setSendingVoice(true);
+
+      syncOrbitVoiceWidget({
+        ...INITIAL_VOICE_WIDGET_PROPS,
+        status: "processing",
+        badge: "Working",
+        headline: "Working on it...",
+        subtitle: "Filing action in Orbit",
+        lastAction: lastSummaryRef.current.summary,
       });
-      showToast({
-        transcript: "",
-        reply: "Saved recording locally. Tap the orb to retry.",
-        actions: [],
-      });
-    } finally {
-      setSendingVoice(false);
-    }
-  }, [invalidateAll, recorder, screenContext, showToast]);
+      void syncOrbitVoiceLiveActivity(
+        {
+          status: "processing",
+          handsFree: false,
+          badge: "Working",
+          headline: "Working on it",
+          subtitle: "Transcribing and filing action",
+        },
+        "orbit://"
+      );
 
-  // Auto-warn at 50s and auto-stop at 60s to match Orbit web's voice cap.
+      try {
+        const res = await sendAssistantVoice(uri, screenContext, "audio/m4a", idemKey);
+        invalidateAll();
+        haptics.success();
+        showToast(res);
+
+        const widgetProps = summarizeAssistantResult(res);
+        lastSummaryRef.current = {
+          summary: widgetProps.lastAction,
+          openUrl: widgetProps.openUrl,
+        };
+        await saveLastVoiceActionState(res, widgetProps.lastAction, widgetProps.openUrl);
+        syncOrbitVoiceWidget(widgetProps);
+        void syncOrbitVoiceLiveActivity(
+          {
+            status: "confirmed",
+            handsFree: false,
+            badge: widgetProps.badge,
+            headline: widgetProps.headline,
+            subtitle: widgetProps.subtitle,
+          },
+          widgetProps.openUrl
+        );
+      } catch (err) {
+        haptics.error();
+        await saveVoiceBackup({
+          id: idemKey,
+          uri,
+          idempotencyKey: idemKey,
+          screenContext,
+          createdAt: new Date().toISOString(),
+          error: err instanceof Error ? err.message : "Upload failed",
+        });
+        showToast({
+          transcript: "",
+          reply: "Saved recording locally. Tap the orb to retry.",
+          actions: [],
+        });
+        syncOrbitVoiceWidget({
+          ...INITIAL_VOICE_WIDGET_PROPS,
+          lastAction: "Saved clip offline · Tap to retry",
+        });
+        void syncOrbitVoiceLiveActivity({
+          status: "idle",
+          handsFree: false,
+          badge: "Saved",
+          headline: "Clip saved offline",
+          subtitle: "",
+        });
+      } finally {
+        setSendingVoice(false);
+      }
+    },
+    [invalidateAll, recorder, screenContext, showToast]
+  );
+
+  const performUndo = useCallback(
+    async (explicitActions?: AssistantAction[]) => {
+      setUndoingToast(true);
+      try {
+        let actions = explicitActions;
+        if (!actions?.length) {
+          const saved = await loadLastVoiceActionState();
+          actions = saved?.actions;
+        }
+        if (actions?.length && canUndoActions(actions)) {
+          await undoAssistantActions(actions);
+          await clearLastVoiceActionState();
+          invalidateAll();
+          haptics.select();
+          lastSummaryRef.current = {
+            summary: "Undid last voice action",
+            openUrl: "orbit://voice?mode=handsfree",
+          };
+          syncOrbitVoiceWidget({
+            ...INITIAL_VOICE_WIDGET_PROPS,
+            lastAction: "Undid last voice action",
+            lastWhen: "now",
+          });
+          showToast({
+            transcript: "",
+            reply: "Undone.",
+            actions: [],
+          });
+        } else {
+          setQuickToast(null);
+        }
+      } catch {
+        haptics.error();
+      } finally {
+        setUndoingToast(false);
+      }
+    },
+    [invalidateAll, showToast]
+  );
+
+  // Handle deep-link voice commands coming from Home Screen widgets or Dynamic Island
+  useEffect(() => {
+    if (!voiceCommand) return;
+    const cmd = voiceCommand.type;
+    clearVoiceCommand();
+    if (cmd === "start-handsfree") {
+      void startVoiceCapture("handsfree");
+    } else if (cmd === "stop") {
+      void finishVoiceCapture(false);
+    } else if (cmd === "undo") {
+      void performUndo();
+    }
+  }, [voiceCommand, clearVoiceCommand, startVoiceCapture, finishVoiceCapture, performUndo]);
+
+  // Auto-warn and auto-stop cap (60s for Push-to-Talk, 120s for Hands-Free)
   const recSec = Math.floor((recorderState.durationMillis ?? 0) / 1000);
   useEffect(() => {
-    if (!holdingVoice) return;
-    if (recSec >= WARN_HOLD_SECONDS && !warned50Ref.current) {
-      warned50Ref.current = true;
+    if (voiceMode === "idle") return;
+    const warnAt = voiceMode === "handsfree" ? WARN_HANDSFREE_SECONDS : WARN_PTT_SECONDS;
+    const maxAt = voiceMode === "handsfree" ? MAX_HANDSFREE_SECONDS : MAX_PTT_SECONDS;
+    if (recSec >= warnAt && !warnedCapRef.current) {
+      warnedCapRef.current = true;
       haptics.warning();
     }
-    if (recSec >= MAX_HOLD_SECONDS) {
-      void finishHoldRecording();
+    if (recSec >= maxAt) {
+      void finishVoiceCapture(false);
     }
-  }, [holdingVoice, recSec, finishHoldRecording]);
+  }, [voiceMode, recSec, finishVoiceCapture]);
 
-  const openVoiceSheet = useCallback(() => {
+  const handleSingleOrbTap = useCallback(() => {
+    lastTapUpAtRef.current = Date.now();
+    if (captureWantedRef.current === "handsfree") {
+      haptics.medium();
+      void finishVoiceCapture(false);
+      return;
+    }
+    if (sendingVoice) return;
     haptics.medium();
     setVoiceOpen(true);
-  }, [setVoiceOpen]);
+  }, [finishVoiceCapture, sendingVoice, setVoiceOpen]);
 
-  const orbTap = Gesture.Tap()
+  const handleDoubleOrbTap = useCallback(() => {
+    if (sendingVoice) return;
+    if (captureWantedRef.current === "handsfree") {
+      void finishVoiceCapture(false);
+      return;
+    }
+    void startVoiceCapture("handsfree");
+  }, [finishVoiceCapture, sendingVoice, startVoiceCapture]);
+
+  const handleHoldFinalize = useCallback(() => {
+    // Only Push-to-Talk stops on finger lift; Hands-Free stays locked open until tapped again.
+    if (captureWantedRef.current === "ptt") {
+      void finishVoiceCapture(false);
+    }
+  }, [finishVoiceCapture]);
+
+  const isHandsFree = voiceMode === "handsfree";
+
+  const orbDoubleTap = Gesture.Tap()
+    .numberOfTaps(2)
+    .maxDelay(280)
+    .enabled(!isHandsFree)
+    .onEnd(() => {
+      orbScale.value = withSpring(1, PRESS_SPRING);
+      runOnJS(handleDoubleOrbTap)();
+    });
+
+  const orbSingleTap = Gesture.Tap()
+    .numberOfTaps(1)
     .maxDuration(240)
     .onBegin(() => {
-      orbScale.value = withSpring(0.92, PRESS_SPRING);
+      orbScale.value = withSpring(0.93, PRESS_SPRING);
     })
     .onEnd(() => {
       orbScale.value = withSpring(1, PRESS_SPRING);
-      runOnJS(openVoiceSheet)();
+      runOnJS(handleSingleOrbTap)();
     })
     .onFinalize(() => {
       orbScale.value = withSpring(1, PRESS_SPRING);
     });
 
   const orbHold = Gesture.Pan()
-    .activateAfterLongPress(250)
+    .activateAfterLongPress(220)
+    .enabled(!isHandsFree)
     .onStart(() => {
-      orbScale.value = withSpring(1.12, PRESS_SPRING);
-      runOnJS(startHoldRecording)();
+      orbScale.value = withSpring(1.08, PRESS_SPRING);
+      runOnJS(startVoiceCapture)("ptt");
     })
     .onUpdate((e) => {
       runOnJS(updateHoldCancel)(e.translationX < CANCEL_SLIDE_PX);
     })
     .onFinalize(() => {
       orbScale.value = withSpring(1, PRESS_SPRING);
-      runOnJS(finishHoldRecording)();
+      runOnJS(handleHoldFinalize)();
     });
 
-  const orbGesture = Gesture.Exclusive(orbHold, orbTap);
+  // When Hands-Free is locked, single tap wins immediately with zero double-tap delay.
+  const orbGesture = isHandsFree
+    ? orbSingleTap
+    : Gesture.Exclusive(orbHold, orbDoubleTap, orbSingleTap);
 
   const indicatorStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: pillX.value }, { scale: pillScale.value }],
@@ -359,10 +597,11 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
     transform: [{ scale: orbScale.value }],
   }));
 
-  const auraStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: auraScale.value }],
-    opacity: auraOpacity.value,
-  }));
+  const orbPhase: OrbPhase = sendingVoice
+    ? "thinking"
+    : voiceMode !== "idle"
+      ? "listening"
+      : "idle";
 
   const shownIndex = hoverIndex ?? state.index;
   const useLiquidGlass = isLiquidGlassAvailable();
@@ -372,8 +611,8 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
       {!useLiquidGlass ? (
         <>
           <BlurView
-            intensity={mode === "dark" ? 68 : 75}
-            tint={mode === "dark" ? "dark" : "light"}
+            intensity={isDark ? 68 : 75}
+            tint={isDark ? "dark" : "light"}
             style={StyleSheet.absoluteFill}
           />
           <View
@@ -381,8 +620,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             style={[
               StyleSheet.absoluteFill,
               {
-                backgroundColor:
-                  mode === "dark" ? "rgba(24,24,26,0.52)" : "rgba(255,255,255,0.62)",
+                backgroundColor: isDark ? "rgba(24,24,26,0.56)" : "rgba(255,255,255,0.68)",
               },
             ]}
           />
@@ -391,8 +629,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             style={[
               styles.specularRim,
               {
-                borderTopColor:
-                  mode === "dark" ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.85)",
+                borderTopColor: isDark ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.85)",
               },
             ]}
           />
@@ -406,10 +643,8 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             styles.indicator,
             {
               width: slotWidth,
-              backgroundColor:
-                mode === "dark" ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.065)",
-              borderColor:
-                mode === "dark" ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.05)",
+              backgroundColor: isDark ? "rgba(255,255,255,0.11)" : "rgba(0,0,0,0.06)",
+              borderColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.045)",
             },
             indicatorStyle,
           ]}
@@ -447,34 +682,29 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
     </>
   );
 
-  const orbInnerContent = (
-    <>
-      {!useLiquidGlass ? (
-        <>
-          <BlurView
-            intensity={mode === "dark" ? 65 : 75}
-            tint={mode === "dark" ? "dark" : "light"}
-            style={StyleSheet.absoluteFill}
-          />
-          <View
-            pointerEvents="none"
-            style={[
-              StyleSheet.absoluteFill,
-              {
-                backgroundColor:
-                  mode === "dark" ? "rgba(24,24,28,0.5)" : "rgba(255,255,255,0.62)",
-              },
-            ]}
-          />
-        </>
-      ) : null}
-      {sendingVoice ? (
-        <ActivityIndicator size="small" color="#7DD3FC" />
-      ) : (
-        <OrbitOrbSvg size={42} />
-      )}
-    </>
+  const toastSummary = quickToast ? summarizeAssistantResult(quickToast) : null;
+  const toastHasTarget = Boolean(
+    quickToast && resolveResultOpenUrl(quickToast) !== "orbit://"
   );
+
+  const openToastTarget = () => {
+    if (!quickToast) return;
+    const firstReport = quickToast.actions.find(isReportAction);
+    if (firstReport && firstReport.type !== "report_deleted") {
+      setQuickToast(null);
+      router.push(`/report/${firstReport.reportId}`);
+      return;
+    }
+    const firstTask = quickToast.actions.find(
+      (a): a is Extract<typeof a, { taskId?: string }> => "taskId" in a && Boolean(a.taskId)
+    );
+    if (firstTask?.taskId) {
+      setQuickToast(null);
+      router.push(`/task/${firstTask.taskId}`);
+      return;
+    }
+    setQuickToast(null);
+  };
 
   const dockRowChildren = (
     <>
@@ -499,59 +729,40 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
         )}
       </GestureDetector>
 
-      {/* Floating Voice Orb: Tap to open sheet, Hold to talk immediately */}
+      {/* Original Green Orbit Orb: Hold for Push-to-Talk, Double-Tap for Hands-Free, Tap for Sheet */}
       <GestureDetector gesture={orbGesture}>
         <Animated.View
           accessible
           accessibilityRole="button"
-          accessibilityLabel="Orbit Voice Assistant. Tap to open, press and hold to talk."
+          accessibilityLabel={
+            isHandsFree
+              ? "Hands-free recording active. Tap to finish and send."
+              : "Orbit Voice Assistant. Hold to talk, double-tap for hands-free, or tap to open."
+          }
           style={[styles.orbWrap, orbAnimStyle]}
         >
-          <Animated.View
-            pointerEvents="none"
+          <View
             style={[
-              styles.orbAura,
-              {
-                backgroundColor: cancellingVoice ? theme.p1Urgent : "#4F7DFF",
-              },
-              auraStyle,
+              styles.orbShadow,
+              cancellingVoice && { shadowColor: theme.p1Urgent, shadowOpacity: 0.5 },
             ]}
-          />
-          {useLiquidGlass ? (
-            <GlassView
-              glassEffectStyle="regular"
-              colorScheme={mode}
-              isInteractive
-              tintColor={holdingVoice ? (cancellingVoice ? theme.p1Urgent : "#4F7DFF") : undefined}
-              style={[
-                styles.orbShell,
-                {
-                  borderColor: holdingVoice
-                    ? cancellingVoice
-                      ? theme.p1Urgent
-                      : "#7DD3FC"
-                    : "transparent",
-                },
-              ]}
-            >
-              {orbInnerContent}
-            </GlassView>
-          ) : (
+          >
+            <OrbitOrb phase={orbPhase} size={60} />
+          </View>
+
+          {isHandsFree ? (
             <View
               style={[
-                styles.orbShell,
+                styles.lockBadge,
                 {
-                  borderColor: holdingVoice
-                    ? cancellingVoice
-                      ? theme.p1Urgent
-                      : "#7DD3FC"
-                    : theme.borderStrong,
+                  backgroundColor: theme.bgSurface,
+                  borderColor: theme.borderStrong,
                 },
               ]}
             >
-              {orbInnerContent}
+              <Ionicons name="lock-closed" size={11} color={voiceGreen} />
             </View>
-          )}
+          ) : null}
         </Animated.View>
       </GestureDetector>
     </>
@@ -567,34 +778,56 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
         },
       ]}
     >
-      {/* Floating HUD while holding the Voice Orb or right after a quick voice command */}
-      {holdingVoice || sendingVoice ? (
+      {/* Original soft bottom green wave matching .voice-glow in voice.css */}
+      <VoiceGlow phase={orbPhase} level={micLevel} />
+
+      {/* Floating HUD while listening or processing */}
+      {voiceMode !== "idle" || sendingVoice ? (
         <View
           style={[
             styles.hudPill,
             {
               backgroundColor: cancellingVoice
                 ? "rgba(255,69,58,0.92)"
-                : mode === "dark"
-                  ? "rgba(28,28,32,0.94)"
-                  : "rgba(255,255,255,0.95)",
+                : isDark
+                  ? "rgba(30,30,30,0.94)"
+                  : "rgba(255,255,255,0.96)",
               borderColor: cancellingVoice ? theme.p1Urgent : theme.borderStrong,
             },
           ]}
         >
           {sendingVoice ? (
             <>
-              <ActivityIndicator size="small" color={theme.focusRing} />
+              <VoiceThinkBars dark={isDark} />
               <Text style={[styles.hudText, { color: theme.textPrimary }]}>
-                Orbit is working on that...
+                Working on it...
               </Text>
+            </>
+          ) : isHandsFree ? (
+            <>
+              <Ionicons name="lock-closed" size={13} color={voiceGreen} />
+              <Text style={[styles.hudTime, { color: theme.textPrimary }]}>
+                {formatMmSs(recSec)}
+              </Text>
+              <Text style={[styles.hudSub, { color: theme.textSecondary }]}>
+                Tap orb to finish
+              </Text>
+              <Pressable
+                onPress={() => {
+                  void finishVoiceCapture(true);
+                }}
+                hitSlop={10}
+                style={[styles.hudCancelBtn, { backgroundColor: theme.bgActive }]}
+              >
+                <Ionicons name="close" size={14} color={theme.textSecondary} />
+              </Pressable>
             </>
           ) : (
             <>
               <View
                 style={[
                   styles.recDot,
-                  { backgroundColor: cancellingVoice ? "#FFFFFF" : theme.p1Urgent },
+                  { backgroundColor: cancellingVoice ? "#FFFFFF" : voiceGreen },
                 ]}
               />
               <Text
@@ -605,30 +838,13 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
               >
                 {cancellingVoice
                   ? "Release to cancel"
-                  : `Listening ${formatMmSs(recSec)} · Slide left to cancel`}
+                  : `${formatMmSs(recSec)} · Slide left to cancel`}
               </Text>
             </>
           )}
         </View>
-      ) : quickToast ? (
-        <Pressable
-          onPress={() => {
-            const firstReport = quickToast.actions.find(isReportAction);
-            if (firstReport && firstReport.type !== "report_deleted") {
-              setQuickToast(null);
-              router.push(`/report/${firstReport.reportId}`);
-              return;
-            }
-            const firstTask = quickToast.actions.find(
-              (a): a is Extract<typeof a, { taskId?: string }> => "taskId" in a && Boolean(a.taskId)
-            );
-            if (firstTask?.taskId) {
-              setQuickToast(null);
-              router.push(`/task/${firstTask.taskId}`);
-              return;
-            }
-            setQuickToast(null);
-          }}
+      ) : quickToast && toastSummary ? (
+        <View
           style={[
             styles.toastCard,
             {
@@ -637,29 +853,55 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             },
           ]}
         >
-          <OrbitOrbSvg size={22} />
-          <Text numberOfLines={2} style={[styles.toastText, { color: theme.textPrimary }]}>
-            {quickToast.reply}
-          </Text>
-          {canUndoActions(quickToast.actions) ? (
-            <Pressable
-              disabled={undoingToast}
-              onPress={async () => {
-                setUndoingToast(true);
-                await undoAssistantActions(quickToast.actions).catch(() => {});
-                invalidateAll();
-                setUndoingToast(false);
-                setQuickToast(null);
-              }}
-              hitSlop={8}
-            >
-              <Text style={[styles.undoBtn, { color: theme.focusRing }]}>Undo</Text>
+          <View style={styles.toastTop}>
+            <View style={[styles.toastCheck, { backgroundColor: voiceGreenTint }]}>
+              <Ionicons name="checkmark" size={17} color={voiceGreen} />
+            </View>
+            <View style={styles.toastBody}>
+              <Text numberOfLines={2} style={[styles.toastTitle, { color: theme.textPrimary }]}>
+                {toastSummary.badge !== "Orbit" && toastSummary.badge !== "Done"
+                  ? `${toastSummary.badge} · ${toastSummary.headline}`
+                  : toastSummary.headline}
+              </Text>
+              {toastSummary.subtitle ? (
+                <Text numberOfLines={1} style={[styles.toastSub, { color: theme.textSecondary }]}>
+                  {toastSummary.subtitle}
+                </Text>
+              ) : null}
+            </View>
+            <Pressable onPress={() => setQuickToast(null)} hitSlop={8}>
+              <Ionicons name="close" size={16} color={theme.textTertiary} />
             </Pressable>
+          </View>
+
+          {toastHasTarget || canUndoActions(quickToast.actions) ? (
+            <View style={styles.toastActions}>
+              {toastHasTarget ? (
+                <Pressable
+                  onPress={openToastTarget}
+                  style={[styles.toastBtn, { backgroundColor: theme.textPrimary }]}
+                >
+                  <Text style={[styles.toastBtnText, { color: theme.bgCanvas }]}>Open</Text>
+                  <Ionicons name="arrow-up-outline" size={13} color={theme.bgCanvas} style={styles.openArrow} />
+                </Pressable>
+              ) : null}
+              {canUndoActions(quickToast.actions) ? (
+                <Pressable
+                  disabled={undoingToast}
+                  onPress={() => {
+                    void performUndo(quickToast.actions);
+                  }}
+                  style={[styles.toastBtn, { backgroundColor: theme.bgActive }]}
+                >
+                  <Ionicons name="arrow-undo-outline" size={13} color={theme.textPrimary} />
+                  <Text style={[styles.toastBtnText, { color: theme.textPrimary }]}>
+                    {undoingToast ? "Undoing..." : "Undo"}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           ) : null}
-          <Pressable onPress={() => setQuickToast(null)} hitSlop={8}>
-            <Ionicons name="close" size={16} color={theme.textSecondary} />
-          </Pressable>
-        </Pressable>
+        </View>
       ) : null}
 
       {useLiquidGlass ? (
@@ -692,16 +934,16 @@ const styles = StyleSheet.create({
   },
   pillOuter: {
     flex: 1,
-    height: 62,
+    height: 60,
     borderRadius: RADII.pill,
     borderWidth: 1,
     overflow: "hidden",
     justifyContent: "center",
     shadowColor: "#000",
-    shadowOpacity: 0.34,
-    shadowRadius: 20,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 12,
+    shadowOpacity: 0.24,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 10,
   },
   specularRim: {
     position: "absolute",
@@ -742,77 +984,132 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   orbWrap: {
-    width: 62,
-    height: 62,
+    width: 60,
+    height: 60,
     alignItems: "center",
     justifyContent: "center",
   },
-  orbAura: {
+  orbShadow: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#497E0D",
+    shadowOpacity: 0.34,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 10,
+  },
+  lockBadge: {
     position: "absolute",
-    width: 62,
-    height: 62,
-    borderRadius: 31,
-  },
-  orbShell: {
-    width: 62,
-    height: 62,
-    borderRadius: 31,
+    top: -3,
+    right: -3,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     borderWidth: 1,
-    overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
-    shadowColor: "#4F7DFF",
-    shadowOpacity: 0.38,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 12,
+    shadowColor: "#000",
+    shadowOpacity: 0.16,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
   },
   hudPill: {
-    alignSelf: "center",
+    alignSelf: "flex-end",
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 9,
     paddingHorizontal: 14,
-    height: 36,
+    height: 40,
     borderRadius: RADII.pill,
     borderWidth: 1,
     shadowColor: "#000",
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.18,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 5 },
   },
   recDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 4.5,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
   hudText: {
     fontSize: 13,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
-  toastCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 13,
-    paddingVertical: 10,
-    borderRadius: 16,
-    borderWidth: 1,
-    shadowColor: "#000",
-    shadowOpacity: 0.35,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
+  hudTime: {
+    fontSize: 13.5,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
   },
-  toastText: {
-    flex: 1,
-    fontSize: 13,
-    lineHeight: 18,
+  hudSub: {
+    fontSize: 12.5,
     fontWeight: "500",
   },
-  undoBtn: {
-    fontSize: 13,
-    fontWeight: "700",
-    paddingHorizontal: 4,
+  hudCancelBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  toastCard: {
+    padding: 13,
+    borderRadius: 18,
+    borderWidth: 1,
+    gap: 11,
+    shadowColor: "#000",
+    shadowOpacity: 0.22,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+  },
+  toastTop: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 11,
+  },
+  toastCheck: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  toastBody: {
+    flex: 1,
+    gap: 2,
+  },
+  toastTitle: {
+    fontSize: 14,
+    lineHeight: 18,
+    fontWeight: "600",
+    letterSpacing: -0.15,
+  },
+  toastSub: {
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  toastActions: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  toastBtn: {
+    flex: 1,
+    height: 36,
+    borderRadius: RADII.pill,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+  },
+  toastBtnText: {
+    fontSize: 13.5,
+    fontWeight: "600",
+  },
+  openArrow: {
+    transform: [{ rotate: "45deg" }],
   },
 });

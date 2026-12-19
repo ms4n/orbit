@@ -21,6 +21,11 @@ import { useOrbitQuickActions } from "../src/lib/quickActions";
 import { WorkspaceProvider } from "../src/lib/workspaceContext";
 import { ThemeProvider, useOrbitTheme } from "../src/theme/ThemeProvider";
 import { syncOrbitTodayWidget } from "../src/widgets/OrbitTodayWidget";
+import { syncOrbitVoiceWidget } from "../src/widgets/OrbitVoiceWidget";
+import {
+  INITIAL_VOICE_WIDGET_PROPS,
+  loadLastVoiceActionState,
+} from "../src/widgets/voiceWidgetTypes";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -55,6 +60,20 @@ function RootNavigator() {
     if (!token) return;
     syncOrbitTodayWidget(bootstrap, reportsData, user?.email);
   }, [token, bootstrap, reportsData, user?.email]);
+
+  // Hydrate Quick-Voice Home Screen widget with the last confirmed action on boot.
+  useEffect(() => {
+    if (!token) return;
+    loadLastVoiceActionState()
+      .then((saved) => {
+        syncOrbitVoiceWidget({
+          ...INITIAL_VOICE_WIDGET_PROPS,
+          lastAction: saved?.summary || INITIAL_VOICE_WIDGET_PROPS.lastAction,
+          openUrl: saved?.openUrl || INITIAL_VOICE_WIDGET_PROPS.openUrl,
+        });
+      })
+      .catch(() => {});
+  }, [token]);
 
   // Handle cold-start notification taps (when app was terminated) as well as foreground taps.
   useEffect(() => {
@@ -106,6 +125,7 @@ function RootNavigator() {
         }}
       >
         <Stack.Screen name="(tabs)" options={{ animation: "fade" }} />
+        <Stack.Screen name="voice" options={{ animation: "none" }} />
         <Stack.Screen name="sign-in" options={{ animation: "fade", gestureEnabled: false }} />
         <Stack.Screen name="report/[id]" />
         <Stack.Screen name="project/[id]" />

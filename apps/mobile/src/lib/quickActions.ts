@@ -40,7 +40,7 @@ export function registerOrbitQuickActions(): void {
 }
 
 export function useOrbitQuickActions(enabled: boolean): void {
-  const { setVoiceOpen, setQuickCaptureOpen, openNewReport, setSearchOpen } = useWorkspace();
+  const { triggerVoiceCommand, setQuickCaptureOpen, openNewReport, setSearchOpen } = useWorkspace();
 
   useEffect(() => {
     if (enabled) registerOrbitQuickActions();
@@ -51,7 +51,7 @@ export function useOrbitQuickActions(enabled: boolean): void {
     haptics.light();
     switch (action.id as OrbitQuickActionId) {
       case "voice":
-        setVoiceOpen(true);
+        triggerVoiceCommand("start-handsfree");
         break;
       case "quick-capture":
         setQuickCaptureOpen(true);

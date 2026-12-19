@@ -12,6 +12,13 @@ export interface VoiceDraftPrefill {
   attachments?: AssistantAttachment[];
 }
 
+export type QuickVoiceCommandType = "start-handsfree" | "stop" | "undo";
+
+export interface QuickVoiceCommand {
+  type: QuickVoiceCommandType;
+  seq: number;
+}
+
 export interface QuickCaptureDraftPrefill {
   text?: string;
   notes?: string;
@@ -50,6 +57,9 @@ interface WorkspaceContextValue {
   setVoiceOpen: (open: boolean) => void;
   openVoiceWithDraft: (draft: VoiceDraftPrefill) => void;
   clearVoiceDraft: () => void;
+  voiceCommand: QuickVoiceCommand | null;
+  triggerVoiceCommand: (type: QuickVoiceCommandType) => void;
+  clearVoiceCommand: () => void;
   quickCaptureOpen: boolean;
   quickCaptureDraft: QuickCaptureDraftPrefill | null;
   setQuickCaptureOpen: (open: boolean) => void;
@@ -77,6 +87,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [voiceDraft, setVoiceDraft] = useState<VoiceDraftPrefill | null>(null);
+  const [voiceCommand, setVoiceCommand] = useState<QuickVoiceCommand | null>(null);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [quickCaptureDraft, setQuickCaptureDraft] = useState<QuickCaptureDraftPrefill | null>(null);
   const [newReportOpen, setNewReportOpen] = useState(false);
@@ -123,6 +134,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const clearVoiceDraft = useCallback(() => setVoiceDraft(null), []);
 
+  const triggerVoiceCommand = useCallback((type: QuickVoiceCommandType) => {
+    setVoiceCommand((prev) => ({ type, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  const clearVoiceCommand = useCallback(() => setVoiceCommand(null), []);
+
   const openQuickCaptureWithDraft = useCallback((draft: QuickCaptureDraftPrefill) => {
     setQuickCaptureDraft(draft);
     setQuickCaptureOpen(true);
@@ -162,6 +179,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setVoiceOpen,
       openVoiceWithDraft,
       clearVoiceDraft,
+      voiceCommand,
+      triggerVoiceCommand,
+      clearVoiceCommand,
       quickCaptureOpen,
       quickCaptureDraft,
       setQuickCaptureOpen,
@@ -189,6 +209,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       voiceDraft,
       openVoiceWithDraft,
       clearVoiceDraft,
+      voiceCommand,
+      triggerVoiceCommand,
+      clearVoiceCommand,
       quickCaptureOpen,
       quickCaptureDraft,
       openQuickCaptureWithDraft,

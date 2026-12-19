@@ -318,32 +318,8 @@ export function ProjectsDockIcon({ active, size = 24 }: DockIconProps) {
   );
 }
 
-export function OrbitOrbSvg({ size = 34 }: { size?: number }) {
-  const id = `orb-${useId().replace(/:/g, "")}`;
-  return (
-    <Svg width={size} height={size} viewBox="0 0 64 64" fill="none">
-      <Defs>
-        <RadialGradient id={`${id}-base`} cx="35%" cy="28%" r="72%">
-          <Stop offset="0%" stopColor="#9CD8FF" />
-          <Stop offset="38%" stopColor="#4F7DFF" />
-          <Stop offset="72%" stopColor="#7C4DFF" />
-          <Stop offset="100%" stopColor="#261855" />
-        </RadialGradient>
-        <RadialGradient id={`${id}-glow`} cx="68%" cy="72%" r="55%">
-          <Stop offset="0%" stopColor="#4CE0D2" stopOpacity={0.85} />
-          <Stop offset="60%" stopColor="#4CE0D2" stopOpacity={0.15} />
-          <Stop offset="100%" stopColor="#4CE0D2" stopOpacity={0} />
-        </RadialGradient>
-        <LinearGradient id={`${id}-rim`} x1="0" y1="0" x2="1" y2="1">
-          <Stop offset="0%" stopColor="#FFFFFF" stopOpacity={0.75} />
-          <Stop offset="55%" stopColor="#FFFFFF" stopOpacity={0.08} />
-          <Stop offset="100%" stopColor="#7DD3FC" stopOpacity={0.35} />
-        </LinearGradient>
-      </Defs>
-      <Circle cx={32} cy={32} r={28} fill={`url(#${id}-base)`} />
-      <Circle cx={32} cy={32} r={28} fill={`url(#${id}-glow)`} />
-      <Circle cx={24} cy={22} r={10} fill="#FFFFFF" fillOpacity={0.24} />
-      <Circle cx={32} cy={32} r={27.2} stroke={`url(#${id}-rim)`} strokeWidth={1.6} />
-    </Svg>
-  );
+import { OrbitOrb, type OrbPhase } from "./OrbitOrb";
+
+export function OrbitOrbSvg({ size = 34, phase = "idle" }: { size?: number; phase?: OrbPhase }) {
+  return <OrbitOrb size={size} phase={phase} />;
 }

@@ -1,8 +1,16 @@
 import React from "react";
 import { Platform } from "react-native";
-import { createWidget } from "expo-widgets";
+import { createWidget, type WidgetEnvironment } from "expo-widgets";
 import { HStack, Spacer, Text, VStack } from "@expo/ui/swift-ui";
-import { bold, font, foregroundStyle, padding } from "@expo/ui/swift-ui/modifiers";
+import {
+  bold,
+  containerBackground,
+  font,
+  foregroundStyle,
+  lineLimit,
+  padding,
+  widgetURL,
+} from "@expo/ui/swift-ui/modifiers";
 import { getLocalToday, type BootstrapPayload, type ReportsPayload } from "@orbit/shared";
 
 export interface OrbitWidgetItem {
@@ -26,34 +34,48 @@ const INITIAL_PROPS: OrbitTodayWidgetProps = {
 
 export const OrbitTodayWidget = createWidget<OrbitTodayWidgetProps>(
   "OrbitTodayWidget",
-  (props) => {
+  (props, environment: WidgetEnvironment) => {
     "widget";
 
+    const isDark = environment.colorScheme !== "light";
+    const bgSurface = isDark ? "#1E1E1E" : "#FFFFFF";
+    const textPrimary = isDark ? "#EDEDED" : "#1D1D1F";
+    const textSecondary = isDark ? "#8E8E93" : "#86868B";
+    const textTertiary = isDark ? "#5E5E62" : "#AEAEB2";
+    const greenText = isDark ? "#B5E668" : "#44790C";
     const topItems = (props.items ?? []).slice(0, 3);
 
     return (
-      <VStack alignment="leading" spacing={6} modifiers={[padding({ all: 12 })]}>
+      <VStack
+        alignment="leading"
+        spacing={6}
+        modifiers={[
+          padding({ all: 13 }),
+          containerBackground(bgSurface, "widget"),
+          widgetURL("orbit://"),
+        ]}
+      >
         <HStack spacing={6}>
-          <Text modifiers={[font({ size: 13 }), bold(), foregroundStyle("#0A84FF")]}>
+          <Text modifiers={[font({ size: 13 }), bold(), foregroundStyle(greenText)]}>
             Orbit
           </Text>
           <Spacer />
-          <Text modifiers={[font({ size: 11 }), foregroundStyle("#8E8E93")]}>
+          <Text modifiers={[font({ size: 11 }), foregroundStyle(textSecondary)]}>
             {props.todayCount} today · {props.assignedCount} team
           </Text>
         </HStack>
 
         {topItems.length === 0 ? (
-          <Text modifiers={[font({ size: 13 }), foregroundStyle("#30D158")]}>
+          <Text modifiers={[font({ size: 13 }), foregroundStyle(greenText)]}>
             All clear for today
           </Text>
         ) : (
           topItems.map((item, idx) => (
             <HStack key={`${idx}-${item.badge}`} spacing={6}>
-              <Text modifiers={[font({ size: 11 }), bold(), foregroundStyle("#8E8E93")]}>
+              <Text modifiers={[font({ size: 11 }), bold(), foregroundStyle(textSecondary)]}>
                 {item.badge}
               </Text>
-              <Text modifiers={[font({ size: 13 }), foregroundStyle("#EDEDED")]}>
+              <Text modifiers={[font({ size: 13 }), foregroundStyle(textPrimary), lineLimit(1)]}>
                 {item.title}
               </Text>
             </HStack>
@@ -61,7 +83,7 @@ export const OrbitTodayWidget = createWidget<OrbitTodayWidgetProps>(
         )}
 
         <Spacer />
-        <Text modifiers={[font({ size: 10 }), foregroundStyle("#5E5E62")]}>
+        <Text modifiers={[font({ size: 10 }), foregroundStyle(textTertiary)]}>
           Updated {props.updatedLabel}
         </Text>
       </VStack>
