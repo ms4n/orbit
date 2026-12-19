@@ -86,7 +86,7 @@ attachmentRoutes.get("/:id/:name", async (c) => {
     "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${name.replace(/"/g, "")}"`,
     "Cache-Control": "private, max-age=86400",
     // The same URL answers differently per signed-in account.
-    Vary: "Cookie",
+    Vary: "Cookie, X-Orbit-Session",
     "X-Content-Type-Options": "nosniff",
     // Files are user content served from the app's origin: never let them run script.
     "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'",

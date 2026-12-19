@@ -13,22 +13,51 @@ const NONCE = /^[0-9a-f]{32}$/;
 export const isProof = (s: unknown): s is string => typeof s === "string" && HEX.test(s);
 
 export interface DesktopFlow {
+  kind: "desktop";
   port: number;
   nonce: string;
   challenge: string;
 }
+
+export interface MobileFlow {
+  kind: "mobile";
+  nonce: string;
+  challenge: string;
+}
+
+export type NativeFlow = DesktopFlow | MobileFlow;
+
+export const MOBILE_CALLBACK_URL = "orbit://auth/callback";
 
 // Don't accept arbitrary redirect URLs. Include these fields in the OAuth
 // state so they are verified by the existing same-browser state cookie.
 export function desktopFlow(port: string, nonce: string, challenge: string): DesktopFlow | null {
   if (!/^\d{4,5}$/.test(port) || +port < 1024 || +port > 65535) return null;
   if (!NONCE.test(nonce) || !isProof(challenge)) return null;
-  return { port: +port, nonce, challenge };
+  return { kind: "desktop", port: +port, nonce, challenge };
 }
 
-export function desktopFromState(state: string): DesktopFlow | null {
-  const [, tag, port, nonce, challenge] = state.split(".");
-  return tag === "native" ? desktopFlow(port ?? "", nonce ?? "", challenge ?? "") : null;
+export function mobileFlow(nonce: string, challenge: string): MobileFlow | null {
+  if (!NONCE.test(nonce) || !isProof(challenge)) return null;
+  return { kind: "mobile", nonce, challenge };
+}
+
+export function desktopFromState(state: string): NativeFlow | null {
+  const [, tag, a, b, c] = state.split(".");
+  if (tag === "native") return desktopFlow(a ?? "", b ?? "", c ?? "");
+  if (tag === "mobile") return mobileFlow(a ?? "", b ?? "");
+  return null;
+}
+
+export function nativeCancelUrl(flow: NativeFlow): string {
+  const base = flow.kind === "mobile" ? MOBILE_CALLBACK_URL : `http://127.0.0.1:${flow.port}/orbit/callback`;
+  return `${base}?state=${flow.nonce}&error=cancelled`;
+}
+
+export function nativeRetryHref(flow: NativeFlow): string {
+  return flow.kind === "mobile"
+    ? `/auth/google?mobile=1&nonce=${flow.nonce}&challenge=${flow.challenge}`
+    : `/auth/google?desktop_port=${flow.port}&nonce=${flow.nonce}&challenge=${flow.challenge}`;
 }
 
 async function digest(value: string): Promise<string> {
@@ -36,7 +65,7 @@ async function digest(value: string): Promise<string> {
   return Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, "0")).join("");
 }
 
-export async function desktopCallback(db: Db, flow: DesktopFlow, user: SessionUser): Promise<string> {
+export async function desktopCallback(db: Db, flow: NativeFlow, user: SessionUser): Promise<string> {
   const code = (crypto.randomUUID() + crypto.randomUUID()).replace(/-/g, "");
   const codeHash = await digest(code);
   const now = Date.now();
@@ -49,7 +78,8 @@ export async function desktopCallback(db: Db, flow: DesktopFlow, user: SessionUs
       expiresAt: now + 90_000,
     });
   });
-  return `http://127.0.0.1:${flow.port}/orbit/callback?state=${flow.nonce}&code=${code}`;
+  const base = flow.kind === "mobile" ? MOBILE_CALLBACK_URL : `http://127.0.0.1:${flow.port}/orbit/callback`;
+  return `${base}?state=${flow.nonce}&code=${code}`;
 }
 
 export async function redeemDesktopCode(db: Db, code: string, verifier: string): Promise<SessionUser | null> {

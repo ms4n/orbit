@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AuthConfig } from "@orbit/shared";
-import { isAllowedEmail } from "../accounts";
+import { devBypassAccounts, isAllowedEmail, isDevBypass } from "../accounts";
 import { desktopLoginCodes } from "../db/schema";
 import type { AppBindings, SessionUser } from "../env";
 import {
@@ -11,15 +11,26 @@ import {
   allowedOnly,
   clearSessionCookie,
   consumeOAuthStateCookie,
+  hasSessionHeader,
   readSession,
   requireAuth,
   setOAuthStateCookie,
   signIn,
+  signSessionToken,
   writeSession,
   type Session,
 } from "../middleware/auth";
-import { desktopCallback, desktopFlow, desktopFromState, isProof, redeemDesktopCode } from "./desktop-login";
-import { requireSameOrigin } from "../middleware/origin";
+import {
+  desktopCallback,
+  desktopFlow,
+  desktopFromState,
+  isProof,
+  mobileFlow,
+  nativeCancelUrl,
+  nativeRetryHref,
+  redeemDesktopCode,
+} from "./desktop-login";
+import { isSameOriginRequest, requireSameOrigin } from "../middleware/origin";
 import { passkeyLoginRoutes } from "./passkeys";
 
 export const authRoutes = new Hono<AppBindings>();
@@ -69,12 +80,17 @@ authRoutes.route("/passkey", passkeyLoginRoutes);
 authRoutes.get("/google", (c) => {
   let state: string = crypto.randomUUID();
   const port = c.req.query("desktop_port");
+  const mobile = c.req.query("mobile");
   if (port !== undefined) {
     const flow = desktopFlow(port, c.req.query("nonce") ?? "", c.req.query("challenge") ?? "");
     if (!flow) return c.json({ error: "Invalid desktop sign-in." }, 400);
     state += `.native.${flow.port}.${flow.nonce}.${flow.challenge}`;
+  } else if (mobile === "1") {
+    const flow = mobileFlow(c.req.query("nonce") ?? "", c.req.query("challenge") ?? "");
+    if (!flow) return c.json({ error: "Invalid mobile sign-in." }, 400);
+    state += `.mobile.${flow.nonce}.${flow.challenge}`;
   }
-  setOAuthStateCookie(c, state, port === undefined && c.req.query("add") === "1");
+  setOAuthStateCookie(c, state, port === undefined && mobile !== "1" && c.req.query("add") === "1");
 
   const redirectUri = `${c.env.APP_URL}/auth/callback`;
   const params = new URLSearchParams({
@@ -98,16 +114,14 @@ authRoutes.get("/callback", async (c) => {
   if (flow && c.req.query("error") === "access_denied") {
     c.header("Cache-Control", "no-store");
     c.header("Referrer-Policy", "no-referrer");
-    return c.redirect(`http://127.0.0.1:${flow.port}/orbit/callback?state=${flow.nonce}&error=cancelled`);
+    return c.redirect(nativeCancelUrl(flow));
   }
 
   if (!code || !state || !expected || state !== expected.state) {
     return c.html(authErrorPage("Sign-in expired", "That sign-in took too long or was opened twice. Please try again."), 400);
   }
   const adding = expected.add;
-  const retryHref = flow
-    ? `/auth/google?desktop_port=${flow.port}&nonce=${flow.nonce}&challenge=${flow.challenge}`
-    : adding ? "/auth/google?add=1" : "/auth/google";
+  const retryHref = flow ? nativeRetryHref(flow) : adding ? "/auth/google?add=1" : "/auth/google";
 
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -220,10 +234,48 @@ authRoutes.post("/desktop", requireSameOrigin, async (c) => {
   return c.json({ ok: true, ...sessionBody(next) });
 });
 
-/** Makes another account that is already signed in on this browser the active one. */
+/** Mobile client capability check (same PKCE table as desktop, deep-link callback). */
+authRoutes.get("/mobile", async (c) => {
+  c.header("Cache-Control", "no-store");
+  try {
+    await c.env.DB.select({ ok: sql<number>`1` }).from(desktopLoginCodes).limit(1);
+    return c.json({ protocol: 1, scheme: "orbit", devBypass: isDevBypass(c.env) });
+  } catch {
+    return c.json({ error: "Mobile sign-in unavailable." }, 503);
+  }
+});
+
+/** Exchanges the one-time mobile PKCE code for a signed X-Orbit-Session token. */
+authRoutes.post("/mobile", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const body = await c.req.json<{ code?: unknown; verifier?: unknown }>().catch(() => null);
+  if (!isProof(body?.code) || !isProof(body?.verifier)) return c.json({ error: "Invalid mobile sign-in." }, 400);
+  const user = await redeemDesktopCode(c.env.DB, body.code, body.verifier);
+  if (!user || !isAllowedEmail(c.env, user.email)) return c.json({ error: "Sign-in expired. Try again." }, 401);
+  const existing = hasSessionHeader(c) ? await readSession(c) : null;
+  const others = (existing ? allowedOnly(c, existing)?.accounts ?? [] : []).filter((a) => a.email !== user.email);
+  if (others.length >= MAX_ACCOUNTS) return c.json({ error: "Sign out of one account before adding another." }, 400);
+  const next: Session = { accounts: [...others, user], active: user.email };
+  const token = await signSessionToken(next, c.env.SESSION_SECRET);
+  return c.json({ ok: true, token, ...sessionBody(next) });
+});
+
+/** Local-only dev bypass sign-in for Expo simulators without Google OAuth credentials. */
+authRoutes.post("/mobile/dev", async (c) => {
+  c.header("Cache-Control", "no-store");
+  if (!isDevBypass(c.env)) return c.json({ error: "Not found" }, 404);
+  const accounts = devBypassAccounts(c.env);
+  const next: Session = { accounts, active: accounts[0]!.email };
+  const token = await signSessionToken(next, c.env.SESSION_SECRET);
+  return c.json({ ok: true, token, ...sessionBody(next) });
+});
+
+/** Makes another account that is already signed in on this browser/device the active one. */
 const switchSchema = z.object({ email: z.string().trim().min(3).max(320) });
 
-authRoutes.post("/switch", requireSameOrigin, async (c) => {
+authRoutes.post("/switch", async (c) => {
+  const viaHeader = hasSessionHeader(c);
+  if (!viaHeader && !isSameOriginRequest(c)) return c.json({ error: "Forbidden origin" }, 403);
   const parsed = switchSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "Send the email of the account to switch to." }, 400);
   const email = parsed.data.email.toLowerCase();
@@ -231,23 +283,25 @@ authRoutes.post("/switch", requireSameOrigin, async (c) => {
   const session = await readSession(c);
   if (!session) return c.json({ error: "Unauthorized" }, 401);
   const allowed = allowedOnly(c, session);
-  // Only an account in this signed cookie that is still allowed: anything else is refused.
+  // Only an account in this signed session that is still allowed: anything else is refused.
   if (!allowed || !allowed.accounts.some((a) => a.email === email)) {
-    if (!allowed) clearSessionCookie(c);
-    else if (allowed.accounts.length !== session.accounts.length) await writeSession(c, allowed);
-    return c.json({ error: "That account isn't signed in on this browser." }, 403);
+    if (!allowed && !viaHeader) clearSessionCookie(c);
+    else if (allowed && allowed.accounts.length !== session.accounts.length) await writeSession(c, allowed);
+    return c.json({ error: "That account isn't signed in on this device." }, 403);
   }
 
   const next: Session = { accounts: allowed.accounts, active: email };
-  await writeSession(c, next);
-  return c.json({ ok: true, ...sessionBody(next) });
+  const token = await writeSession(c, next);
+  return c.json({ ok: true, ...(viaHeader ? { token } : {}), ...sessionBody(next) });
 });
 
 /**
  * Signs out of the active account; the next signed-in account (if any)
  * becomes active. `{ "all": true }` (or ?all=1) signs out of every account.
  */
-authRoutes.post("/logout", requireSameOrigin, async (c) => {
+authRoutes.post("/logout", async (c) => {
+  const viaHeader = hasSessionHeader(c);
+  if (!viaHeader && !isSameOriginRequest(c)) return c.json({ error: "Forbidden origin" }, 403);
   const body = (await c.req.json().catch(() => null)) as { all?: unknown } | null;
   const all = body?.all === true || c.req.query("all") === "1";
   const session = await readSession(c);
@@ -255,20 +309,20 @@ authRoutes.post("/logout", requireSameOrigin, async (c) => {
 
   // The active account was already dropped (taken off the allowlist): that is the sign-out.
   if (!all && session && allowed && allowed.active !== session.active) {
-    await writeSession(c, allowed);
-    return c.json({ ok: true, ...sessionBody(allowed) });
+    const token = await writeSession(c, allowed);
+    return c.json({ ok: true, ...(viaHeader ? { token } : {}), ...sessionBody(allowed) });
   }
 
   if (all || !allowed || allowed.accounts.length <= 1) {
-    clearSessionCookie(c);
-    return c.json({ ok: true, user: null, accounts: [] });
+    if (!viaHeader) clearSessionCookie(c);
+    return c.json({ ok: true, ...(viaHeader ? { token: null } : {}), user: null, accounts: [] });
   }
 
   const index = allowed.accounts.findIndex((a) => a.email === allowed.active);
   const accounts = allowed.accounts.filter((a) => a.email !== allowed.active);
   const next: Session = { accounts, active: accounts[index % accounts.length]!.email };
-  await writeSession(c, next);
-  return c.json({ ok: true, ...sessionBody(next) });
+  const token = await writeSession(c, next);
+  return c.json({ ok: true, ...(viaHeader ? { token } : {}), ...sessionBody(next) });
 });
 
 /** The active account and every account signed in on this browser (no secrets). */
