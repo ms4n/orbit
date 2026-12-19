@@ -5,6 +5,7 @@
   "packageManager": "pnpm@9.15.0",
   "scripts": {
     "dev": "pnpm --parallel --filter @orbit/worker --filter @orbit/web dev",
+    "dev:mobile": "pnpm --filter @orbit/mobile start",
     "dev:native": "node apps/desktop-gpui/dev.mjs",
     "dev:web": "pnpm --filter @orbit/web dev",
     "dev:worker": "pnpm --filter @orbit/worker dev",

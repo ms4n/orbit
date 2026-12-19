@@ -16,6 +16,14 @@ const SLIDING_RENEWAL_THRESHOLD_SECONDS = 7 * 24 * 60 * 60; // Refresh if older 
 export const MAX_ACCOUNTS = 5;
 /** Sent by the web app with the account it is showing; a mismatch is refused (see requireAuth). */
 export const ACCOUNT_HEADER = "X-Orbit-Account";
+/** Sent by native mobile clients instead of the httpOnly browser cookie (never collides with Bearer API tokens). */
+export const SESSION_HEADER = "X-Orbit-Session";
+/** Returned when a header-authenticated session is renewed or switched. */
+export const SESSION_RENEW_HEADER = "X-Orbit-Session-Renew";
+
+export function hasSessionHeader(c: Context<AppBindings>): boolean {
+  return Boolean(c.req.header(SESSION_HEADER)?.trim());
+}
 
 /**
  * A browser's sign-in: every account signed in here, and which one is active.
@@ -136,9 +144,13 @@ function isSecureOrigin(c: Context<AppBindings>): boolean {
   return c.env.APP_URL.startsWith("https://");
 }
 
-/** Writes the session cookie (fresh iat/exp). */
-export async function writeSession(c: Context<AppBindings>, session: Session) {
+/** Writes the session cookie (or returns a renewal header for mobile X-Orbit-Session clients). */
+export async function writeSession(c: Context<AppBindings>, session: Session): Promise<string> {
   const token = await signSessionToken(session, c.env.SESSION_SECRET);
+  if (hasSessionHeader(c)) {
+    c.header(SESSION_RENEW_HEADER, token);
+    return token;
+  }
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
     secure: isSecureOrigin(c),
@@ -146,10 +158,13 @@ export async function writeSession(c: Context<AppBindings>, session: Session) {
     path: "/",
     maxAge: SESSION_TTL_SECONDS,
   });
+  return token;
 }
 
-/** The verified session from the cookie, or null. Does not check the allowlist. */
+/** The verified session from X-Orbit-Session or the browser cookie, or null. Does not check the allowlist. */
 export async function readSession(c: Context<AppBindings>): Promise<(Session & { iat: number }) | null> {
+  const headerToken = c.req.header(SESSION_HEADER)?.trim();
+  if (headerToken) return verifySessionToken(headerToken, c.env.SESSION_SECRET);
   const raw = getCookie(c, SESSION_COOKIE);
   if (!raw) return null;
   return verifySessionToken(raw, c.env.SESSION_SECRET);
@@ -232,20 +247,24 @@ export function consumeOAuthStateCookie(c: Context<AppBindings>): { state: strin
  * through here and are unaffected.
  */
 export const requireAuth = createMiddleware<AppBindings>(async (c, next) => {
-  if (isUnsafeMethod(c.req.method) && !isSameOriginRequest(c)) {
+  const viaHeader = hasSessionHeader(c);
+  if (!viaHeader && isUnsafeMethod(c.req.method) && !isSameOriginRequest(c)) {
     return c.json({ error: "Forbidden origin" }, 403);
   }
 
   let session: (Session & { iat?: number }) | null = await readSession(c);
 
   // Local dev without Google: sign this browser in to two fake accounts.
-  if (!session && isDevBypass(c.env)) {
+  if (!session && !viaHeader && isDevBypass(c.env)) {
     const accounts = devBypassAccounts(c.env);
     session = { accounts, active: accounts[0]!.email };
     await writeSession(c, session);
   }
 
   if (!session) {
+    if (viaHeader) {
+      return c.json({ error: "Session expired" }, 401);
+    }
     if (getCookie(c, SESSION_COOKIE)) {
       clearSessionCookie(c);
       return c.json({ error: "Session expired" }, 401);
@@ -255,7 +274,7 @@ export const requireAuth = createMiddleware<AppBindings>(async (c, next) => {
 
   const allowed = allowedOnly(c, session);
   if (!allowed) {
-    clearSessionCookie(c);
+    if (!viaHeader) clearSessionCookie(c);
     return c.json({ error: "Forbidden: account not allowlisted" }, 403);
   }
   if (allowed.active !== session.active || allowed.accounts.length !== session.accounts.length) {

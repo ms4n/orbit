@@ -12,6 +12,9 @@ dist/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 apps/desktop-gpui/target/
+.expo/
+apps/mobile/ios/
+apps/mobile/android/
 *.tsbuildinfo
 dev-dist/
 
