@@ -22,6 +22,7 @@ const config: ExpoConfig = {
   ios: {
     supportsTablet: true,
     bundleIdentifier: bundleId,
+    appleTeamId: process.env.EXPO_APPLE_TEAM_ID ?? "28769G39KF",
     entitlements: {
       "com.apple.security.application-groups": [appGroupId],
     },
@@ -51,6 +52,8 @@ const config: ExpoConfig = {
     ],
   },
   plugins: [
+    // Must stay first: its Xcode changes run after every other plugin's.
+    "./plugins/withXcodeTargetFixes",
     "expo-router",
     "expo-asset",
     "expo-font",
