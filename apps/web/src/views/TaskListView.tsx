@@ -36,6 +36,11 @@ import { UNCATEGORIZED, useCategoryFilter } from "../hooks/useCategoryFilter";
 import { CategoryBar } from "../components/CategoryBar";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import {
+  ACTION_ICON,
+  ACTION_ROW_GAP,
+  ACTION_ROW_PAD,
+  ACTION_STROKE,
+  ActionIconSlot,
   InlineAddTask,
   ProjectSectionHeader,
   SECTION_END_PREFIX,
@@ -97,6 +102,7 @@ export interface TaskSection {
 }
 
 const EASE_OUT = "cubic-bezier(0.2, 0, 0, 1)";
+const ICON_MD = { width: "var(--icon-md)", height: "var(--icon-md)" } as const;
 const SORT_TRANSITION = { duration: 200, easing: EASE_OUT };
 const DROP_ANIMATION: DropAnimation = {
   duration: 200,
@@ -662,32 +668,24 @@ export function TaskListView({
 
   return (
     <TaskSheet>
+      {/* The same 48px header row, title scale and padding as the Board, My Work and Projects. */}
       <StickyBlurHeader
         innerClassName={displayMode === "list" ? undefined : "max-w-[912px]"}
+        className="pb-1.5 md:pb-3 md:pt-4"
       >
-        <div className="flex items-center justify-between gap-2 md:gap-3">
-          <div className="min-w-0 flex items-center gap-1 md:gap-2.5">
-            <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
-            <div className="min-w-0 flex items-baseline gap-2 md:gap-2.5">
-              {titleColor && (
-                <ProjectDot color={titleColor} className="w-3 h-3 self-center" />
-              )}
-              <h1 className="orbit-view-title max-md:truncate">{title}</h1>
-              {todaySubtitle && (
-                <span className="hidden sm:inline orbit-meta text-[var(--text-tertiary)]">
-                  {todaySubtitle}
-                </span>
-              )}
-              {/* The progress ring already shows done/total, so skip the bare count there. */}
-              {!progress && totalCount > 0 && (
-                <span className="text-[15px] font-medium text-[var(--text-tertiary)] tabular-nums">
-                  {totalCount}
-                </span>
-              )}
-            </div>
+        <div className="o2-header-row">
+          <AccountMenuButton onOpenMenu={onOpenMobileMenu} />
+          <div className="min-w-0 flex-1 flex items-baseline gap-2 pl-2">
+            {titleColor && <ProjectDot color={titleColor} className="w-2 h-2 self-center" />}
+            <h1 className="o2-header-title truncate">{title}</h1>
+            {todaySubtitle && (
+              <span className="hidden sm:inline truncate orbit-meta text-[var(--text-tertiary)]">{todaySubtitle}</span>
+            )}
+            {/* The progress ring already shows done/total, so skip the bare count there. */}
+            {!progress && totalCount > 0 && <span className="o2-header-count">{totalCount}</span>}
           </div>
 
-          <div className="shrink-0 flex items-center gap-2.5 md:gap-3">
+          <div className="shrink-0 flex items-center gap-2 md:gap-3">
             {progress && <ProgressRing completed={progress.completed} total={progress.total} />}
 
             <div
@@ -733,22 +731,25 @@ export function TaskListView({
               })}
             </div>
 
-            {/* Phones have no N key: quick capture lives here, by the title. */}
-            <motion.button
+            {/* Phones have no N key: quick capture lives here, by the title, as the Board's 36px + button. */}
+            <button
               type="button"
               data-haptic
-              onClick={onQuickCapture}
+              onClick={() => {
+                haptic("light");
+                onQuickCapture();
+              }}
               aria-label="Quick capture"
-              whileTap={{ scale: 0.9 }}
-              style={{ boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 3px 10px rgba(0,0,0,0.16)" }}
-              className="md:hidden w-9 h-9 rounded-full bg-[var(--accent-primary)] text-[var(--accent-contrast)] flex items-center justify-center cursor-pointer"
+              title="Quick capture"
+              className="md:hidden o2-btn o2-btn-primary w-[var(--ctrl-btn-h)] px-0"
             >
-              <Plus className="w-5 h-5" strokeWidth={2} />
-            </motion.button>
+              <Plus style={ICON_MD} strokeWidth={1.75} />
+            </button>
           </div>
         </div>
         {showCategoryBar && (
-          <div className="mt-2.5 max-md:mt-2 -mx-1">
+          // Chips bleed 4px left for their focus ring; the 36px pencil and AI buttons end flush right, under the +.
+          <div className="mt-2 md:mt-1 -ml-1">
             <CategoryBar
               // A fresh bar per view, so it starts scrolled to "All".
               key={filterKey}
@@ -969,7 +970,7 @@ export function TaskListView({
 
           {/* Add Section in Project View */}
           {activeProjectId && onCreateSection && (
-            <div className="px-2.5">
+            <div className={ACTION_ROW_PAD}>
               {addingSection ? (
                 <form
                   onSubmit={(e) => {
@@ -980,9 +981,11 @@ export function TaskListView({
                       setAddingSection(false);
                     }
                   }}
-                  className="flex items-center gap-2.5 py-1.5"
+                  className={cn("flex items-center py-1.5 max-md:min-h-11", ACTION_ROW_GAP)}
                 >
-                  <Plus className="w-3.5 h-3.5 text-[var(--text-tertiary)]" strokeWidth={1.75} />
+                  <ActionIconSlot>
+                    <Plus className="text-[var(--text-tertiary)]" style={ACTION_ICON} strokeWidth={ACTION_STROKE} />
+                  </ActionIconSlot>
                   <input
                     autoFocus
                     value={sectionName}
@@ -1005,26 +1008,38 @@ export function TaskListView({
                 <button
                   type="button"
                   onClick={() => setAddingSection(true)}
-                  className="inline-flex items-center gap-2 max-md:gap-3 py-1.5 max-md:min-h-11 text-[13px] max-md:text-[15px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
+                  className={cn(
+                    "inline-flex items-center py-1.5 max-md:min-h-11 text-[13px] max-md:text-[15px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer",
+                    ACTION_ROW_GAP
+                  )}
                 >
-                  <Plus className="w-3.5 h-3.5 max-md:w-[18px] max-md:h-[18px]" strokeWidth={1.75} /> Add section
+                  <ActionIconSlot>
+                    <Plus style={ACTION_ICON} strokeWidth={ACTION_STROKE} />
+                  </ActionIconSlot>
+                  Add section
                 </button>
               )}
             </div>
           )}
 
           {/* Quiet Per-View Completed History Toggle */}
-          <div className="pt-2 max-md:pt-1 px-2.5 border-t border-[var(--border-hairline)]">
+          <div className={cn("pt-2 max-md:pt-1 border-t border-[var(--border-hairline)]", ACTION_ROW_PAD)}>
             <button
               type="button"
               onClick={() => setShowCompleted((v) => !v)}
-              className="inline-flex items-center gap-1.5 max-md:min-h-11 orbit-meta text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer"
-            >
-              {showCompleted ? (
-                <ChevronDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" />
+              aria-expanded={showCompleted}
+              className={cn(
+                "inline-flex items-center py-1.5 max-md:min-h-11 text-[13px] max-md:text-[15px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] cursor-pointer",
+                ACTION_ROW_GAP
               )}
+            >
+              <ActionIconSlot>
+                {showCompleted ? (
+                  <ChevronDown style={ACTION_ICON} strokeWidth={ACTION_STROKE} />
+                ) : (
+                  <ChevronRight style={ACTION_ICON} strokeWidth={ACTION_STROKE} />
+                )}
+              </ActionIconSlot>
               {showCompleted ? "Hide completed" : "Show completed"}
             </button>
 

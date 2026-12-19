@@ -18,7 +18,7 @@ import {
   Trash2,
 } from "./ui/Icon";
 import type { Project, ReportProject, SavedView } from "@orbit/shared";
-import { Button, Input, Kbd, ProjectDot, cn } from "./ui";
+import { Button, Input, Kbd, ProjectDot, VisibilityIcon, cn } from "./ui";
 import { cssColor, paletteVar } from "../lib/colors";
 import { ALL_TEAMS, resolveSidebarTeams } from "../lib/teams";
 import { ProjectMenu } from "./ProjectMenu";
@@ -313,14 +313,7 @@ export const Sidebar = memo(function Sidebar({
                         <TeamDot color={t.color} className="w-2.5 h-2.5" />
                       </span>
                       <span className="truncate">{t.name}</span>
-                      {t.isPublic && (
-                        <Globe
-                          className="shrink-0 text-[var(--text-tertiary)]"
-                          style={ICON_SM}
-                          strokeWidth={STROKE}
-                          aria-label="Public team"
-                        />
-                      )}
+                      {t.isPublic && <VisibilityIcon isPublic size="sm" label="Public team" />}
                     </span>
                     {t.open > 0 && <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{t.open}</span>}
                   </button>
@@ -363,12 +356,7 @@ export const Sidebar = memo(function Sidebar({
                           <TeamDot color={t.color} className="w-2.5 h-2.5" />
                         </span>
                         <span className="truncate">{t.name}</span>
-                        <Globe
-                          className="shrink-0 text-[var(--text-tertiary)]"
-                          style={ICON_SM}
-                          strokeWidth={STROKE}
-                          aria-label="View only public team"
-                        />
+                        <VisibilityIcon isPublic size="sm" label="View only public team" />
                       </span>
                       {t.open > 0 && <span className="orbit-meta text-[var(--text-tertiary)] tabular-nums">{t.open}</span>}
                     </button>

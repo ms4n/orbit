@@ -21,7 +21,18 @@ import {
 import { REPORTS_KEY } from "../hooks/useReports";
 import { NotesEditor } from "./editor/NotesEditor";
 import { MarkdownView } from "./editor/MarkdownView";
-import { Button, FloatingPanel, Popover, PopoverContent, PopoverTrigger, ProgressiveBlurBackdrop, cn } from "./ui";
+import {
+  Button,
+  FloatingPanel,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  ProgressiveBlurBackdrop,
+  VisibilityIcon,
+  cn,
+  visibilityColor,
+  visibilityTint,
+} from "./ui";
 import {
   CalendarDays,
   Check,
@@ -29,11 +40,8 @@ import {
   ChevronDown,
   Copy,
   Flag,
-  Globe,
-  GlobeOff,
   HelpCircle,
   Link,
-  Lock,
   Pencil,
   Pin,
   PinOff,
@@ -101,7 +109,6 @@ const PRIORITY_COLOR: Record<ReportPriority, string> = {
 
 /** A pill without the picker's chevron, for on/off toggles. */
 const pillToggle = pill.replace("pr-1.5", "pr-2").replace("max-md:pr-2.5", "max-md:pr-3");
-const pillOn = "!text-[var(--accent-primary)] !bg-[var(--accent-soft)] !border-transparent";
 
 /** Public or Private, as a chip beside the pickers (and in a tab's menu). */
 export function PublicToggle({ on, onToggle, title, label }: { on: boolean; onToggle: () => void; title: string; label: string }) {
@@ -114,17 +121,18 @@ export function PublicToggle({ on, onToggle, title, label }: { on: boolean; onTo
       aria-label={label}
       title={title}
       onClick={onToggle}
-      className={cn(pillToggle, on && pillOn)}
+      className={cn(pillToggle, on && "!border-transparent")}
+      style={on ? { color: visibilityColor(true), backgroundColor: visibilityTint(true) } : undefined}
     >
-      <Globe className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+      <VisibilityIcon isPublic={on} size="sm" />
       <span>{on ? "Public" : "Private"}</span>
     </button>
   );
 }
 
 /**
- * Phones: public or private as one icon in the header. A globe while it shows
- * on In the Works, a crossed globe while private. `blocked` says why it can't
+ * Phones: public or private as one icon in the header. A green globe while it
+ * shows on In the Works, a red crossed globe while private. `blocked` says why it can't
  * go public: then a tap only shows that reason.
  */
 function PublicIconToggle({ on, onToggle, blocked }: { on: boolean; onToggle: () => void; blocked: string | null }) {
@@ -133,7 +141,7 @@ function PublicIconToggle({ on, onToggle, blocked }: { on: boolean; onToggle: ()
       <Popover>
         <PopoverTrigger asChild>
           <Button variant="ghost" size="touch" aria-disabled aria-label="Private" title={blocked} className="opacity-40">
-            <GlobeOff className="w-[18px] h-[18px]" strokeWidth={1.75} />
+            <VisibilityIcon isPublic={false} size="lg" />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" collisionPadding={16} className="max-w-[240px] orbit-meta text-[var(--text-secondary)]">
@@ -153,9 +161,9 @@ function PublicIconToggle({ on, onToggle, blocked }: { on: boolean; onToggle: ()
       aria-label={label}
       title={on ? "Public on In the Works. Tap to make it private." : "Private. Tap to show it on In the Works."}
       onClick={onToggle}
-      className={on ? "!text-[var(--accent-primary)] bg-[var(--accent-soft)]" : undefined}
+      style={{ backgroundColor: visibilityTint(on, on ? 14 : 10) }}
     >
-      {on ? <Globe className="w-[18px] h-[18px]" strokeWidth={1.75} /> : <GlobeOff className="w-[18px] h-[18px]" strokeWidth={1.75} />}
+      <VisibilityIcon isPublic={on} size="lg" />
     </Button>
   );
 }
@@ -276,11 +284,7 @@ function TabSettings({
                 className={row}
                 onClick={() => void run(() => onSetPublic(tab.id, !tab.isPublic))}
               >
-                {tab.isPublic ? (
-                  <Globe className={cn(icon, "text-[var(--accent-primary)]")} strokeWidth={1.75} />
-                ) : (
-                  <GlobeOff className={icon} strokeWidth={1.75} />
-                )}
+                <VisibilityIcon isPublic={!!tab.isPublic} size={touch ? "md" : "sm"} />
                 <span className="flex-1">{tab.isPublic ? "Public on In the Works" : "Private"}</span>
               </button>
             ) : (
@@ -304,15 +308,17 @@ function TabSettings({
   );
 }
 
-/** A pin before a pinned tab's title, a globe after a public one. */
+/**
+ * A pin before a pinned tab's title; after it, while the report is on In the
+ * Works, a green globe on a public tab and a red crossed globe on a private one.
+ */
 function TabMarks({ tab, pinnedId, shown, children }: { tab: Tab; pinnedId: string | null; shown: boolean; children: ReactNode }) {
   return (
     <>
       {tab.id === pinnedId && <Pin className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="Pinned" />}
       {children}
-      {shown && tab.isPublic && (
-        <Globe className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="On In the Works" />
-      )}
+      {shown && tab.isPublic && <VisibilityIcon isPublic size="sm" label="On In the Works" />}
+      {shown && !tab.isPublic && tab.id !== OVERVIEW && <VisibilityIcon isPublic={false} size="sm" label="Private tab" />}
     </>
   );
 }
@@ -783,7 +789,7 @@ export function ReportPanel({
                 className="shrink-0 inline-flex items-center gap-1 h-[var(--ctrl-chip-h)] max-md:h-6 px-2 rounded-full bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-secondary)] whitespace-nowrap"
                 title="This item belongs to another team's public workspace. You can read it and comment, but not edit it."
               >
-                <Lock style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} aria-hidden />
+                <VisibilityIcon isPublic size="sm" />
                 Read-only · Public team
               </span>
             )}
@@ -826,7 +832,7 @@ export function ReportPanel({
               }
             >
               <Button variant="ghost" size={actionSize} onClick={copyLink} disabled={!onInTheWorks} aria-label="Copy public link">
-                {linkCopied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Globe className={actionIcon} strokeWidth={1.75} />}
+                {linkCopied ? <Check className={actionIcon} strokeWidth={1.75} /> : <Link className={actionIcon} strokeWidth={1.75} />}
               </Button>
             </span>
             )}
@@ -1005,7 +1011,7 @@ export function ReportPanel({
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: project ? cssColor(project.color) : "var(--border-strong)" }} />
                 <span className="max-w-[140px] truncate">{project?.name ?? "No project"}</span>
                 {reportProjects.length > 1 && <span className="tabular-nums text-[var(--text-tertiary)]">+{reportProjects.length - 1}</span>}
-                {anyPublic && <Globe className="w-3.5 h-3.5 opacity-70" strokeWidth={1.75} aria-label="Public" />}
+                {project && <VisibilityIcon isPublic={anyPublic} size="sm" label={anyPublic ? "Public project" : "Private project"} />}
               </>
             }
           >
@@ -1025,7 +1031,7 @@ export function ReportPanel({
                     >
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cssColor(p.color) }} />
                       <span className="flex-1 truncate">{p.name}</span>
-                      {p.isPublic && <Globe className="w-3.5 h-3.5 text-[var(--text-tertiary)]" strokeWidth={1.75} />}
+                      <VisibilityIcon isPublic={p.isPublic} size="sm" label={p.isPublic ? "Public" : "Private"} />
                       {on && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" strokeWidth={1.75} />}
                     </button>
                   );

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { reportProjectIds, reportTeamIds, type ReportSettings } from "@orbit/shared";
-import { Badge, Button, Input, ProjectDot, Select, Switch, cn } from "./ui";
-import { Check, Copy, ExternalLink, Globe, MoreHorizontal, RotateCcw } from "./ui/Icon";
+import { Badge, Button, Input, ProjectDot, Select, Switch, VisibilityIcon, cn } from "./ui";
+import { Check, Copy, ExternalLink, MoreHorizontal, RotateCcw } from "./ui/Icon";
 import { ProjectMenu } from "./ProjectMenu";
 import { TeamsSection } from "./TeamSettings";
 import { useReports } from "../hooks/useReports";
@@ -198,7 +198,7 @@ export function ReportsSettings() {
                       isOwner ? "cursor-pointer text-[var(--text-secondary)]" : "text-[var(--text-tertiary)] opacity-70"
                     )}
                   >
-                    <Globe className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <VisibilityIcon isPublic={p.isPublic} size="sm" />
                     Public
                     <Switch on={p.isPublic} />
                   </button>

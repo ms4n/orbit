@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { AdaptiveMenu, MenuHeading, cn } from "./ui";
-import { Check, ChevronDown, Copy, ExternalLink, Globe, Layers, Lock } from "./ui/Icon";
+import { AdaptiveMenu, MenuHeading, VisibilityIcon, cn } from "./ui";
+import { Check, ChevronDown, Copy, ExternalLink, Layers } from "./ui/Icon";
 import { cssColor } from "../lib/colors";
 import { haptic } from "../lib/haptics";
 import { openExternal } from "../lib/desktop";
@@ -78,13 +78,13 @@ export function TeamSwitcher({
         <span className="block truncate font-medium">{t.name}</span>
         {t.boardMode && <span className="block truncate orbit-meta text-[var(--text-tertiary)]">{BOARD_MODE_LABELS[t.boardMode].hint}</span>}
       </span>
-      {!t.mine && t.isPublic && heading && (
-        <span className="shrink-0 inline-flex items-center h-5 px-1.5 rounded-full bg-[var(--bg-hover)] text-[10.5px] font-medium text-[var(--text-tertiary)]">
-          Public
-        </span>
-      )}
-      {heading && !t.mine && !t.isPublic && (
-        <Lock className="text-[var(--text-tertiary)]" style={ICON_SM} strokeWidth={1.75} aria-label="Private" />
+      {heading && !t.mine && (
+        <VisibilityIcon
+          isPublic={!!t.isPublic}
+          size="sm"
+          label={t.isPublic ? "Public team" : "Private team"}
+          title={t.isPublic ? "Public team: view only" : "Private team"}
+        />
       )}
       {t.count !== undefined && t.count > 0 && <span className="shrink-0 orbit-meta tabular-nums text-[var(--text-tertiary)]">{t.count}</span>}
       {t.key === active && <Check className="text-[var(--focus-ring)]" style={ICON_MD} strokeWidth={1.75} />}
@@ -173,7 +173,7 @@ export function PublicLinkRows({ url, onDone }: { url: string; onDone?: () => vo
       >
         <ExternalLink style={ICON_MD} strokeWidth={1.75} />
         <span className="flex-1">Open public board</span>
-        <Globe className="text-[var(--text-tertiary)]" style={ICON_SM} strokeWidth={1.75} />
+        <VisibilityIcon isPublic size="sm" />
       </button>
     </>
   );

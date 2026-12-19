@@ -25,6 +25,8 @@ interface CategoryBarProps {
   onDelete: (id: string) => void;
 }
 
+const ICON_MD = { width: "var(--icon-md)", height: "var(--icon-md)" } as const;
+
 const chip =
   "shrink-0 inline-flex items-center gap-1.5 h-7 max-md:h-8 px-2.5 rounded-full text-[12.5px] max-md:text-[13px] font-medium leading-none cursor-pointer transition-colors duration-150 select-none";
 
@@ -149,6 +151,7 @@ export function CategoryBar({
         )}
       </div>
 
+      {/* 36px icon buttons, flush with the header's right edge and its + above. */}
       <div className="shrink-0 flex items-center gap-0.5">
         {uncategorized > 0 && (
           <button
@@ -161,9 +164,14 @@ export function CategoryBar({
             }}
             title="Sort uncategorized tasks with AI"
             aria-label="Sort uncategorized tasks with AI"
-            className="w-8 h-8 inline-flex items-center justify-center rounded-full text-[var(--accent-primary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-60"
+            className="o2-icon-btn disabled:opacity-60 disabled:cursor-default"
+            style={{ color: "var(--accent-primary)" }}
           >
-            {sorting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            {sorting ? (
+              <Loader2 className="animate-spin" style={ICON_MD} strokeWidth={1.75} />
+            ) : (
+              <Sparkles style={ICON_MD} strokeWidth={1.75} />
+            )}
           </button>
         )}
         <CategoryEditor categories={categories} onCreate={onCreate} onRename={onRename} onDelete={onDelete} />
@@ -206,9 +214,10 @@ function CategoryEditor({
           data-haptic
           title="Edit categories"
           aria-label="Edit categories"
-          className="w-8 h-8 inline-flex items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          data-active={open ? "" : undefined}
+          className="o2-icon-btn"
         >
-          <Pencil className="w-3.5 h-3.5" strokeWidth={1.75} />
+          <Pencil style={ICON_MD} strokeWidth={1.75} />
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[260px] p-1.5">

@@ -37,8 +37,8 @@ import {
   type ReportUser,
 } from "@orbit/shared";
 import { AccountMenuButton } from "../components/AccountMenuButton";
-import { Badge, SectionHeader, StickyBlurHeader, TaskSheet, cn } from "../components/ui";
-import { Globe, ListChecks, Lock, Paperclip, Plus, Search } from "../components/ui/Icon";
+import { Badge, SectionHeader, StickyBlurHeader, TaskSheet, VisibilityIcon, cn } from "../components/ui";
+import { ListChecks, Paperclip, Plus, Search } from "../components/ui/Icon";
 import { ReportSignals } from "../components/ReportSignals";
 import { ActiveFilterRow, BoardFilterButton, NO_PROJECT, OWNER_ME, activeFilters, useBoardFilter } from "../components/BoardFilter";
 import { TYPE_META } from "../components/reportTypeMeta";
@@ -351,9 +351,7 @@ function ReportCard({
           </span>
         )}
         {isPublic && report.hiddenFromPublic && (
-          <span className="shrink-0 inline-flex items-center" title="Private: not on In the Works" aria-label="Private">
-            <Lock style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} />
-          </span>
+          <VisibilityIcon isPublic={false} size="sm" title="Private: not on In the Works" label="Private" />
         )}
         {list && (
           <span className="shrink-0 inline-flex items-center gap-0.5 tabular-nums">
@@ -812,7 +810,7 @@ export const ReportBoardView = memo(function ReportBoardView({
               className="shrink-0"
               title="Public cross-team board: you can open items, read them, and comment, but not edit."
             >
-              <Globe style={{ width: "var(--icon-sm)", height: "var(--icon-sm)" }} strokeWidth={1.75} aria-hidden />
+              <VisibilityIcon isPublic size="sm" />
               View only
             </Badge>
           ) : (
