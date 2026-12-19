@@ -32,6 +32,8 @@ const config: ExpoConfig = {
         "Orbit accesses your photos so you can attach screenshots to tasks, reports, and the AI assistant.",
       NSCameraUsageDescription:
         "Orbit uses the camera so you can capture photos for reports and task notes.",
+      NSFaceIDUsageDescription:
+        "Orbit uses Face ID to protect your tasks and internal team reports when app lock is enabled.",
     },
   },
   android: {
@@ -71,6 +73,13 @@ const config: ExpoConfig = {
       },
     ],
     "expo-notifications",
+    [
+      "expo-local-authentication",
+      {
+        faceIDPermission:
+          "Allow Orbit to use Face ID to unlock your workspace.",
+      },
+    ],
   ],
   experiments: {
     typedRoutes: true,

@@ -1,14 +1,15 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { AppState } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import * as Haptics from "expo-haptics";
 import {
   getLocalToday,
+  type BootstrapPayload,
   type CreateReportCommentInput,
   type CreateReportInput,
   type CreateReportProjectInput,
   type CreateTaskInput,
   type CreateTaskPageInput,
+  type ReportsPayload,
   type UpdateReportInput,
   type UpdateReportPageInput,
   type UpdateReportProjectInput,
@@ -17,7 +18,14 @@ import {
 } from "@orbit/shared";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { flushOfflineMutations } from "../lib/offlineQueue";
+import { haptics } from "../lib/haptics";
+import { flushOfflineMutations, listOfflineMutations } from "../lib/offlineQueue";
+import {
+  readCachedBootstrap,
+  readCachedReports,
+  writeCachedBootstrap,
+  writeCachedReports,
+} from "../lib/queryCache";
 import { reportsApi } from "../lib/reportsApi";
 
 export const queryKeys = {
@@ -29,35 +37,74 @@ export const queryKeys = {
   tokens: (email?: string | null) => ["tokens", email ?? "anon"] as const,
 };
 
-export function useSyncOnForeground() {
+/**
+ * Hydrates cached bootstrap & reports from disk on frame 1 for instant cold boot
+ * (even offline) and flushes queued mutations whenever the app returns to foreground.
+ */
+export function useInstantCacheAndSync() {
   const queryClient = useQueryClient();
   const { token, user } = useAuth();
+  const [pendingCount, setPendingCount] = useState(0);
+
+  useEffect(() => {
+    const email = user?.email;
+    if (!token || !email) return;
+
+    let cancelled = false;
+    Promise.all([readCachedBootstrap(email), readCachedReports(email), listOfflineMutations()])
+      .then(([boot, reps, queued]) => {
+        if (cancelled) return;
+        if (boot && !queryClient.getQueryData(queryKeys.bootstrap(email))) {
+          queryClient.setQueryData(queryKeys.bootstrap(email), boot);
+        }
+        if (reps && !queryClient.getQueryData(queryKeys.reports(email))) {
+          queryClient.setQueryData(queryKeys.reports(email), reps);
+        }
+        setPendingCount(queued.length);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [queryClient, token, user?.email]);
 
   useEffect(() => {
     if (!token) return;
+    const sync = () => {
+      flushOfflineMutations()
+        .then(({ flushed, remaining }) => {
+          setPendingCount(remaining);
+          if (flushed > 0) {
+            queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap(user?.email) });
+            queryClient.invalidateQueries({ queryKey: queryKeys.reports(user?.email) });
+          }
+        })
+        .catch(() => {});
+    };
+
+    sync();
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") {
-        flushOfflineMutations()
-          .then(({ flushed }) => {
-            if (flushed > 0) {
-              queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap(user?.email) });
-              queryClient.invalidateQueries({ queryKey: queryKeys.reports(user?.email) });
-            }
-          })
-          .catch(() => {});
-      }
+      if (state === "active") sync();
     });
     return () => sub.remove();
   }, [queryClient, token, user?.email]);
+
+  return { pendingCount, refreshPendingCount: () => listOfflineMutations().then((l) => setPendingCount(l.length)).catch(() => {}) };
 }
 
 export function useBootstrap() {
   const { token, user } = useAuth();
   return useQuery({
     queryKey: queryKeys.bootstrap(user?.email),
-    queryFn: () => api.getBootstrap(),
+    queryFn: async () => {
+      const data = await api.getBootstrap();
+      if (user?.email) writeCachedBootstrap(user.email, data).catch(() => {});
+      return data;
+    },
     enabled: Boolean(token),
-    staleTime: 30_000,
+    staleTime: 25_000,
+    gcTime: 1000 * 60 * 60 * 24,
   });
 }
 
@@ -65,9 +112,14 @@ export function useReports() {
   const { token, user } = useAuth();
   return useQuery({
     queryKey: queryKeys.reports(user?.email),
-    queryFn: () => reportsApi.list(),
+    queryFn: async () => {
+      const data = await reportsApi.list();
+      if (user?.email) writeCachedReports(user.email, data).catch(() => {});
+      return data;
+    },
     enabled: Boolean(token),
     staleTime: 20_000,
+    gcTime: 1000 * 60 * 60 * 24,
   });
 }
 
@@ -92,25 +144,55 @@ export function useReportComments(reportId: string | undefined, pageId?: string)
 export function useOrbitMutations() {
   const qc = useQueryClient();
   const { user } = useAuth();
+  const bootKey = queryKeys.bootstrap(user?.email);
+  const reportsKey = queryKeys.reports(user?.email);
 
   const invalidateTasks = () => {
-    qc.invalidateQueries({ queryKey: queryKeys.bootstrap(user?.email) });
+    qc.invalidateQueries({ queryKey: bootKey });
   };
   const invalidateReports = () => {
-    qc.invalidateQueries({ queryKey: queryKeys.reports(user?.email) });
+    qc.invalidateQueries({ queryKey: reportsKey });
   };
 
   const createTask = useMutation({
     mutationFn: (input: CreateTaskInput) => api.createTask(input),
     onSuccess: () => {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      haptics.success();
       invalidateTasks();
     },
   });
 
   const updateTask = useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: UpdateTaskInput }) => api.updateTask(id, patch),
-    onSuccess: (_data, vars) => {
+    onMutate: async ({ id, patch }) => {
+      await qc.cancelQueries({ queryKey: bootKey });
+      const prev = qc.getQueryData<BootstrapPayload>(bootKey);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(bootKey, {
+          ...prev,
+          tasks: prev.tasks.map((t) =>
+            t.id === id
+              ? {
+                  ...t,
+                  ...(patch.title !== undefined ? { title: patch.title } : {}),
+                  ...(patch.description !== undefined ? { description: patch.description } : {}),
+                  ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+                  ...(patch.status !== undefined ? { status: patch.status } : {}),
+                  ...(patch.scheduledDate !== undefined ? { scheduledDate: patch.scheduledDate } : {}),
+                  ...(patch.deadline !== undefined ? { deadline: patch.deadline } : {}),
+                  ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
+                  updatedAt: new Date().toISOString(),
+                }
+              : t
+          ),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(bootKey, ctx.prev);
+    },
+    onSettled: (_data, _err, vars) => {
       invalidateTasks();
       qc.invalidateQueries({ queryKey: queryKeys.task(vars.id, user?.email) });
     },
@@ -119,8 +201,32 @@ export function useOrbitMutations() {
   const toggleCompleteTask = useMutation({
     mutationFn: ({ id, completed }: { id: string; completed: boolean }) =>
       completed ? api.reopenTask(id) : api.completeTask(id, getLocalToday()),
-    onSuccess: (_data, vars) => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    onMutate: async ({ id, completed }) => {
+      haptics.success();
+      await qc.cancelQueries({ queryKey: bootKey });
+      const prev = qc.getQueryData<BootstrapPayload>(bootKey);
+      if (prev) {
+        const now = new Date().toISOString();
+        qc.setQueryData<BootstrapPayload>(bootKey, {
+          ...prev,
+          tasks: prev.tasks.map((t) =>
+            t.id === id
+              ? {
+                  ...t,
+                  status: completed ? "open" : "completed",
+                  completedAt: completed ? null : now,
+                  updatedAt: now,
+                }
+              : t
+          ),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(bootKey, ctx.prev);
+    },
+    onSettled: (_data, _err, vars) => {
       invalidateTasks();
       qc.invalidateQueries({ queryKey: queryKeys.task(vars.id, user?.email) });
     },
@@ -128,15 +234,43 @@ export function useOrbitMutations() {
 
   const deleteTask = useMutation({
     mutationFn: (id: string) => api.deleteTask(id),
-    onSuccess: () => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      invalidateTasks();
+    onMutate: async (id) => {
+      haptics.warning();
+      await qc.cancelQueries({ queryKey: bootKey });
+      const prev = qc.getQueryData<BootstrapPayload>(bootKey);
+      if (prev) {
+        const now = new Date().toISOString();
+        qc.setQueryData<BootstrapPayload>(bootKey, {
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === id ? { ...t, deletedAt: now } : t)),
+        });
+      }
+      return { prev };
     },
+    onError: (_err, _id, ctx) => {
+      if (ctx?.prev) qc.setQueryData(bootKey, ctx.prev);
+    },
+    onSettled: () => invalidateTasks(),
   });
 
   const restoreTask = useMutation({
     mutationFn: (id: string) => api.restoreTask(id),
-    onSuccess: () => invalidateTasks(),
+    onMutate: async (id) => {
+      haptics.light();
+      await qc.cancelQueries({ queryKey: bootKey });
+      const prev = qc.getQueryData<BootstrapPayload>(bootKey);
+      if (prev) {
+        qc.setQueryData<BootstrapPayload>(bootKey, {
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === id ? { ...t, deletedAt: null } : t)),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _id, ctx) => {
+      if (ctx?.prev) qc.setQueryData(bootKey, ctx.prev);
+    },
+    onSettled: () => invalidateTasks(),
   });
 
   const addTaskPage = useMutation({
@@ -169,7 +303,7 @@ export function useOrbitMutations() {
     mutationFn: (input: Partial<CreateReportInput> & Pick<CreateReportInput, "type" | "title">) =>
       reportsApi.create(input),
     onSuccess: () => {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      haptics.success();
       invalidateReports();
     },
   });
@@ -177,15 +311,56 @@ export function useOrbitMutations() {
   const updateReport = useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: UpdateReportInput }) =>
       reportsApi.update(id, patch),
-    onSuccess: () => invalidateReports(),
+    onMutate: async ({ id, patch }) => {
+      await qc.cancelQueries({ queryKey: reportsKey });
+      const prev = qc.getQueryData<ReportsPayload>(reportsKey);
+      if (prev) {
+        const now = new Date().toISOString();
+        qc.setQueryData<ReportsPayload>(reportsKey, {
+          ...prev,
+          reports: prev.reports.map((r) =>
+            r.id === id
+              ? {
+                  ...r,
+                  ...(patch.title !== undefined ? { title: patch.title } : {}),
+                  ...(patch.body !== undefined ? { body: patch.body } : {}),
+                  ...(patch.status !== undefined ? { status: patch.status, statusChangedAt: now } : {}),
+                  ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+                  ...(patch.needsInfo !== undefined ? { needsInfo: patch.needsInfo } : {}),
+                  ...(patch.target !== undefined ? { target: patch.target } : {}),
+                  ...(patch.hiddenFromPublic !== undefined ? { hiddenFromPublic: patch.hiddenFromPublic } : {}),
+                  updatedAt: now,
+                }
+              : r
+          ),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(reportsKey, ctx.prev);
+    },
+    onSettled: () => invalidateReports(),
   });
 
   const deleteReport = useMutation({
     mutationFn: (id: string) => reportsApi.remove(id),
-    onSuccess: () => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      invalidateReports();
+    onMutate: async (id) => {
+      haptics.warning();
+      await qc.cancelQueries({ queryKey: reportsKey });
+      const prev = qc.getQueryData<ReportsPayload>(reportsKey);
+      if (prev) {
+        qc.setQueryData<ReportsPayload>(reportsKey, {
+          ...prev,
+          reports: prev.reports.filter((r) => r.id !== id),
+        });
+      }
+      return { prev };
     },
+    onError: (_err, _id, ctx) => {
+      if (ctx?.prev) qc.setQueryData(reportsKey, ctx.prev);
+    },
+    onSettled: () => invalidateReports(),
   });
 
   const addReportPage = useMutation({
@@ -229,13 +404,40 @@ export function useOrbitMutations() {
   const createReportProject = useMutation({
     mutationFn: (input: Partial<CreateReportProjectInput> & Pick<CreateReportProjectInput, "name">) =>
       reportsApi.createProject(input),
-    onSuccess: () => invalidateReports(),
+    onSuccess: () => {
+      haptics.success();
+      invalidateReports();
+    },
   });
 
   const updateReportProject = useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: UpdateReportProjectInput }) =>
       reportsApi.updateProject(id, patch),
-    onSuccess: () => invalidateReports(),
+    onMutate: async ({ id, patch }) => {
+      haptics.light();
+      await qc.cancelQueries({ queryKey: reportsKey });
+      const prev = qc.getQueryData<ReportsPayload>(reportsKey);
+      if (prev) {
+        qc.setQueryData<ReportsPayload>(reportsKey, {
+          ...prev,
+          projects: prev.projects.map((p) =>
+            p.id === id
+              ? {
+                  ...p,
+                  ...(patch.name !== undefined ? { name: patch.name } : {}),
+                  ...(patch.color !== undefined ? { color: patch.color } : {}),
+                  ...(patch.isPublic !== undefined ? { isPublic: patch.isPublic } : {}),
+                }
+              : p
+          ),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(reportsKey, ctx.prev);
+    },
+    onSettled: () => invalidateReports(),
   });
 
   return {

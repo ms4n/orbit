@@ -11,11 +11,13 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { REPORT_STATUS_LABELS, getLocalToday, type Task } from "@orbit/shared";
+import { REPORT_STATUS_LABELS, addDays, getLocalToday, type Task } from "@orbit/shared";
 import { OrbitHeader } from "../../src/components/OrbitHeader";
+import { SwipeableRow } from "../../src/components/SwipeableRow";
 import { useBootstrap, useOrbitMutations, useReports } from "../../src/hooks/useOrbitData";
 import { api } from "../../src/lib/api";
 import { useAuth } from "../../src/lib/auth";
+import { haptics } from "../../src/lib/haptics";
 import { useWorkspace, type PersonalTaskView } from "../../src/lib/workspaceContext";
 import { useOrbitTheme } from "../../src/theme/ThemeProvider";
 import { RADII, priorityColor, statusColor } from "../../src/theme/tokens";
@@ -37,10 +39,12 @@ export default function MyWorkScreen() {
   const { taskView, setTaskView, setQuickCaptureOpen, setScreenContext } = useWorkspace();
   const { data: bootstrap, isLoading, isRefetching, refetch } = useBootstrap();
   const { data: reportsData, refetch: refetchReports } = useReports();
-  const { toggleCompleteTask, restoreTask, invalidateAll } = useOrbitMutations();
+  const { toggleCompleteTask, updateTask, deleteTask, restoreTask, updateReport, invalidateAll } =
+    useOrbitMutations();
   const [sortingAi, setSortingAi] = useState(false);
 
   const today = getLocalToday();
+  const tomorrow = addDays(today, 1);
 
   useEffect(() => {
     setScreenContext({});
@@ -128,83 +132,125 @@ export default function MyWorkScreen() {
     const isOverdue = !isCompleted && task.scheduledDate && task.scheduledDate < today;
 
     return (
-      <Pressable
+      <SwipeableRow
         key={task.id}
-        onPress={() => router.push(`/task/${task.id}`)}
-        style={({ pressed }) => [
-          styles.taskRow,
-          {
-            backgroundColor: theme.bgSurface,
-            borderColor: theme.borderHairline,
-            opacity: pressed ? 0.85 : 1,
-          },
-        ]}
+        borderRadius={RADII.row}
+        leftAction={
+          isTrashed
+            ? {
+                label: "Restore",
+                icon: "refresh",
+                color: theme.statusSuccess,
+                onTrigger: () => restoreTask.mutate(task.id),
+              }
+            : {
+                label: isCompleted ? "Reopen" : "Complete",
+                icon: isCompleted ? "arrow-undo" : "checkmark-circle",
+                color: isCompleted ? theme.palette.orange : theme.statusSuccess,
+                onTrigger: () => toggleCompleteTask.mutate({ id: task.id, completed: isCompleted }),
+              }
+        }
+        rightAction={
+          isTrashed
+            ? undefined
+            : isCompleted || task.scheduledDate === tomorrow
+              ? {
+                  label: "Trash",
+                  icon: "trash-outline",
+                  color: theme.p1Urgent,
+                  onTrigger: () => deleteTask.mutate(task.id),
+                }
+              : {
+                  label: "Tomorrow",
+                  icon: "calendar-outline",
+                  color: theme.focusRing,
+                  onTrigger: () => {
+                    haptics.light();
+                    updateTask.mutate({
+                      id: task.id,
+                      patch: { scheduledDate: tomorrow, version: task.version },
+                    });
+                  },
+                }
+        }
       >
         <Pressable
-          hitSlop={10}
-          onPress={() => {
-            if (isTrashed) {
-              restoreTask.mutate(task.id);
-            } else {
-              toggleCompleteTask.mutate({ id: task.id, completed: isCompleted });
-            }
-          }}
-          style={[
-            styles.checkbox,
+          onPress={() => router.push(`/task/${task.id}`)}
+          style={({ pressed }) => [
+            styles.taskRow,
             {
-              borderColor: isCompleted
-                ? theme.statusSuccess
-                : priorityColor(task.priority, theme),
-              backgroundColor: isCompleted ? theme.statusSuccess : "transparent",
+              backgroundColor: theme.bgSurface,
+              borderColor: theme.borderHairline,
+              opacity: pressed ? 0.88 : 1,
             },
           ]}
         >
-          {isCompleted ? (
-            <Ionicons name="checkmark" size={14} color="#FFFFFF" />
-          ) : isTrashed ? (
-            <Ionicons name="refresh" size={12} color={theme.textSecondary} />
-          ) : null}
-        </Pressable>
-
-        <View style={styles.taskBody}>
-          <Text
-            numberOfLines={2}
+          <Pressable
+            hitSlop={10}
+            onPress={() => {
+              if (isTrashed) {
+                restoreTask.mutate(task.id);
+              } else {
+                toggleCompleteTask.mutate({ id: task.id, completed: isCompleted });
+              }
+            }}
             style={[
-              styles.taskTitle,
+              styles.checkbox,
               {
-                color: isCompleted ? theme.textSecondary : theme.textPrimary,
-                textDecorationLine: isCompleted ? "line-through" : "none",
+                borderColor: isCompleted
+                  ? theme.statusSuccess
+                  : priorityColor(task.priority, theme),
+                backgroundColor: isCompleted ? theme.statusSuccess : "transparent",
               },
             ]}
           >
-            {task.title}
-          </Text>
-          <View style={styles.taskMeta}>
-            {task.scheduledDate ? (
-              <Text
-                style={[
-                  styles.metaText,
-                  { color: isOverdue ? theme.p1Urgent : theme.textSecondary },
-                ]}
-              >
-                {task.scheduledDate === today ? "Today" : task.scheduledDate}
-                {task.scheduledTime ? ` ${task.scheduledTime}` : ""}
-              </Text>
+            {isCompleted ? (
+              <Ionicons name="checkmark" size={14} color="#FFFFFF" />
+            ) : isTrashed ? (
+              <Ionicons name="refresh" size={12} color={theme.textSecondary} />
             ) : null}
-            {proj ? (
-              <View style={styles.projInline}>
-                <View style={[styles.dot, { backgroundColor: proj.color }]} />
-                <Text style={[styles.metaText, { color: theme.textSecondary }]}>{proj.name}</Text>
-              </View>
-            ) : null}
-            {task.pages.length > 0 ? (
-              <Text style={[styles.metaText, { color: theme.textTertiary }]}>
-                +{task.pages.length} tab{task.pages.length > 1 ? "s" : ""}
-              </Text>
-            ) : null}
+          </Pressable>
+
+          <View style={styles.taskBody}>
+            <Text
+              numberOfLines={2}
+              style={[
+                styles.taskTitle,
+                {
+                  color: isCompleted ? theme.textSecondary : theme.textPrimary,
+                  textDecorationLine: isCompleted ? "line-through" : "none",
+                },
+              ]}
+            >
+              {task.title}
+            </Text>
+            <View style={styles.taskMeta}>
+              {task.scheduledDate ? (
+                <Text
+                  style={[
+                    styles.metaText,
+                    { color: isOverdue ? theme.p1Urgent : theme.textSecondary },
+                  ]}
+                >
+                  {task.scheduledDate === today ? "Today" : task.scheduledDate}
+                  {task.scheduledTime ? ` ${task.scheduledTime}` : ""}
+                </Text>
+              ) : null}
+              {proj ? (
+                <View style={styles.projInline}>
+                  <View style={[styles.dot, { backgroundColor: proj.color }]} />
+                  <Text style={[styles.metaText, { color: theme.textSecondary }]}>{proj.name}</Text>
+                </View>
+              ) : null}
+              {task.pages.length > 0 ? (
+                <Text style={[styles.metaText, { color: theme.textTertiary }]}>
+                  +{task.pages.length} tab{task.pages.length > 1 ? "s" : ""}
+                </Text>
+              ) : null}
+            </View>
           </View>
-        </View>
-      </Pressable>
+        </Pressable>
+      </SwipeableRow>
     );
   };
 
@@ -288,24 +334,40 @@ export default function MyWorkScreen() {
               <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
                 Assigned To Me ({assignedReports.length})
               </Text>
-              {assignedReports.map((r) => (
-                <Pressable
-                  key={r.id}
-                  onPress={() => router.push(`/report/${r.id}`)}
-                  style={[
-                    styles.reportRow,
-                    { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
-                  ]}
-                >
-                  <Text style={[styles.reportNum, { color: theme.textTertiary }]}>#{r.number}</Text>
-                  <Text numberOfLines={1} style={[styles.reportTitle, { color: theme.textPrimary }]}>
-                    {r.title}
-                  </Text>
-                  <Text style={[styles.reportStatus, { color: statusColor(r.status, theme) }]}>
-                    {REPORT_STATUS_LABELS[r.status]}
-                  </Text>
-                </Pressable>
-              ))}
+              {assignedReports.map((r) => {
+                const nextStatus = r.status === "new" ? "in_progress" : "done";
+                return (
+                  <SwipeableRow
+                    key={r.id}
+                    borderRadius={RADII.row}
+                    leftAction={{
+                      label: REPORT_STATUS_LABELS[nextStatus],
+                      icon: nextStatus === "done" ? "checkmark-circle" : "arrow-forward-circle",
+                      color: statusColor(nextStatus, theme),
+                      onTrigger: () => {
+                        haptics.success();
+                        updateReport.mutate({ id: r.id, patch: { status: nextStatus } });
+                      },
+                    }}
+                  >
+                    <Pressable
+                      onPress={() => router.push(`/report/${r.id}`)}
+                      style={[
+                        styles.reportRow,
+                        { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
+                      ]}
+                    >
+                      <Text style={[styles.reportNum, { color: theme.textTertiary }]}>#{r.number}</Text>
+                      <Text numberOfLines={1} style={[styles.reportTitle, { color: theme.textPrimary }]}>
+                        {r.title}
+                      </Text>
+                      <Text style={[styles.reportStatus, { color: statusColor(r.status, theme) }]}>
+                        {REPORT_STATUS_LABELS[r.status]}
+                      </Text>
+                    </Pressable>
+                  </SwipeableRow>
+                );
+              })}
             </View>
           ) : null}
 

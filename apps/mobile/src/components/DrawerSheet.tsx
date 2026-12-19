@@ -1,16 +1,33 @@
-import React from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useEffect, useState } from "react";
+import { Dimensions, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import { BlurView } from "expo-blur";
 import { Ionicons } from "@expo/vector-icons";
-import * as Haptics from "expo-haptics";
+import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
+import Animated, {
+  interpolate,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 import { useBootstrap, useReports } from "../hooks/useOrbitData";
 import { useAuth } from "../lib/auth";
+import { haptics } from "../lib/haptics";
+import { PANEL_SPRING } from "../lib/motion";
 import { useWorkspace, type PersonalTaskView } from "../lib/workspaceContext";
 import { useOrbitTheme } from "../theme/ThemeProvider";
 import { RADII } from "../theme/tokens";
 
-const PERSONAL_VIEWS: Array<{ key: PersonalTaskView; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
+const DRAWER_WIDTH = Math.min(330, Math.round(Dimensions.get("window").width * 0.84));
+
+const PERSONAL_VIEWS: Array<{
+  key: PersonalTaskView;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}> = [
   { key: "my-work", label: "My Work", icon: "sparkles-outline" },
   { key: "today", label: "Today", icon: "sunny-outline" },
   { key: "inbox", label: "Inbox", icon: "file-tray-outline" },
@@ -23,7 +40,7 @@ const PERSONAL_VIEWS: Array<{ key: PersonalTaskView; label: string; icon: keyof 
 export function DrawerSheet() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { theme } = useOrbitTheme();
+  const { theme, mode } = useOrbitTheme();
   const { user, accounts, switchAccount } = useAuth();
   const {
     drawerOpen,
@@ -36,207 +53,277 @@ export function DrawerSheet() {
   const { data: bootstrap } = useBootstrap();
   const { data: reportsData } = useReports();
 
+  const [mounted, setMounted] = useState(drawerOpen);
+  const translateX = useSharedValue(-DRAWER_WIDTH);
+
+  useEffect(() => {
+    if (drawerOpen) {
+      setMounted(true);
+      translateX.value = withSpring(0, PANEL_SPRING);
+    } else if (mounted) {
+      translateX.value = withTiming(-DRAWER_WIDTH, { duration: 180 }, (finished) => {
+        if (finished) runOnJS(setMounted)(false);
+      });
+    }
+  }, [drawerOpen, mounted, translateX]);
+
   const teams = reportsData?.teams ?? [];
   const personalProjects = (bootstrap?.projects ?? []).filter((p) => !p.archivedAt);
 
   const close = () => setDrawerOpen(false);
 
+  const swipeClose = Gesture.Pan()
+    .activeOffsetX([-12, 12])
+    .onUpdate((e) => {
+      translateX.value = Math.min(0, Math.max(-DRAWER_WIDTH, e.translationX));
+    })
+    .onEnd((e) => {
+      if (e.translationX < -70 || e.velocityX < -500) {
+        runOnJS(haptics.light)();
+        runOnJS(close)();
+      } else {
+        translateX.value = withSpring(0, PANEL_SPRING);
+      }
+    });
+
+  const panelStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: translateX.value }],
+  }));
+
+  const scrimStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(translateX.value, [-DRAWER_WIDTH, 0], [0, 1], "clamp"),
+  }));
+
   const selectTeam = (id: string | null) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    haptics.light();
     setActiveTeamId(id);
     close();
     router.navigate("/(tabs)");
   };
 
   const selectTaskView = (view: PersonalTaskView) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    haptics.light();
     setTaskView(view);
     close();
     router.navigate("/(tabs)/my-work");
   };
 
+  if (!mounted) return null;
+
   return (
-    <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={close}>
-      <View style={styles.root}>
-        <Pressable style={[styles.scrim, { backgroundColor: theme.bgScrim }]} onPress={close} />
-        <View
-          style={[
-            styles.panel,
-            {
-              backgroundColor: theme.bgSurface,
-              borderRightColor: theme.borderStrong,
-              paddingTop: insets.top + 12,
-              paddingBottom: insets.bottom + 16,
-            },
-          ]}
-        >
-          <View style={styles.topRow}>
-            <View style={styles.userInfo}>
-              <View style={[styles.avatar, { backgroundColor: theme.focusRingSoft }]}>
-                <Text style={[styles.avatarText, { color: theme.focusRing }]}>
-                  {(user?.name ?? user?.email ?? "O").slice(0, 1).toUpperCase()}
-                </Text>
-              </View>
-              <View style={styles.flex1}>
-                <Text numberOfLines={1} style={[styles.userName, { color: theme.textPrimary }]}>
-                  {user?.name || "Orbit"}
-                </Text>
-                <Text numberOfLines={1} style={[styles.userEmail, { color: theme.textSecondary }]}>
-                  {user?.email}
-                </Text>
-              </View>
-            </View>
-            <Pressable onPress={close} hitSlop={10}>
-              <Ionicons name="close" size={20} color={theme.textSecondary} />
-            </Pressable>
-          </View>
-
-          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
-            {teams.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Teams</Text>
-                <Pressable
-                  onPress={() => selectTeam(null)}
-                  style={[
-                    styles.item,
-                    activeTeamId === null && { backgroundColor: theme.bgActive },
-                  ]}
-                >
-                  <Ionicons name="layers-outline" size={17} color={theme.textSecondary} />
-                  <Text style={[styles.itemLabel, { color: theme.textPrimary }]}>All Teams</Text>
-                </Pressable>
-                {teams.map((t) => {
-                  const active = activeTeamId === t.id;
-                  return (
-                    <Pressable
-                      key={t.id}
-                      onPress={() => selectTeam(t.id)}
-                      style={[styles.item, active && { backgroundColor: theme.bgActive }]}
-                    >
-                      <View style={[styles.dot, { backgroundColor: t.color }]} />
-                      <Text numberOfLines={1} style={[styles.itemLabel, { color: theme.textPrimary }]}>
-                        {t.name}
-                      </Text>
-                      <Ionicons
-                        name="globe-outline"
-                        size={14}
-                        color={t.isPublic ? theme.statusSuccess : theme.p1Urgent}
-                      />
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : null}
-
-            <View style={styles.section}>
-              <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
-                Personal Tasks
-              </Text>
-              {PERSONAL_VIEWS.map((v) => {
-                const active = taskView === v.key;
-                return (
-                  <Pressable
-                    key={v.key}
-                    onPress={() => selectTaskView(v.key)}
-                    style={[styles.item, active && { backgroundColor: theme.bgActive }]}
-                  >
-                    <Ionicons
-                      name={v.icon}
-                      size={17}
-                      color={active ? theme.textPrimary : theme.textSecondary}
-                    />
-                    <Text style={[styles.itemLabel, { color: theme.textPrimary }]}>{v.label}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            {personalProjects.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
-                  Task Lists
-                </Text>
-                {personalProjects.map((p) => {
-                  const key: PersonalTaskView = `project:${p.id}`;
-                  const active = taskView === key;
-                  return (
-                    <Pressable
-                      key={p.id}
-                      onPress={() => selectTaskView(key)}
-                      style={[styles.item, active && { backgroundColor: theme.bgActive }]}
-                    >
-                      <View style={[styles.dot, { backgroundColor: p.color }]} />
-                      <Text numberOfLines={1} style={[styles.itemLabel, { color: theme.textPrimary }]}>
-                        {p.name}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : null}
-
-            {accounts.length > 1 ? (
-              <View style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
-                  Switch Account
-                </Text>
-                {accounts.map((acc) => {
-                  const isCurrent = acc.email === user?.email;
-                  return (
-                    <Pressable
-                      key={acc.email}
-                      disabled={isCurrent}
-                      onPress={() => {
-                        switchAccount(acc.email).catch(() => {});
-                        close();
-                      }}
-                      style={[styles.item, isCurrent && { backgroundColor: theme.bgActive }]}
-                    >
-                      <Ionicons
-                        name={isCurrent ? "checkmark-circle" : "person-circle-outline"}
-                        size={17}
-                        color={isCurrent ? theme.statusSuccess : theme.textSecondary}
-                      />
-                      <Text numberOfLines={1} style={[styles.itemLabel, { color: theme.textPrimary }]}>
-                        {acc.email}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : null}
-          </ScrollView>
-
+    <Modal visible transparent animationType="none" onRequestClose={close}>
+      <GestureHandlerRootView style={styles.root}>
+        <Animated.View style={[StyleSheet.absoluteFill, scrimStyle]}>
+          <BlurView
+            intensity={mode === "dark" ? 24 : 18}
+            tint={mode === "dark" ? "dark" : "light"}
+            style={StyleSheet.absoluteFill}
+          />
           <Pressable
-            onPress={() => {
-              close();
-              router.push("/settings");
-            }}
+            style={[StyleSheet.absoluteFill, { backgroundColor: theme.bgScrim }]}
+            onPress={close}
+          />
+        </Animated.View>
+
+        <GestureDetector gesture={swipeClose}>
+          <Animated.View
             style={[
-              styles.settingsBtn,
-              { backgroundColor: theme.bgCanvas, borderColor: theme.borderHairline },
+              styles.panel,
+              {
+                width: DRAWER_WIDTH,
+                backgroundColor: theme.bgSurface,
+                borderRightColor: theme.borderStrong,
+                paddingTop: insets.top + 12,
+                paddingBottom: insets.bottom + 16,
+              },
+              panelStyle,
             ]}
           >
-            <Ionicons name="settings-outline" size={18} color={theme.textPrimary} />
-            <Text style={[styles.itemLabel, { color: theme.textPrimary }]}>Settings & Accounts</Text>
-            <Ionicons name="chevron-forward" size={16} color={theme.textTertiary} />
-          </Pressable>
-        </View>
-      </View>
+            <View style={styles.topRow}>
+              <View style={styles.userInfo}>
+                <View style={[styles.avatar, { backgroundColor: theme.focusRingSoft }]}>
+                  <Text style={[styles.avatarText, { color: theme.focusRing }]}>
+                    {(user?.name ?? user?.email ?? "O").slice(0, 1).toUpperCase()}
+                  </Text>
+                </View>
+                <View style={styles.flex1}>
+                  <Text numberOfLines={1} style={[styles.userName, { color: theme.textPrimary }]}>
+                    {user?.name || "Orbit"}
+                  </Text>
+                  <Text numberOfLines={1} style={[styles.userEmail, { color: theme.textSecondary }]}>
+                    {user?.email}
+                  </Text>
+                </View>
+              </View>
+              <Pressable onPress={close} hitSlop={10}>
+                <Ionicons name="close" size={20} color={theme.textSecondary} />
+              </Pressable>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
+              {teams.length > 0 ? (
+                <View style={styles.section}>
+                  <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Teams</Text>
+                  <Pressable
+                    onPress={() => selectTeam(null)}
+                    style={[
+                      styles.item,
+                      activeTeamId === null && { backgroundColor: theme.bgActive },
+                    ]}
+                  >
+                    <Ionicons name="layers-outline" size={17} color={theme.textSecondary} />
+                    <Text style={[styles.itemLabel, { color: theme.textPrimary }]}>All Teams</Text>
+                  </Pressable>
+                  {teams.map((t) => {
+                    const active = activeTeamId === t.id;
+                    return (
+                      <Pressable
+                        key={t.id}
+                        onPress={() => selectTeam(t.id)}
+                        style={[styles.item, active && { backgroundColor: theme.bgActive }]}
+                      >
+                        <View style={[styles.dot, { backgroundColor: t.color }]} />
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.itemLabel, { color: theme.textPrimary }]}
+                        >
+                          {t.name}
+                        </Text>
+                        <Ionicons
+                          name="globe-outline"
+                          size={14}
+                          color={t.isPublic ? theme.statusSuccess : theme.p1Urgent}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              <View style={styles.section}>
+                <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
+                  Personal Tasks
+                </Text>
+                {PERSONAL_VIEWS.map((v) => {
+                  const active = taskView === v.key;
+                  return (
+                    <Pressable
+                      key={v.key}
+                      onPress={() => selectTaskView(v.key)}
+                      style={[styles.item, active && { backgroundColor: theme.bgActive }]}
+                    >
+                      <Ionicons
+                        name={v.icon}
+                        size={17}
+                        color={active ? theme.textPrimary : theme.textSecondary}
+                      />
+                      <Text style={[styles.itemLabel, { color: theme.textPrimary }]}>
+                        {v.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {personalProjects.length > 0 ? (
+                <View style={styles.section}>
+                  <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
+                    Task Lists
+                  </Text>
+                  {personalProjects.map((p) => {
+                    const key: PersonalTaskView = `project:${p.id}`;
+                    const active = taskView === key;
+                    return (
+                      <Pressable
+                        key={p.id}
+                        onPress={() => selectTaskView(key)}
+                        style={[styles.item, active && { backgroundColor: theme.bgActive }]}
+                      >
+                        <View style={[styles.dot, { backgroundColor: p.color }]} />
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.itemLabel, { color: theme.textPrimary }]}
+                        >
+                          {p.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {accounts.length > 1 ? (
+                <View style={styles.section}>
+                  <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
+                    Switch Account
+                  </Text>
+                  {accounts.map((acc) => {
+                    const isCurrent = acc.email === user?.email;
+                    return (
+                      <Pressable
+                        key={acc.email}
+                        disabled={isCurrent}
+                        onPress={() => {
+                          haptics.light();
+                          switchAccount(acc.email).catch(() => {});
+                          close();
+                        }}
+                        style={[styles.item, isCurrent && { backgroundColor: theme.bgActive }]}
+                      >
+                        <Ionicons
+                          name={isCurrent ? "checkmark-circle" : "person-circle-outline"}
+                          size={17}
+                          color={isCurrent ? theme.statusSuccess : theme.textSecondary}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.itemLabel, { color: theme.textPrimary }]}
+                        >
+                          {acc.email}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+            </ScrollView>
+
+            <Pressable
+              onPress={() => {
+                haptics.light();
+                close();
+                router.push("/settings");
+              }}
+              style={[
+                styles.settingsBtn,
+                { backgroundColor: theme.bgCanvas, borderColor: theme.borderHairline },
+              ]}
+            >
+              <Ionicons name="settings-outline" size={18} color={theme.textPrimary} />
+              <Text style={[styles.itemLabel, { color: theme.textPrimary }]}>
+                Settings & Security
+              </Text>
+              <Ionicons name="chevron-forward" size={16} color={theme.textTertiary} />
+            </Pressable>
+          </Animated.View>
+        </GestureDetector>
+      </GestureHandlerRootView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, flexDirection: "row" },
-  scrim: { ...StyleSheet.absoluteFillObject },
   panel: {
-    width: "82%",
-    maxWidth: 330,
     height: "100%",
     borderRightWidth: 1,
     paddingHorizontal: 14,
     gap: 14,
+    shadowColor: "#000",
+    shadowOpacity: 0.45,
+    shadowRadius: 24,
+    shadowOffset: { width: 8, height: 0 },
+    elevation: 16,
   },
   topRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   userInfo: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },

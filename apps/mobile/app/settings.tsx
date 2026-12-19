@@ -5,6 +5,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -14,9 +15,20 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { queryKeys, useOrbitMutations } from "../src/hooks/useOrbitData";
+import { queryKeys, useBootstrap, useOrbitMutations } from "../src/hooks/useOrbitData";
 import { api } from "../src/lib/api";
 import { useAuth } from "../src/lib/auth";
+import {
+  getBiometricCapability,
+  getBiometricLockEnabled,
+  setBiometricLockEnabled,
+} from "../src/lib/biometrics";
+import { haptics } from "../src/lib/haptics";
+import {
+  getNotificationsEnabled,
+  setNotificationsEnabled,
+  syncNativeRemindersAndBadge,
+} from "../src/lib/notifications";
 import { flushOfflineMutations, listOfflineMutations } from "../src/lib/offlineQueue";
 import { useOrbitTheme } from "../src/theme/ThemeProvider";
 import { RADII } from "../src/theme/tokens";
@@ -27,12 +39,17 @@ export default function SettingsScreen() {
   const qc = useQueryClient();
   const { theme, mode, setMode } = useOrbitTheme();
   const { user, accounts, serverUrl, signInWithGoogle, switchAccount, signOut } = useAuth();
+  const { data: bootstrap } = useBootstrap();
   const { invalidateAll } = useOrbitMutations();
 
   const [queuedCount, setQueuedCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [newTokenName, setNewTokenName] = useState("");
   const [creatingToken, setCreatingToken] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricLabel, setBiometricLabel] = useState("Face ID");
+  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const [notificationsEnabled, setNotifsEnabled] = useState(false);
 
   const { data: tokensData } = useQuery({
     queryKey: queryKeys.tokens(user?.email),
@@ -48,7 +65,45 @@ export default function SettingsScreen() {
 
   useEffect(() => {
     refreshQueue();
+    Promise.all([
+      getBiometricCapability(),
+      getBiometricLockEnabled(),
+      getNotificationsEnabled(),
+    ])
+      .then(([cap, bioOn, notifOn]) => {
+        setBiometricAvailable(cap.available);
+        setBiometricLabel(cap.label);
+        setBiometricEnabled(bioOn);
+        setNotifsEnabled(notifOn);
+      })
+      .catch(() => {});
   }, []);
+
+  const handleToggleBiometric = async (next: boolean) => {
+    haptics.light();
+    const result = await setBiometricLockEnabled(next);
+    setBiometricEnabled(result);
+    if (next && !result) {
+      Alert.alert(
+        `${biometricLabel} unavailable`,
+        "Set up Face ID, Touch ID, or device biometrics in system settings first."
+      );
+    }
+  };
+
+  const handleToggleNotifications = async (next: boolean) => {
+    haptics.light();
+    const result = await setNotificationsEnabled(next);
+    setNotifsEnabled(result);
+    if (result && bootstrap) {
+      await syncNativeRemindersAndBadge(bootstrap).catch(() => {});
+    } else if (next && !result) {
+      Alert.alert(
+        "Notifications disabled",
+        "Allow notifications for Orbit in system settings to receive offline task reminders and app badge counts."
+      );
+    }
+  };
 
   const handleFlush = async () => {
     setSyncing(true);
@@ -201,6 +256,54 @@ export default function SettingsScreen() {
                 <Ionicons name="log-out-outline" size={16} color={theme.p1Urgent} />
                 <Text style={[styles.actionText, { color: theme.p1Urgent }]}>Sign out</Text>
               </Pressable>
+            </View>
+          </View>
+        </View>
+
+        {/* Native Device Features & Security */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
+            Native Features & Security
+          </Text>
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
+            ]}
+          >
+            <View style={styles.switchRow}>
+              <View style={styles.flex1}>
+                <Text style={[styles.rowTitle, { color: theme.textPrimary }]}>
+                  {biometricLabel} App Lock
+                </Text>
+                <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
+                  {biometricAvailable
+                    ? `Lock Orbit with ${biometricLabel} when switching apps`
+                    : "Not enrolled on this device"}
+                </Text>
+              </View>
+              <Switch
+                value={biometricEnabled}
+                onValueChange={handleToggleBiometric}
+                disabled={!biometricAvailable}
+                trackColor={{ true: theme.statusSuccess, false: theme.borderStrong }}
+              />
+            </View>
+
+            <View style={styles.switchRow}>
+              <View style={styles.flex1}>
+                <Text style={[styles.rowTitle, { color: theme.textPrimary }]}>
+                  Local Reminders & App Badge
+                </Text>
+                <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
+                  Offline device alerts for timed tasks & Today badge count
+                </Text>
+              </View>
+              <Switch
+                value={notificationsEnabled}
+                onValueChange={handleToggleNotifications}
+                trackColor={{ true: theme.statusSuccess, false: theme.borderStrong }}
+              />
             </View>
           </View>
         </View>
@@ -364,6 +467,7 @@ const styles = StyleSheet.create({
   },
   actionText: { fontSize: 13, fontWeight: "600" },
   kvRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  switchRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
   tokenRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   newTokenRow: { flexDirection: "row", gap: 8, marginTop: 4 },
   tokenInput: {

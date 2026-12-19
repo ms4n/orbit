@@ -1,10 +1,12 @@
-import React from "react";
+import React, { useState } from "react";
 import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { getAuthHeaders, resolveOrbitUrl } from "../lib/auth";
+import { haptics } from "../lib/haptics";
 import { useOrbitTheme } from "../theme/ThemeProvider";
 import { RADII } from "../theme/tokens";
+import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
 
 interface MarkdownViewProps {
   markdown: string;
@@ -153,6 +155,7 @@ function InlineText({ text, color, linkColor, codeBg }: { text: string; color: s
 
 export function MarkdownView({ markdown, emptyPlaceholder = "No notes yet." }: MarkdownViewProps) {
   const { theme } = useOrbitTheme();
+  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const trimmed = markdown.trim();
 
   if (!trimmed) {
@@ -204,7 +207,14 @@ export function MarkdownView({ markdown, emptyPlaceholder = "No notes yet." }: M
           return (
             <Pressable
               key={index}
-              onPress={() => Linking.openURL(uri).catch(() => {})}
+              onPress={() => {
+                haptics.light();
+                setLightbox({
+                  uri,
+                  headers: isPrivateOrbit ? authHeaders : undefined,
+                  caption: block.alt || undefined,
+                });
+              }}
               style={[styles.imageWrap, { borderColor: theme.borderHairline }]}
             >
               <Image
@@ -282,6 +292,7 @@ export function MarkdownView({ markdown, emptyPlaceholder = "No notes yet." }: M
           />
         );
       })}
+      <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
     </View>
   );
 }

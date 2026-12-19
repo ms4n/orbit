@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  FlatList,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -9,6 +8,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import {
@@ -23,7 +23,9 @@ import {
   type ReportType,
 } from "@orbit/shared";
 import { OrbitHeader } from "../../src/components/OrbitHeader";
-import { useReports } from "../../src/hooks/useOrbitData";
+import { SwipeableRow } from "../../src/components/SwipeableRow";
+import { useOrbitMutations, useReports } from "../../src/hooks/useOrbitData";
+import { haptics } from "../../src/lib/haptics";
 import { useWorkspace } from "../../src/lib/workspaceContext";
 import { useOrbitTheme } from "../../src/theme/ThemeProvider";
 import { RADII, priorityColor, statusColor } from "../../src/theme/tokens";
@@ -36,6 +38,7 @@ export default function BoardScreen() {
   const { theme } = useOrbitTheme();
   const { activeTeamId, openNewReport, setScreenContext } = useWorkspace();
   const { data, isLoading, isRefetching, refetch, error } = useReports();
+  const { updateReport } = useOrbitMutations();
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
@@ -92,106 +95,134 @@ export default function BoardScreen() {
     };
   }, [data?.reports, activeTeam, projectMap]);
 
+  const nextStatusOf = (status: ReportStatus): ReportStatus =>
+    status === "new" ? "in_progress" : status === "in_progress" ? "done" : "new";
+
   const renderItem = ({ item }: { item: Report }) => {
     const pIds = reportProjectIds(item);
     const stale = isReportStale(item);
     const totalComments = Object.values(item.commentCounts ?? {}).reduce((a, b) => a + b, 0);
+    const nextStatus = nextStatusOf(item.status);
 
     return (
-      <Pressable
-        onPress={() => router.push(`/report/${item.id}`)}
-        style={({ pressed }) => [
-          styles.card,
-          {
-            backgroundColor: theme.bgSurface,
-            borderColor: theme.borderHairline,
-            opacity: pressed ? 0.85 : 1,
-          },
-        ]}
-      >
-        <View style={styles.cardTop}>
-          <View style={styles.metaLeft}>
-            <Text style={[styles.number, { color: theme.textTertiary }]}>#{item.number}</Text>
-            <View style={[styles.typeBadge, { backgroundColor: theme.bgHover }]}>
-              <Text style={[styles.typeText, { color: theme.textSecondary }]}>
-                {REPORT_TYPE_LABELS[item.type].one}
-              </Text>
-            </View>
-            {item.priority ? (
-              <View style={styles.priorityWrap}>
-                <View
-                  style={[styles.dot, { backgroundColor: priorityColor(item.priority, theme) }]}
-                />
-                <Text style={[styles.priorityText, { color: theme.textSecondary }]}>
-                  {item.priority}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-
-          <View style={[styles.statusBadge, { backgroundColor: theme.bgHover }]}>
-            <View style={[styles.dot, { backgroundColor: statusColor(item.status, theme) }]} />
-            <Text style={[styles.statusText, { color: statusColor(item.status, theme) }]}>
-              {REPORT_STATUS_LABELS[item.status]}
-            </Text>
-          </View>
-        </View>
-
-        <Text numberOfLines={2} style={[styles.cardTitle, { color: theme.textPrimary }]}>
-          {item.title}
-        </Text>
-
-        <View style={styles.cardFooter}>
-          <View style={styles.tagsRow}>
-            {pIds.slice(0, 2).map((pid) => {
-              const proj = projectMap.get(pid);
-              if (!proj) return null;
-              return (
-                <View key={pid} style={styles.projTag}>
-                  <View style={[styles.dot, { backgroundColor: proj.color }]} />
-                  <Text numberOfLines={1} style={[styles.projName, { color: theme.textSecondary }]}>
-                    {proj.name}
+      <View style={styles.cardSlot}>
+        <SwipeableRow
+          borderRadius={RADII.card}
+          leftAction={{
+            label: REPORT_STATUS_LABELS[nextStatus],
+            icon: nextStatus === "done" ? "checkmark-circle" : "arrow-forward-circle",
+            color: statusColor(nextStatus, theme),
+            onTrigger: () => {
+              haptics.success();
+              updateReport.mutate({ id: item.id, patch: { status: nextStatus } });
+            },
+          }}
+          rightAction={{
+            label: item.needsInfo ? "Clear info" : "Needs info",
+            icon: "help-circle-outline",
+            color: theme.statusWaiting,
+            onTrigger: () => {
+              haptics.light();
+              updateReport.mutate({ id: item.id, patch: { needsInfo: !item.needsInfo } });
+            },
+          }}
+        >
+          <Pressable
+            onPress={() => router.push(`/report/${item.id}`)}
+            style={({ pressed }) => [
+              styles.card,
+              {
+                backgroundColor: theme.bgSurface,
+                borderColor: theme.borderHairline,
+                opacity: pressed ? 0.88 : 1,
+              },
+            ]}
+          >
+            <View style={styles.cardTop}>
+              <View style={styles.metaLeft}>
+                <Text style={[styles.number, { color: theme.textTertiary }]}>#{item.number}</Text>
+                <View style={[styles.typeBadge, { backgroundColor: theme.bgHover }]}>
+                  <Text style={[styles.typeText, { color: theme.textSecondary }]}>
+                    {REPORT_TYPE_LABELS[item.type].one}
                   </Text>
                 </View>
-              );
-            })}
-            {item.target ? (
-              <View style={[styles.pillTag, { backgroundColor: theme.focusRingSoft }]}>
-                <Text style={[styles.pillTagText, { color: theme.focusRing }]}>{item.target}</Text>
+                {item.priority ? (
+                  <View style={styles.priorityWrap}>
+                    <View
+                      style={[styles.dot, { backgroundColor: priorityColor(item.priority, theme) }]}
+                    />
+                    <Text style={[styles.priorityText, { color: theme.textSecondary }]}>
+                      {item.priority}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
-            ) : null}
-            {item.needsInfo ? (
-              <View style={[styles.pillTag, { backgroundColor: "rgba(191,90,242,0.18)" }]}>
-                <Text style={[styles.pillTagText, { color: theme.statusWaiting }]}>Needs info</Text>
-              </View>
-            ) : null}
-            {stale ? (
-              <View style={[styles.pillTag, { backgroundColor: "rgba(255,159,10,0.16)" }]}>
-                <Text style={[styles.pillTagText, { color: theme.p2High }]}>Stale</Text>
-              </View>
-            ) : null}
-          </View>
 
-          <View style={styles.counters}>
-            {item.pages.length > 0 ? (
-              <View style={styles.counter}>
-                <Ionicons name="document-text-outline" size={12} color={theme.textTertiary} />
-                <Text style={[styles.counterText, { color: theme.textTertiary }]}>
-                  {item.pages.length}
+              <View style={[styles.statusBadge, { backgroundColor: theme.bgHover }]}>
+                <View style={[styles.dot, { backgroundColor: statusColor(item.status, theme) }]} />
+                <Text style={[styles.statusText, { color: statusColor(item.status, theme) }]}>
+                  {REPORT_STATUS_LABELS[item.status]}
                 </Text>
               </View>
-            ) : null}
-            {totalComments > 0 ? (
-              <View style={styles.counter}>
-                <Ionicons name="chatbubble-outline" size={12} color={theme.textTertiary} />
-                <Text style={[styles.counterText, { color: theme.textTertiary }]}>
-                  {totalComments}
-                </Text>
+            </View>
+
+            <Text numberOfLines={2} style={[styles.cardTitle, { color: theme.textPrimary }]}>
+              {item.title}
+            </Text>
+
+            <View style={styles.cardFooter}>
+              <View style={styles.tagsRow}>
+                {pIds.slice(0, 2).map((pid) => {
+                  const proj = projectMap.get(pid);
+                  if (!proj) return null;
+                  return (
+                    <View key={pid} style={styles.projTag}>
+                      <View style={[styles.dot, { backgroundColor: proj.color }]} />
+                      <Text numberOfLines={1} style={[styles.projName, { color: theme.textSecondary }]}>
+                        {proj.name}
+                      </Text>
+                    </View>
+                  );
+                })}
+                {item.target ? (
+                  <View style={[styles.pillTag, { backgroundColor: theme.focusRingSoft }]}>
+                    <Text style={[styles.pillTagText, { color: theme.focusRing }]}>{item.target}</Text>
+                  </View>
+                ) : null}
+                {item.needsInfo ? (
+                  <View style={[styles.pillTag, { backgroundColor: "rgba(191,90,242,0.18)" }]}>
+                    <Text style={[styles.pillTagText, { color: theme.statusWaiting }]}>Needs info</Text>
+                  </View>
+                ) : null}
+                {stale ? (
+                  <View style={[styles.pillTag, { backgroundColor: "rgba(255,159,10,0.16)" }]}>
+                    <Text style={[styles.pillTagText, { color: theme.p2High }]}>Stale</Text>
+                  </View>
+                ) : null}
               </View>
-            ) : null}
-          </View>
-        </View>
-      </Pressable>
+
+              <View style={styles.counters}>
+                {item.pages.length > 0 ? (
+                  <View style={styles.counter}>
+                    <Ionicons name="document-text-outline" size={12} color={theme.textTertiary} />
+                    <Text style={[styles.counterText, { color: theme.textTertiary }]}>
+                      {item.pages.length}
+                    </Text>
+                  </View>
+                ) : null}
+                {totalComments > 0 ? (
+                  <View style={styles.counter}>
+                    <Ionicons name="chatbubble-outline" size={12} color={theme.textTertiary} />
+                    <Text style={[styles.counterText, { color: theme.textTertiary }]}>
+                      {totalComments}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          </Pressable>
+        </SwipeableRow>
+      </View>
     );
   };
 
@@ -299,7 +330,7 @@ export default function BoardScreen() {
           </Text>
         </View>
       ) : (
-        <FlatList
+        <FlashList
           data={filteredReports}
           keyExtractor={(item) => item.id}
           renderItem={renderItem}
@@ -316,7 +347,7 @@ export default function BoardScreen() {
               <Ionicons name="checkmark-done-circle-outline" size={38} color={theme.textTertiary} />
               <Text style={[styles.emptyTitle, { color: theme.textPrimary }]}>All clear</Text>
               <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
-                No items match these filters. Tap + or the Voice Orb to add one.
+                No items match these filters. Tap + or hold the Voice Orb to add one.
               </Text>
             </View>
           }
@@ -339,7 +370,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   filterText: { fontSize: 12, fontWeight: "600" },
-  listContent: { padding: 14, gap: 10, paddingBottom: 112 },
+  listContent: { padding: 14, paddingBottom: 112 },
+  cardSlot: { marginBottom: 10 },
   card: {
     borderRadius: RADII.card,
     borderWidth: StyleSheet.hairlineWidth,

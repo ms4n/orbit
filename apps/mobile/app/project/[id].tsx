@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo } from "react";
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
+import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { REPORT_STATUS_LABELS, reportProjectIds } from "@orbit/shared";
+import { REPORT_STATUS_LABELS, reportProjectIds, type ReportStatus } from "@orbit/shared";
+import { SwipeableRow } from "../../src/components/SwipeableRow";
 import { useOrbitMutations, useReports } from "../../src/hooks/useOrbitData";
+import { haptics } from "../../src/lib/haptics";
 import { useWorkspace } from "../../src/lib/workspaceContext";
 import { useOrbitTheme } from "../../src/theme/ThemeProvider";
 import { RADII, statusColor } from "../../src/theme/tokens";
@@ -16,7 +19,7 @@ export default function ProjectWorkspaceScreen() {
   const { theme } = useOrbitTheme();
   const { openNewReport, setScreenContext, pinnedProjectIds, togglePinProject } = useWorkspace();
   const { data, isRefetching, refetch } = useReports();
-  const { updateReportProject } = useOrbitMutations();
+  const { updateReport, updateReportProject } = useOrbitMutations();
 
   const project = useMemo(
     () => (data?.projects ?? []).find((p) => p.id === id) ?? null,
@@ -86,7 +89,7 @@ export default function ProjectWorkspaceScreen() {
         </Pressable>
       </View>
 
-      <FlatList
+      <FlashList
         data={items}
         keyExtractor={(r) => r.id}
         contentContainerStyle={styles.list}
@@ -97,23 +100,42 @@ export default function ProjectWorkspaceScreen() {
             tintColor={theme.textSecondary}
           />
         }
-        renderItem={({ item }) => (
-          <Pressable
-            onPress={() => router.push(`/report/${item.id}`)}
-            style={[
-              styles.row,
-              { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
-            ]}
-          >
-            <Text style={[styles.num, { color: theme.textTertiary }]}>#{item.number}</Text>
-            <Text numberOfLines={2} style={[styles.rowTitle, { color: theme.textPrimary }]}>
-              {item.title}
-            </Text>
-            <Text style={[styles.status, { color: statusColor(item.status, theme) }]}>
-              {REPORT_STATUS_LABELS[item.status]}
-            </Text>
-          </Pressable>
-        )}
+        renderItem={({ item }) => {
+          const nextStatus: ReportStatus =
+            item.status === "new" ? "in_progress" : item.status === "in_progress" ? "done" : "new";
+          return (
+            <View style={styles.rowSlot}>
+              <SwipeableRow
+                borderRadius={RADII.row}
+                leftAction={{
+                  label: REPORT_STATUS_LABELS[nextStatus],
+                  icon: nextStatus === "done" ? "checkmark-circle" : "arrow-forward-circle",
+                  color: statusColor(nextStatus, theme),
+                  onTrigger: () => {
+                    haptics.success();
+                    updateReport.mutate({ id: item.id, patch: { status: nextStatus } });
+                  },
+                }}
+              >
+                <Pressable
+                  onPress={() => router.push(`/report/${item.id}`)}
+                  style={[
+                    styles.row,
+                    { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
+                  ]}
+                >
+                  <Text style={[styles.num, { color: theme.textTertiary }]}>#{item.number}</Text>
+                  <Text numberOfLines={2} style={[styles.rowTitle, { color: theme.textPrimary }]}>
+                    {item.title}
+                  </Text>
+                  <Text style={[styles.status, { color: statusColor(item.status, theme) }]}>
+                    {REPORT_STATUS_LABELS[item.status]}
+                  </Text>
+                </Pressable>
+              </SwipeableRow>
+            </View>
+          );
+        }}
         ListEmptyComponent={
           <View style={styles.center}>
             <Text style={{ color: theme.textSecondary }}>
@@ -147,7 +169,8 @@ const styles = StyleSheet.create({
   },
   dot: { width: 10, height: 10, borderRadius: 5 },
   title: { flex: 1, fontSize: 17, fontWeight: "600" },
-  list: { padding: 14, gap: 9 },
+  list: { padding: 14 },
+  rowSlot: { marginBottom: 9 },
   row: {
     flexDirection: "row",
     alignItems: "center",
