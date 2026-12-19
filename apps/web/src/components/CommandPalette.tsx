@@ -38,7 +38,7 @@ import {
 } from "@orbit/shared";
 import { api } from "../lib/api";
 import { reportsApi } from "../lib/reportsApi";
-import { Badge, Kbd, ProjectDot, SpotlightDialog, type BadgeTone } from "./ui";
+import { Badge, Kbd, ProjectDot, SpotlightDialog, VisibilityIcon, type BadgeTone } from "./ui";
 import type { ActiveRoute, TeamNavItem } from "./Sidebar";
 import { TYPE_META } from "./reportTypeMeta";
 import { TeamDot } from "./TeamSwitcher";
@@ -519,7 +519,7 @@ export function CommandPalette({
                 <ProjectDot color={p.color} className="w-2.5 h-2.5" />
               </span>
               <span className="flex-1 min-w-0 truncate">{p.name}</span>
-              {p.isPublic && <Globe className="w-3.5 h-3.5 shrink-0 text-[var(--text-tertiary)]" strokeWidth={1.75} aria-label="Public" />}
+              <VisibilityIcon isPublic={p.isPublic} size="sm" label={p.isPublic ? "Public" : "Private"} />
               {open > 0 && <span className="shrink-0 orbit-meta text-[var(--text-tertiary)] tabular-nums">{open} open</span>}
             </Command.Item>
           ),

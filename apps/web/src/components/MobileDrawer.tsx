@@ -6,7 +6,6 @@ import {
   ChevronDown,
   Filter,
   Folder,
-  Globe,
   Layers,
   LogOut,
   Plus,
@@ -29,7 +28,7 @@ import {
 } from "./Sidebar";
 import { TeamDot } from "./TeamSwitcher";
 import { ALL_TEAMS, resolveSidebarTeams } from "../lib/teams";
-import { Button, ProjectDot, cn } from "./ui";
+import { Button, ProjectDot, VisibilityIcon, cn } from "./ui";
 import { updateStatusText, useAppUpdate } from "../lib/appUpdate";
 import { cssColor, paletteVar } from "../lib/colors";
 import { PANEL_FADE, PANEL_SPRING, SHEET_SPRING } from "../lib/motion";
@@ -232,7 +231,7 @@ export const MobileDrawer = memo(function MobileDrawer({
                     }}
                     icon={<TeamDot color={t.color} className="w-2.5 h-2.5" />}
                     label={t.name}
-                    trailing={t.isPublic ? "Public" : undefined}
+                    trailing={t.isPublic ? <VisibilityIcon isPublic size="sm" label="Public team" /> : undefined}
                     count={t.open}
                   />
                 ))}
@@ -262,9 +261,14 @@ export const MobileDrawer = memo(function MobileDrawer({
                         onSelectTeam(t.key);
                         onClose();
                       }}
-                      icon={<Globe style={{ ...ICON_LG, color: cssColor(t.color) }} strokeWidth={STROKE} />}
+                      icon={<TeamDot color={t.color} className="w-2.5 h-2.5" />}
                       label={t.name}
-                      trailing="View only"
+                      trailing={
+                        <span className="inline-flex items-center gap-1.5">
+                          <VisibilityIcon isPublic size="sm" />
+                          View only
+                        </span>
+                      }
                       count={t.open}
                     />
                   ))}
@@ -618,7 +622,7 @@ function DrawerRow({
   icon: ReactNode;
   label: string;
   count?: number;
-  trailing?: string;
+  trailing?: ReactNode;
   /** A control of its own beside the count (the Today pill): laid over the row, never inside its button. */
   accessory?: ReactNode;
   active?: boolean;
@@ -663,7 +667,7 @@ function DrawerRow({
     >
       <span className="w-5 shrink-0 flex items-center justify-center">{icon}</span>
       <span className="flex-1 min-w-0 truncate">{label}</span>
-      {trailing && <span className="orbit-meta text-[var(--text-tertiary)]">{trailing}</span>}
+      {trailing && <span className="shrink-0 inline-flex items-center orbit-meta text-[var(--text-tertiary)]">{trailing}</span>}
       {count !== undefined && count > 0 && (
         <span className="orbit-meta text-[var(--text-tertiary)]">{count}</span>
       )}

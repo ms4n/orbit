@@ -12,3 +12,14 @@ export { BottomSheet } from "./BottomSheet";
 export { Segmented, type SegmentedOption } from "./Segmented";
 export { AdaptiveMenu, MenuHeading } from "./AdaptiveMenu";
 export { Switch } from "./Switch";
+export {
+  VisibilityIcon,
+  VisibilityBadge,
+  visibilityColor,
+  visibilityTint,
+  PUBLIC_COLOR,
+  PRIVATE_COLOR,
+  VISIBILITY_STROKE,
+  type VisibilityIconProps,
+  type VisibilityIconSize,
+} from "./Visibility";

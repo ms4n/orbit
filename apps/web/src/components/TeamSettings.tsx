@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { TEAM_BOARD_MODES, type ReportTeam, type ReportUser, type TeamBoardMode } from "@orbit/shared";
-import { Badge, Button, Input, Segmented, Select, cn } from "./ui";
-import { Check, ChevronDown, Globe, Lock, Pencil, Plus, Trash2, UserPlus, Users, X } from "./ui/Icon";
+import { Badge, Button, Input, Segmented, Select, VisibilityBadge, VisibilityIcon, cn } from "./ui";
+import { Check, ChevronDown, Pencil, Plus, Trash2, UserPlus, Users, X } from "./ui/Icon";
 import { OwnerStack, initials } from "../views/ReportBoardView";
 import { PALETTE, cssColor, nextProjectColor } from "../lib/colors";
 import { BOARD_MODE_LABELS, isValidSlug, previewSlug } from "../lib/teams";
@@ -178,17 +178,14 @@ export function TeamsSection({
                     </span>
                   </span>
                 </button>
-                {t.isPublic ? (
-                  <Badge tone="accent" title="Other teams can read and comment; shown on the public board">
-                    <Globe style={ICON_SM} strokeWidth={1.75} aria-hidden />
-                    Public
-                  </Badge>
-                ) : (
-                  <Badge tone="neutral" title="Only its members (and super admins) see its items">
-                    <Lock style={ICON_SM} strokeWidth={1.75} aria-hidden />
-                    Private
-                  </Badge>
-                )}
+                <VisibilityBadge
+                  isPublic={t.isPublic}
+                  title={
+                    t.isPublic
+                      ? "Other teams can read and comment; shown on the public board"
+                      : "Only its members (and super admins) see its items"
+                  }
+                />
                 <span className="max-sm:hidden inline-flex items-center gap-1.5 text-[var(--text-tertiary)]">
                   <OwnerStack owners={t.members} users={users} size={18} />
                 </span>
@@ -560,7 +557,7 @@ function TeamEditor({
           />
           <span>
             <span className="font-medium inline-flex items-center gap-1.5">
-              <Globe style={ICON_SM} strokeWidth={1.75} aria-hidden />
+              <VisibilityIcon isPublic={isPublic} size="sm" />
               Public team
             </span>
             <span className="block orbit-meta text-[var(--text-tertiary)] mt-0.5">
