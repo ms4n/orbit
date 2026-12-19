@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -19,6 +20,7 @@ import { addDays, getLocalToday, type TaskPriority } from "@orbit/shared";
 import { MarkdownView } from "../../src/components/MarkdownView";
 import { useBootstrap, useOrbitMutations, useTaskDetail } from "../../src/hooks/useOrbitData";
 import { api } from "../../src/lib/api";
+import { haptics } from "../../src/lib/haptics";
 import { useOrbitTheme } from "../../src/theme/ThemeProvider";
 import { RADII, priorityColor } from "../../src/theme/tokens";
 import { startOrbitLiveActivity, stopOrbitLiveActivity } from "../../src/widgets/OrbitFocusActivity";
@@ -33,6 +35,7 @@ export default function TaskDetailScreen() {
   const { data: bootstrap } = useBootstrap();
   const { data: detailData, isLoading } = useTaskDetail(id);
   const {
+    invalidateAll,
     updateTask,
     toggleCompleteTask,
     deleteTask,
@@ -56,6 +59,8 @@ export default function TaskDetailScreen() {
   const [addingTab, setAddingTab] = useState(false);
   const [newTabTitle, setNewTabTitle] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [showMeta, setShowMeta] = useState(false);
+  const [newLabelName, setNewLabelName] = useState("");
 
   useEffect(() => {
     if (shown) setTitleDraft(shown.title);
@@ -68,15 +73,39 @@ export default function TaskDetailScreen() {
 
   if (!shown) {
     return (
-      <View style={[styles.center, { backgroundColor: theme.bgCanvas }]}>
-        {isLoading ? (
-          <ActivityIndicator color={theme.textSecondary} />
-        ) : (
-          <Text style={{ color: theme.textSecondary }}>Task not found.</Text>
-        )}
+      <View style={[styles.screen, { backgroundColor: theme.bgCanvas }]}>
+        <View
+          style={[
+            styles.header,
+            { paddingTop: insets.top + 6, borderBottomColor: theme.borderHairline },
+          ]}
+        >
+          <Pressable onPress={() => router.back()} hitSlop={10} style={styles.iconBtn}>
+            <Ionicons name="chevron-back" size={22} color={theme.textPrimary} />
+          </Pressable>
+          <Text style={[styles.headerTitle, { color: theme.textSecondary }]}>Task</Text>
+        </View>
+        <View style={styles.center}>
+          {isLoading ? (
+            <ActivityIndicator color={theme.textSecondary} />
+          ) : (
+            <Text style={{ color: theme.textSecondary }}>Task not found.</Text>
+          )}
+        </View>
       </View>
     );
   }
+
+  const today = getLocalToday();
+  const tomorrow = addDays(today, 1);
+  const nextWeek = addDays(today, 7);
+  const isCompleted = shown.status === "completed";
+  const currentMarkdown = activePage ? activePage.body : (shown.description ?? "");
+  const projects = (bootstrap?.projects ?? []).filter((p) => !p.archivedAt);
+  const labels = bootstrap?.labels ?? [];
+  const taskReminders = (bootstrap?.reminders ?? []).filter(
+    (r) => r.taskId === shown.id && !r.sentAt
+  );
 
   const handlePinTaskLiveActivity = async () => {
     const ok = await startOrbitLiveActivity(
@@ -88,20 +117,22 @@ export default function TaskDetailScreen() {
         statusLabel: shown.status === "completed" ? "Done" : "Focusing",
         accentHex: priorityColor(shown.priority, theme),
       },
-      `orbit://task/${shown.id}`
+      `orbit://task/${shown.id}`,
+      shown.id
     );
     if (ok) {
-      Alert.alert("Pinned to Dynamic Island", "This task is now live on your Lock Screen & Dynamic Island.");
+      haptics.success();
+      Alert.alert(
+        "Pinned to Dynamic Island",
+        "This task is now live on your Lock Screen & Dynamic Island."
+      );
     } else {
-      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
+      Alert.alert(
+        "Dynamic Island unavailable",
+        "Live Activities require an iOS build with Live Activities enabled."
+      );
     }
   };
-
-  const today = getLocalToday();
-  const tomorrow = addDays(today, 1);
-  const nextWeek = addDays(today, 7);
-  const isCompleted = shown.status === "completed";
-  const currentMarkdown = activePage ? activePage.body : (shown.description ?? "");
 
   const saveTitle = () => {
     const trimmed = titleDraft.trim();
@@ -186,6 +217,39 @@ export default function TaskDetailScreen() {
     }
   };
 
+  const toggleLabel = (labelId: string) => {
+    const current = shown.labels.map((l) => l.id);
+    const next = current.includes(labelId)
+      ? current.filter((x) => x !== labelId)
+      : [...current, labelId];
+    updateTask.mutate({ id: shown.id, patch: { labelIds: next, version: shown.version } });
+  };
+
+  const handleAddLabel = async () => {
+    const trimmed = newLabelName.trim();
+    if (!trimmed) return;
+    try {
+      const created = await api.createLabel(trimmed);
+      setNewLabelName("");
+      const next = [...shown.labels.map((l) => l.id), created.label.id];
+      updateTask.mutate({ id: shown.id, patch: { labelIds: next, version: shown.version } });
+    } catch (err) {
+      Alert.alert("Couldn't create label", err instanceof Error ? err.message : "Try again.");
+    }
+  };
+
+  const handleAddQuickReminder = async (hoursFromNow: number) => {
+    const remindAt = new Date(Date.now() + hoursFromNow * 60 * 60 * 1000).toISOString();
+    try {
+      await api.createReminder(shown.id, remindAt);
+      invalidateAll();
+      haptics.success();
+      Alert.alert("Reminder set", `You'll be reminded in ${hoursFromNow}h.`);
+    } catch (err) {
+      Alert.alert("Couldn't set reminder", err instanceof Error ? err.message : "Try again.");
+    }
+  };
+
   return (
     <KeyboardAvoidingView
       style={[styles.screen, { backgroundColor: theme.bgCanvas }]}
@@ -251,7 +315,7 @@ export default function TaskDetailScreen() {
           <Pressable
             onPress={() => {
               toggleCompleteTask.mutate({ id: shown.id, completed: isCompleted });
-              if (!isCompleted) stopOrbitLiveActivity().catch(() => {});
+              if (!isCompleted) stopOrbitLiveActivity(shown.id).catch(() => {});
             }}
             style={[
               styles.checkbox,
@@ -274,35 +338,31 @@ export default function TaskDetailScreen() {
           />
         </View>
 
-        {/* Schedule & Priority controls */}
+        {shown.externalUrl ? (
+          <Pressable
+            onPress={() => Linking.openURL(shown.externalUrl!).catch(() => {})}
+            style={[
+              styles.linkPill,
+              { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
+            ]}
+          >
+            <Ionicons name="link-outline" size={14} color={theme.focusRing} />
+            <Text numberOfLines={1} style={[styles.linkText, { color: theme.focusRing }]}>
+              {shown.externalUrl}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {/* Schedule controls */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
           {[
             { label: "Today", date: today },
             { label: "Tomorrow", date: tomorrow },
             { label: "Next week", date: nextWeek },
-            { label: "Someday", date: null },
+            { label: "Inbox", date: null },
           ].map((preset) => {
             const active = shown.scheduledDate === preset.date;
-            const handlePinTaskLiveActivity = async () => {
-    const ok = await startOrbitLiveActivity(
-      {
-        kind: "task",
-        badge: `P${shown.priority}`,
-        title: shown.title,
-        subtitle: shown.scheduledDate ? `Scheduled ${shown.scheduledDate}` : "Focus session in Orbit",
-        statusLabel: shown.status === "completed" ? "Done" : "Focusing",
-        accentHex: priorityColor(shown.priority, theme),
-      },
-      `orbit://task/${shown.id}`
-    );
-    if (ok) {
-      Alert.alert("Pinned to Dynamic Island", "This task is now live on your Lock Screen & Dynamic Island.");
-    } else {
-      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
-    }
-  };
-
-  return (
+            return (
               <Pressable
                 key={preset.label}
                 onPress={() =>
@@ -332,29 +392,11 @@ export default function TaskDetailScreen() {
           })}
         </ScrollView>
 
+        {/* Priority, Waiting & Details toggle */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
           {PRIORITIES.map((p) => {
             const active = shown.priority === p;
-            const handlePinTaskLiveActivity = async () => {
-    const ok = await startOrbitLiveActivity(
-      {
-        kind: "task",
-        badge: `P${shown.priority}`,
-        title: shown.title,
-        subtitle: shown.scheduledDate ? `Scheduled ${shown.scheduledDate}` : "Focus session in Orbit",
-        statusLabel: shown.status === "completed" ? "Done" : "Focusing",
-        accentHex: priorityColor(shown.priority, theme),
-      },
-      `orbit://task/${shown.id}`
-    );
-    if (ok) {
-      Alert.alert("Pinned to Dynamic Island", "This task is now live on your Lock Screen & Dynamic Island.");
-    } else {
-      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
-    }
-  };
-
-  return (
+            return (
               <Pressable
                 key={p}
                 onPress={() =>
@@ -405,7 +447,217 @@ export default function TaskDetailScreen() {
               Waiting
             </Text>
           </Pressable>
+          <Pressable
+            onPress={() => setShowMeta((v) => !v)}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: showMeta ? theme.bgActive : theme.bgSurface,
+                borderColor: theme.borderHairline,
+              },
+            ]}
+          >
+            <Ionicons name="options-outline" size={14} color={theme.textSecondary} />
+            <Text style={[styles.chipText, { color: theme.textPrimary }]}>
+              Details{shown.deadline ? ` · Due ${shown.deadline}` : ""}
+            </Text>
+          </Pressable>
         </ScrollView>
+
+        {/* Expandable Deadline, Project, Labels, Reminders panel */}
+        {showMeta ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
+            ]}
+          >
+            <View style={styles.metaGroup}>
+              <Text style={[styles.cardHeaderTitle, { color: theme.textSecondary }]}>Deadline</Text>
+              <View style={styles.wrapRow}>
+                {[
+                  { label: "Today", value: today },
+                  { label: "Tomorrow", value: tomorrow },
+                  { label: "+3d", value: addDays(today, 3) },
+                  { label: "+7d", value: nextWeek },
+                  { label: "None", value: null },
+                ].map((opt) => {
+                  const active = shown.deadline === opt.value;
+                  return (
+                    <Pressable
+                      key={opt.label}
+                      onPress={() =>
+                        updateTask.mutate({
+                          id: shown.id,
+                          patch: { deadline: opt.value, version: shown.version },
+                        })
+                      }
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: active ? "rgba(255,69,58,0.18)" : theme.bgCanvas,
+                          borderColor: active ? theme.p1Urgent : theme.borderHairline,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.chipText,
+                          { color: active ? theme.p1Urgent : theme.textSecondary },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            {projects.length > 0 ? (
+              <View style={styles.metaGroup}>
+                <Text style={[styles.cardHeaderTitle, { color: theme.textSecondary }]}>List</Text>
+                <View style={styles.wrapRow}>
+                  <Pressable
+                    onPress={() =>
+                      updateTask.mutate({
+                        id: shown.id,
+                        patch: { projectId: null, version: shown.version },
+                      })
+                    }
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: shown.projectId === null ? theme.bgActive : theme.bgCanvas,
+                        borderColor: theme.borderHairline,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: theme.textSecondary }]}>Inbox</Text>
+                  </Pressable>
+                  {projects.map((p) => {
+                    const active = shown.projectId === p.id;
+                    return (
+                      <Pressable
+                        key={p.id}
+                        onPress={() =>
+                          updateTask.mutate({
+                            id: shown.id,
+                            patch: { projectId: p.id, version: shown.version },
+                          })
+                        }
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? theme.bgActive : theme.bgCanvas,
+                            borderColor: active ? p.color : theme.borderHairline,
+                          },
+                        ]}
+                      >
+                        <View style={[styles.dot, { backgroundColor: p.color }]} />
+                        <Text style={[styles.chipText, { color: theme.textPrimary }]}>{p.name}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
+            <View style={styles.metaGroup}>
+              <Text style={[styles.cardHeaderTitle, { color: theme.textSecondary }]}>Labels</Text>
+              <View style={styles.wrapRow}>
+                {labels.map((l) => {
+                  const active = shown.labels.some((x) => x.id === l.id);
+                  return (
+                    <Pressable
+                      key={l.id}
+                      onPress={() => toggleLabel(l.id)}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: active ? theme.focusRingSoft : theme.bgCanvas,
+                          borderColor: active ? theme.focusRing : theme.borderHairline,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.chipText,
+                          { color: active ? theme.focusRing : theme.textSecondary },
+                        ]}
+                      >
+                        @{l.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <View style={styles.inlineRow}>
+                <TextInput
+                  value={newLabelName}
+                  onChangeText={setNewLabelName}
+                  placeholder="New label..."
+                  placeholderTextColor={theme.textTertiary}
+                  onSubmitEditing={handleAddLabel}
+                  style={[
+                    styles.inlineInput,
+                    {
+                      color: theme.textPrimary,
+                      backgroundColor: theme.bgCanvas,
+                      borderColor: theme.borderHairline,
+                    },
+                  ]}
+                />
+                <Pressable
+                  onPress={handleAddLabel}
+                  style={[styles.smallBtn, { backgroundColor: theme.accentPrimary }]}
+                >
+                  <Text style={{ color: theme.accentContrast, fontWeight: "600", fontSize: 12 }}>
+                    Add
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            <View style={styles.metaGroup}>
+              <Text style={[styles.cardHeaderTitle, { color: theme.textSecondary }]}>
+                Reminders ({taskReminders.length})
+              </Text>
+              <View style={styles.wrapRow}>
+                {[
+                  { label: "In 1 hour", hours: 1 },
+                  { label: "In 3 hours", hours: 3 },
+                  { label: "Tomorrow", hours: 24 },
+                ].map((r) => (
+                  <Pressable
+                    key={r.label}
+                    onPress={() => handleAddQuickReminder(r.hours)}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: theme.bgCanvas, borderColor: theme.borderHairline },
+                    ]}
+                  >
+                    <Ionicons name="alarm-outline" size={13} color={theme.textSecondary} />
+                    <Text style={[styles.chipText, { color: theme.textPrimary }]}>{r.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {taskReminders.map((rem) => (
+                <View key={rem.id} style={styles.remRow}>
+                  <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
+                    {new Date(rem.remindAt).toLocaleString()}
+                  </Text>
+                  <Pressable
+                    onPress={() => api.deleteReminder(rem.id).then(invalidateAll).catch(() => {})}
+                    hitSlop={8}
+                  >
+                    <Ionicons name="close-circle" size={16} color={theme.textTertiary} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
 
         {/* Task Markdown Tabs */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
@@ -433,26 +685,7 @@ export default function TaskDetailScreen() {
           </Pressable>
           {(task?.pages ?? shown.pages).map((p) => {
             const active = activeTab === p.id;
-            const handlePinTaskLiveActivity = async () => {
-    const ok = await startOrbitLiveActivity(
-      {
-        kind: "task",
-        badge: `P${shown.priority}`,
-        title: shown.title,
-        subtitle: shown.scheduledDate ? `Scheduled ${shown.scheduledDate}` : "Focus session in Orbit",
-        statusLabel: shown.status === "completed" ? "Done" : "Focusing",
-        accentHex: priorityColor(shown.priority, theme),
-      },
-      `orbit://task/${shown.id}`
-    );
-    if (ok) {
-      Alert.alert("Pinned to Dynamic Island", "This task is now live on your Lock Screen & Dynamic Island.");
-    } else {
-      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
-    }
-  };
-
-  return (
+            return (
               <Pressable
                 key={p.id}
                 onPress={() => {
@@ -622,7 +855,34 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   titleInput: { flex: 1, fontSize: 20, fontWeight: "700", lineHeight: 26 },
+  linkPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    height: 36,
+    borderRadius: RADII.control,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  linkText: { flex: 1, fontSize: 13 },
   rowGap: { flexDirection: "row", alignItems: "center", gap: 7 },
+  wrapRow: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
+  metaGroup: { gap: 8 },
+  inlineRow: { flexDirection: "row", gap: 8 },
+  inlineInput: {
+    flex: 1,
+    height: 34,
+    borderRadius: RADII.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    fontSize: 13,
+  },
+  remRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 2,
+  },
   chip: {
     flexDirection: "row",
     alignItems: "center",
@@ -653,7 +913,13 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   addTabInput: { flex: 1, fontSize: 14, paddingHorizontal: 6 },
-  smallBtn: { paddingHorizontal: 14, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+  smallBtn: {
+    paddingHorizontal: 14,
+    height: 34,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   card: {
     borderRadius: RADII.card,
     borderWidth: StyleSheet.hairlineWidth,
@@ -661,7 +927,12 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   cardHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  cardHeaderTitle: { fontSize: 12, fontWeight: "600", textTransform: "uppercase", letterSpacing: 0.4 },
+  cardHeaderTitle: {
+    fontSize: 12,
+    fontWeight: "600",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
   cardTools: { flexDirection: "row", alignItems: "center", gap: 14 },
   editor: {
     minHeight: 160,

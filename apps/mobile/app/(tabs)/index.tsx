@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -9,15 +9,19 @@ import {
   View,
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
-import { Link } from "expo-router";
+import { Link, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import {
   REPORT_STATUSES,
   REPORT_STATUS_LABELS,
   REPORT_TYPE_LABELS,
+  boardTypes,
+  canEditReport,
+  effectiveTeamIds,
+  isInTeam,
+  isReadOnlyTeamBoard,
   isReportStale,
   reportProjectIds,
-  reportTeamIds,
   type Report,
   type ReportStatus,
   type ReportType,
@@ -25,6 +29,7 @@ import {
 import { OrbitHeader } from "../../src/components/OrbitHeader";
 import { SwipeableRow } from "../../src/components/SwipeableRow";
 import { useOrbitMutations, useReports } from "../../src/hooks/useOrbitData";
+import { useAuth } from "../../src/lib/auth";
 import { haptics } from "../../src/lib/haptics";
 import { useWorkspace } from "../../src/lib/workspaceContext";
 import { useOrbitTheme } from "../../src/theme/ThemeProvider";
@@ -35,6 +40,7 @@ type TypeFilter = "all" | ReportType;
 
 export default function BoardScreen() {
   const { theme } = useOrbitTheme();
+  const { user } = useAuth();
   const { activeTeamId, openNewReport, setScreenContext } = useWorkspace();
   const { data, isLoading, isRefetching, refetch, error } = useReports();
   const { updateReport } = useOrbitMutations();
@@ -42,15 +48,31 @@ export default function BoardScreen() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
   const [onlyNeedsInfo, setOnlyNeedsInfo] = useState(false);
+  const [onlyMine, setOnlyMine] = useState(false);
+
+  const teams = data?.teams ?? [];
+  const viewer = data?.viewer;
 
   const activeTeam = useMemo(
-    () => (data?.teams ?? []).find((t) => t.id === activeTeamId) ?? null,
-    [data?.teams, activeTeamId]
+    () => teams.find((t) => t.id === activeTeamId) ?? null,
+    [teams, activeTeamId]
   );
 
-  useEffect(() => {
-    setScreenContext({ activeTeam: activeTeam?.slug ?? activeTeam?.id });
-  }, [activeTeam?.id, activeTeam?.slug, setScreenContext]);
+  const readOnlyBoard = useMemo(
+    () => isReadOnlyTeamBoard(viewer, activeTeam),
+    [viewer, activeTeam]
+  );
+
+  const allowedTypes = useMemo<ReportType[]>(
+    () => (activeTeam ? boardTypes(activeTeam.boardMode) : ["bug", "feature", "task"]),
+    [activeTeam]
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      setScreenContext({ activeTeam: activeTeam?.slug ?? activeTeam?.id });
+    }, [activeTeam?.id, activeTeam?.slug, setScreenContext])
+  );
 
   const projectMap = useMemo(() => {
     const map = new Map<string, { name: string; color: string; teamId?: string | null }>();
@@ -58,41 +80,46 @@ export default function BoardScreen() {
     return map;
   }, [data?.projects]);
 
-  const filteredReports = useMemo(() => {
+  const teamScopedReports = useMemo(() => {
     const list = data?.reports ?? [];
+    const viewerEmail = (viewer?.email ?? user?.email ?? "").toLowerCase();
     return list.filter((r) => {
       if (activeTeam) {
-        const tIds = reportTeamIds(r);
-        const pIds = reportProjectIds(r);
-        const matchesTeam =
-          tIds.includes(activeTeam.id) ||
-          pIds.some((pid) => projectMap.get(pid)?.teamId === activeTeam.id);
-        if (!matchesTeam) return false;
+        if (!isInTeam(r, activeTeam.id, projectMap)) return false;
+        if (!allowedTypes.includes(r.type)) return false;
+        return true;
       }
+      // All Teams view: non-admins only see own-team, owned, or self-created items.
+      if (viewer && !viewer.isSuperAdmin && teams.length > 0) {
+        const ownTeam = effectiveTeamIds(r, projectMap).some((tid) => viewer.teamIds.includes(tid));
+        const owned = viewerEmail && r.owners.some((o) => o.toLowerCase() === viewerEmail);
+        const created = viewerEmail && r.createdBy.toLowerCase() === viewerEmail;
+        if (!ownTeam && !owned && !created) return false;
+      }
+      return true;
+    });
+  }, [data?.reports, activeTeam, projectMap, allowedTypes, viewer, user?.email, teams.length]);
+
+  const filteredReports = useMemo(() => {
+    const myEmail = (viewer?.email ?? user?.email ?? "").toLowerCase();
+    return teamScopedReports.filter((r) => {
       if (statusFilter !== "all" && r.status !== statusFilter) return false;
       if (typeFilter !== "all" && r.type !== typeFilter) return false;
       if (onlyNeedsInfo && !r.needsInfo) return false;
+      if (onlyMine && myEmail && !r.owners.some((o) => o.toLowerCase() === myEmail)) return false;
       return true;
     });
-  }, [data?.reports, activeTeam, projectMap, statusFilter, typeFilter, onlyNeedsInfo]);
+  }, [teamScopedReports, statusFilter, typeFilter, onlyNeedsInfo, onlyMine, viewer?.email, user?.email]);
 
-  const counts = useMemo(() => {
-    const base = (data?.reports ?? []).filter((r) => {
-      if (!activeTeam) return true;
-      const tIds = reportTeamIds(r);
-      const pIds = reportProjectIds(r);
-      return (
-        tIds.includes(activeTeam.id) ||
-        pIds.some((pid) => projectMap.get(pid)?.teamId === activeTeam.id)
-      );
-    });
-    return {
-      all: base.length,
-      new: base.filter((r) => r.status === "new").length,
-      in_progress: base.filter((r) => r.status === "in_progress").length,
-      done: base.filter((r) => r.status === "done").length,
-    };
-  }, [data?.reports, activeTeam, projectMap]);
+  const counts = useMemo(
+    () => ({
+      all: teamScopedReports.length,
+      new: teamScopedReports.filter((r) => r.status === "new").length,
+      in_progress: teamScopedReports.filter((r) => r.status === "in_progress").length,
+      done: teamScopedReports.filter((r) => r.status === "done").length,
+    }),
+    [teamScopedReports]
+  );
 
   const nextStatusOf = (status: ReportStatus): ReportStatus =>
     status === "new" ? "in_progress" : status === "in_progress" ? "done" : "new";
@@ -102,42 +129,21 @@ export default function BoardScreen() {
     const stale = isReportStale(item);
     const totalComments = Object.values(item.commentCounts ?? {}).reduce((a, b) => a + b, 0);
     const nextStatus = nextStatusOf(item.status);
+    const editable = canEditReport(viewer, item, projectMap, teams.length);
 
-    return (
-      <View style={styles.cardSlot}>
-        <SwipeableRow
-          borderRadius={RADII.card}
-          leftAction={{
-            label: REPORT_STATUS_LABELS[nextStatus],
-            icon: nextStatus === "done" ? "checkmark-circle" : "arrow-forward-circle",
-            color: statusColor(nextStatus, theme),
-            onTrigger: () => {
-              haptics.success();
-              updateReport.mutate({ id: item.id, patch: { status: nextStatus } });
-            },
-          }}
-          rightAction={{
-            label: item.needsInfo ? "Clear info" : "Needs info",
-            icon: "help-circle-outline",
-            color: theme.statusWaiting,
-            onTrigger: () => {
-              haptics.light();
-              updateReport.mutate({ id: item.id, patch: { needsInfo: !item.needsInfo } });
-            },
-          }}
-        >
-          <Link href={`/report/${item.id}`} asChild>
-            <Link.AppleZoom>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.card,
-                  {
-                    backgroundColor: theme.bgSurface,
-                    borderColor: theme.borderHairline,
-                    opacity: pressed ? 0.88 : 1,
-                  },
-                ]}
-              >
+    const cardNode = (
+      <Link href={`/report/${item.id}`} asChild>
+        <Link.AppleZoom>
+          <Pressable
+            style={({ pressed }) => [
+              styles.card,
+              {
+                backgroundColor: theme.bgSurface,
+                borderColor: theme.borderHairline,
+                opacity: pressed ? 0.88 : 1,
+              },
+            ]}
+          >
             <View style={styles.cardTop}>
               <View style={styles.metaLeft}>
                 <Text style={[styles.number, { color: theme.textTertiary }]}>#{item.number}</Text>
@@ -202,6 +208,14 @@ export default function BoardScreen() {
               </View>
 
               <View style={styles.counters}>
+                {item.owners.length > 0 ? (
+                  <View style={[styles.ownerPill, { backgroundColor: theme.bgHover }]}>
+                    <Text style={[styles.counterText, { color: theme.textSecondary }]}>
+                      {item.owners[0]!.slice(0, 2).toUpperCase()}
+                      {item.owners.length > 1 ? `+${item.owners.length - 1}` : ""}
+                    </Text>
+                  </View>
+                ) : null}
                 {item.pages.length > 0 ? (
                   <View style={styles.counter}>
                     <Ionicons name="document-text-outline" size={12} color={theme.textTertiary} />
@@ -221,8 +235,38 @@ export default function BoardScreen() {
               </View>
             </View>
           </Pressable>
-            </Link.AppleZoom>
-          </Link>
+        </Link.AppleZoom>
+      </Link>
+    );
+
+    if (!editable) {
+      return <View style={styles.cardSlot}>{cardNode}</View>;
+    }
+
+    return (
+      <View style={styles.cardSlot}>
+        <SwipeableRow
+          borderRadius={RADII.card}
+          leftAction={{
+            label: REPORT_STATUS_LABELS[nextStatus],
+            icon: nextStatus === "done" ? "checkmark-circle" : "arrow-forward-circle",
+            color: statusColor(nextStatus, theme),
+            onTrigger: () => {
+              haptics.success();
+              updateReport.mutate({ id: item.id, patch: { status: nextStatus } });
+            },
+          }}
+          rightAction={{
+            label: item.needsInfo ? "Clear info" : "Needs info",
+            icon: "help-circle-outline",
+            color: theme.statusWaiting,
+            onTrigger: () => {
+              haptics.light();
+              updateReport.mutate({ id: item.id, patch: { needsInfo: !item.needsInfo } });
+            },
+          }}
+        >
+          {cardNode}
         </SwipeableRow>
       </View>
     );
@@ -232,9 +276,13 @@ export default function BoardScreen() {
     <View style={[styles.screen, { backgroundColor: theme.bgCanvas }]}>
       <OrbitHeader
         title={activeTeam ? activeTeam.name : "Board"}
-        subtitle={`${filteredReports.length} items`}
+        subtitle={
+          readOnlyBoard
+            ? `${filteredReports.length} items · View only`
+            : `${filteredReports.length} items`
+        }
         accentDotColor={activeTeam?.color ?? null}
-        onAddPress={() => openNewReport(null)}
+        onAddPress={readOnlyBoard ? undefined : () => openNewReport(null)}
         addLabel="New report"
       />
 
@@ -251,7 +299,10 @@ export default function BoardScreen() {
             return (
               <Pressable
                 key={st}
-                onPress={() => setStatusFilter(st)}
+                onPress={() => {
+                  haptics.select();
+                  setStatusFilter(st);
+                }}
                 style={[
                   styles.filterChip,
                   {
@@ -273,7 +324,33 @@ export default function BoardScreen() {
           })}
 
           <Pressable
-            onPress={() => setOnlyNeedsInfo((v) => !v)}
+            onPress={() => {
+              haptics.select();
+              setOnlyMine((v) => !v);
+            }}
+            style={[
+              styles.filterChip,
+              {
+                backgroundColor: onlyMine ? theme.focusRingSoft : theme.bgSurface,
+                borderColor: onlyMine ? theme.focusRing : theme.borderHairline,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.filterText,
+                { color: onlyMine ? theme.focusRing : theme.textSecondary },
+              ]}
+            >
+              Mine
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              haptics.select();
+              setOnlyNeedsInfo((v) => !v);
+            }}
             style={[
               styles.filterChip,
               {
@@ -292,44 +369,74 @@ export default function BoardScreen() {
             </Text>
           </Pressable>
 
-          {(["bug", "feature", "task"] as ReportType[]).map((t) => {
-            const active = typeFilter === t;
-            return (
-              <Pressable
-                key={t}
-                onPress={() => setTypeFilter(active ? "all" : t)}
-                style={[
-                  styles.filterChip,
-                  {
-                    backgroundColor: active ? theme.bgActive : theme.bgSurface,
-                    borderColor: active ? theme.borderStrong : theme.borderHairline,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterText,
-                    { color: active ? theme.textPrimary : theme.textSecondary },
-                  ]}
-                >
-                  {REPORT_TYPE_LABELS[t].many}
-                </Text>
-              </Pressable>
-            );
-          })}
+          {allowedTypes.length > 1
+            ? allowedTypes.map((t) => {
+                const active = typeFilter === t;
+                return (
+                  <Pressable
+                    key={t}
+                    onPress={() => {
+                      haptics.select();
+                      setTypeFilter(active ? "all" : t);
+                    }}
+                    style={[
+                      styles.filterChip,
+                      {
+                        backgroundColor: active ? theme.bgActive : theme.bgSurface,
+                        borderColor: active ? theme.borderStrong : theme.borderHairline,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.filterText,
+                        { color: active ? theme.textPrimary : theme.textSecondary },
+                      ]}
+                    >
+                      {REPORT_TYPE_LABELS[t].many}
+                    </Text>
+                  </Pressable>
+                );
+              })
+            : null}
         </ScrollView>
       </View>
+
+      {error && data ? (
+        <Pressable
+          onPress={() => {
+            void refetch();
+          }}
+          style={[
+            styles.staleBanner,
+            { backgroundColor: "rgba(255,159,10,0.14)", borderBottomColor: theme.borderHairline },
+          ]}
+        >
+          <Ionicons name="cloud-offline-outline" size={14} color={theme.p2High} />
+          <Text style={[styles.staleText, { color: theme.p2High }]}>
+            Showing cached board · Tap to retry
+          </Text>
+        </Pressable>
+      ) : null}
 
       {isLoading && !data ? (
         <View style={styles.center}>
           <ActivityIndicator color={theme.textSecondary} />
         </View>
-      ) : error ? (
+      ) : error && !data ? (
         <View style={styles.center}>
           <Text style={[styles.emptyTitle, { color: theme.p1Urgent }]}>Couldn't load board</Text>
           <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
             {error instanceof Error ? error.message : "Check your connection."}
           </Text>
+          <Pressable
+            onPress={() => {
+              void refetch();
+            }}
+            style={[styles.retryBtn, { backgroundColor: theme.bgSurface, borderColor: theme.borderStrong }]}
+          >
+            <Text style={{ color: theme.textPrimary, fontWeight: "600", fontSize: 13 }}>Retry</Text>
+          </Pressable>
         </View>
       ) : (
         <FlashList
@@ -351,7 +458,8 @@ export default function BoardScreen() {
               <Ionicons name="checkmark-done-circle-outline" size={38} color={theme.textTertiary} />
               <Text style={[styles.emptyTitle, { color: theme.textPrimary }]}>All clear</Text>
               <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
-                No items match these filters. Tap + or hold the Voice Orb to add one.
+                No items match these filters.
+                {readOnlyBoard ? "" : " Tap + or hold the Voice Orb to add one."}
               </Text>
             </View>
           }
@@ -374,6 +482,15 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   filterText: { fontSize: 12, fontWeight: "600" },
+  staleBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  staleText: { fontSize: 12, fontWeight: "600" },
   listContent: { padding: 14, paddingBottom: 112 },
   cardSlot: { marginBottom: 10 },
   card: {
@@ -411,10 +528,20 @@ const styles = StyleSheet.create({
   projName: { fontSize: 12, fontWeight: "500" },
   pillTag: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
   pillTagText: { fontSize: 11, fontWeight: "600" },
-  counters: { flexDirection: "row", alignItems: "center", gap: 8 },
+  counters: { flexDirection: "row", alignItems: "center", gap: 7 },
+  ownerPill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
   counter: { flexDirection: "row", alignItems: "center", gap: 3 },
   counterText: { fontSize: 11, fontWeight: "600" },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 32, gap: 8 },
   emptyTitle: { fontSize: 16, fontWeight: "600" },
   emptySub: { fontSize: 13, textAlign: "center", lineHeight: 18 },
+  retryBtn: {
+    marginTop: 8,
+    paddingHorizontal: 18,
+    height: 36,
+    borderRadius: RADII.control,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
 });

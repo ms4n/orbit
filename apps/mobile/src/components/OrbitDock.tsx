@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Linking,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+} from "react-native";
+import * as Crypto from "expo-crypto";
 import type { Tabs } from "expo-router";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -25,6 +35,7 @@ import {
 } from "../lib/assistantApi";
 import { haptics } from "../lib/haptics";
 import { INDICATOR_SPRING, PRESS_SPRING } from "../lib/motion";
+import { saveVoiceBackup } from "../lib/voiceBackup";
 import { useWorkspace } from "../lib/workspaceContext";
 import { useOrbitTheme } from "../theme/ThemeProvider";
 import { RADII } from "../theme/tokens";
@@ -40,6 +51,14 @@ const TABS = [
 
 const PAD = 5;
 const CANCEL_SLIDE_PX = -72;
+const MAX_HOLD_SECONDS = 60;
+const WARN_HOLD_SECONDS = 50;
+
+function formatMmSs(totalSec: number): string {
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 export function OrbitDock({ state }: OrbitTabBarProps) {
   const router = useRouter();
@@ -63,8 +82,10 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
   const [quickToast, setQuickToast] = useState<AssistantResult | null>(null);
   const [undoingToast, setUndoingToast] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdStartedRef = useRef(false);
+  const holdWantedRef = useRef(false);
+  const recordingActiveRef = useRef(false);
   const cancellingRef = useRef(false);
+  const warned50Ref = useRef(false);
 
   const orbScale = useSharedValue(1);
   const auraScale = useSharedValue(1);
@@ -174,26 +195,51 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
 
   // Hold-to-Talk Voice Orb callbacks
   const startHoldRecording = useCallback(async () => {
-    if (sendingVoice) return;
-    const perm = await AudioModule.requestRecordingPermissionsAsync();
-    if (!perm.granted) {
-      setVoiceOpen(true);
+    if (sendingVoice || holdWantedRef.current) return;
+    holdWantedRef.current = true;
+    cancellingRef.current = false;
+    warned50Ref.current = false;
+    setCancellingVoice(false);
+
+    // Check existing permission first so we never launch an OS dialog mid-hold.
+    const existing = await AudioModule.getRecordingPermissionsAsync();
+    if (!existing.granted) {
+      holdWantedRef.current = false;
+      const req = await AudioModule.requestRecordingPermissionsAsync();
+      if (!req.granted) {
+        Alert.alert(
+          "Microphone access needed",
+          "Allow microphone access in Settings to use Orbit Hold-to-Talk.",
+          [
+            { text: "Cancel", style: "cancel" },
+            { text: "Open Settings", onPress: () => Linking.openSettings().catch(() => {}) },
+          ]
+        );
+      }
       return;
     }
+
+    // Finger may have already released while checking permissions.
+    if (!holdWantedRef.current) return;
+
     try {
-      holdStartedRef.current = true;
-      cancellingRef.current = false;
-      setCancellingVoice(false);
       await AudioModule.setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();
+      if (!holdWantedRef.current) {
+        await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+        return;
+      }
       recorder.record();
+      recordingActiveRef.current = true;
       setHoldingVoice(true);
       haptics.heavy();
     } catch {
-      holdStartedRef.current = false;
+      holdWantedRef.current = false;
+      recordingActiveRef.current = false;
       setHoldingVoice(false);
+      await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
     }
-  }, [recorder, sendingVoice, setVoiceOpen]);
+  }, [recorder, sendingVoice]);
 
   const updateHoldCancel = useCallback((cancel: boolean) => {
     if (cancellingRef.current === cancel) return;
@@ -204,37 +250,72 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
   }, []);
 
   const finishHoldRecording = useCallback(async () => {
-    if (!holdStartedRef.current) return;
-    holdStartedRef.current = false;
+    const wasWanted = holdWantedRef.current;
+    holdWantedRef.current = false;
+    if (!wasWanted && !recordingActiveRef.current) return;
+
+    const wasRecording = recordingActiveRef.current;
+    recordingActiveRef.current = false;
     const shouldCancel = cancellingRef.current;
     setHoldingVoice(false);
     setCancellingVoice(false);
     cancellingRef.current = false;
 
+    if (!wasRecording) return;
+
     try {
       await recorder.stop();
-      if (shouldCancel) {
-        haptics.error();
-        return;
-      }
-      const uri = recorder.uri;
-      if (!uri) return;
-      setSendingVoice(true);
-      const res = await sendAssistantVoice(uri, screenContext);
+    } finally {
+      // Reset iOS audio routing so subsequent playback uses speaker instead of earpiece.
+      await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+    }
+
+    if (shouldCancel) {
+      haptics.error();
+      return;
+    }
+
+    const uri = recorder.uri;
+    if (!uri) return;
+    const idemKey = Crypto.randomUUID();
+    setSendingVoice(true);
+    try {
+      const res = await sendAssistantVoice(uri, screenContext, "audio/m4a", idemKey);
       invalidateAll();
       haptics.success();
       showToast(res);
     } catch (err) {
       haptics.error();
+      await saveVoiceBackup({
+        id: idemKey,
+        uri,
+        idempotencyKey: idemKey,
+        screenContext,
+        createdAt: new Date().toISOString(),
+        error: err instanceof Error ? err.message : "Upload failed",
+      });
       showToast({
         transcript: "",
-        reply: err instanceof Error ? err.message : "Voice command failed.",
+        reply: "Saved recording locally. Tap the orb to retry.",
         actions: [],
       });
     } finally {
       setSendingVoice(false);
     }
   }, [invalidateAll, recorder, screenContext, showToast]);
+
+  // Auto-warn at 50s and auto-stop at 60s to match Orbit web's voice cap.
+  const recSec = Math.floor((recorderState.durationMillis ?? 0) / 1000);
+  useEffect(() => {
+    if (!holdingVoice) return;
+    if (recSec >= WARN_HOLD_SECONDS && !warned50Ref.current) {
+      warned50Ref.current = true;
+      haptics.warning();
+    }
+    if (recSec >= MAX_HOLD_SECONDS) {
+      void finishHoldRecording();
+    }
+  }, [holdingVoice, recSec, finishHoldRecording]);
 
   const openVoiceSheet = useCallback(() => {
     haptics.medium();
@@ -263,12 +344,9 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
     .onUpdate((e) => {
       runOnJS(updateHoldCancel)(e.translationX < CANCEL_SLIDE_PX);
     })
-    .onEnd(() => {
-      orbScale.value = withSpring(1, PRESS_SPRING);
-      runOnJS(finishHoldRecording)();
-    })
     .onFinalize(() => {
       orbScale.value = withSpring(1, PRESS_SPRING);
+      runOnJS(finishHoldRecording)();
     });
 
   const orbGesture = Gesture.Exclusive(orbHold, orbTap);
@@ -287,7 +365,6 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
   }));
 
   const shownIndex = hoverIndex ?? state.index;
-  const recSec = Math.floor((recorderState.durationMillis ?? 0) / 1000);
   const useLiquidGlass = isLiquidGlassAvailable();
 
   const dockBarContent = (
@@ -344,7 +421,14 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
           const active = shownIndex === idx;
           const Icon = tab.Icon;
           return (
-            <View key={tab.name} style={styles.tabSlot}>
+            <View
+              key={tab.name}
+              accessible
+              accessibilityRole="tab"
+              accessibilityLabel={tab.label}
+              accessibilityState={{ selected: active }}
+              style={styles.tabSlot}
+            >
               <Icon active={active} size={23} />
               <Text
                 numberOfLines={1}
@@ -417,7 +501,12 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
 
       {/* Floating Voice Orb: Tap to open sheet, Hold to talk immediately */}
       <GestureDetector gesture={orbGesture}>
-        <Animated.View style={[styles.orbWrap, orbAnimStyle]}>
+        <Animated.View
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel="Orbit Voice Assistant. Tap to open, press and hold to talk."
+          style={[styles.orbWrap, orbAnimStyle]}
+        >
           <Animated.View
             pointerEvents="none"
             style={[
@@ -516,7 +605,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
               >
                 {cancellingVoice
                   ? "Release to cancel"
-                  : `Listening 0:${String(recSec).padStart(2, "0")} · Slide left to cancel`}
+                  : `Listening ${formatMmSs(recSec)} · Slide left to cancel`}
               </Text>
             </>
           )}

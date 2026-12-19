@@ -219,7 +219,16 @@ export default function SettingsScreen() {
                 <Pressable
                   key={acc.email}
                   disabled={current}
-                  onPress={() => switchAccount(acc.email).then(invalidateAll).catch(() => {})}
+                  onPress={() =>
+                    switchAccount(acc.email)
+                      .then(invalidateAll)
+                      .catch((err) =>
+                        Alert.alert(
+                          "Couldn't switch account",
+                          err instanceof Error ? err.message : "Try again."
+                        )
+                      )
+                  }
                   style={[styles.row, { borderBottomColor: theme.borderHairline }]}
                 >
                   <Ionicons
@@ -247,13 +256,22 @@ export default function SettingsScreen() {
               </Pressable>
               <Pressable
                 onPress={() =>
-                  Alert.alert("Sign out?", "Sign out of the active Orbit account?", [
+                  Alert.alert("Sign out?", "Choose whether to sign out of this account or all accounts.", [
                     { text: "Cancel", style: "cancel" },
                     {
-                      text: "Sign out",
+                      text: "Sign out active",
                       style: "destructive",
                       onPress: () => signOut(false),
                     },
+                    ...(accounts.length > 1
+                      ? [
+                          {
+                            text: "Sign out all",
+                            style: "destructive" as const,
+                            onPress: () => signOut(true),
+                          },
+                        ]
+                      : []),
                   ])
                 }
                 style={[styles.actionBtn, { backgroundColor: theme.bgCanvas, borderColor: theme.borderHairline }]}

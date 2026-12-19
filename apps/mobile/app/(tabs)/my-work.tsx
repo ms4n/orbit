@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -9,9 +9,15 @@ import {
   Text,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { REPORT_STATUS_LABELS, addDays, getLocalToday, type Task } from "@orbit/shared";
+import {
+  REPORT_STATUS_LABELS,
+  addDays,
+  canEditReport,
+  getLocalToday,
+  type Task,
+} from "@orbit/shared";
 import { OrbitHeader } from "../../src/components/OrbitHeader";
 import { SwipeableRow } from "../../src/components/SwipeableRow";
 import { useBootstrap, useOrbitMutations, useReports } from "../../src/hooks/useOrbitData";
@@ -42,13 +48,24 @@ export default function MyWorkScreen() {
   const { toggleCompleteTask, updateTask, deleteTask, restoreTask, updateReport, invalidateAll } =
     useOrbitMutations();
   const [sortingAi, setSortingAi] = useState(false);
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [undoToast, setUndoToast] = useState<{ label: string; undo: () => void } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showUndo = useCallback((label: string, undo: () => void) => {
+    setUndoToast({ label, undo });
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = setTimeout(() => setUndoToast(null), 5000);
+  }, []);
 
   const today = getLocalToday();
   const tomorrow = addDays(today, 1);
 
-  useEffect(() => {
-    setScreenContext({});
-  }, [setScreenContext]);
+  useFocusEffect(
+    useCallback(() => {
+      setScreenContext({});
+    }, [setScreenContext])
+  );
 
   const projectMap = useMemo(() => {
     const map = new Map<string, { name: string; color: string }>();
@@ -64,11 +81,22 @@ export default function MyWorkScreen() {
     );
   }, [reportsData?.reports, user?.email]);
 
+  const reportProjectMap = useMemo(() => {
+    const map = new Map<string, { teamId?: string | null }>();
+    for (const p of reportsData?.projects ?? []) map.set(p.id, p);
+    return map;
+  }, [reportsData?.projects]);
+
+  const categories = bootstrap?.categories ?? [];
+
   const filteredTasks = useMemo(() => {
-    const tasks = bootstrap?.tasks ?? [];
+    // Exclude subtasks from top-level task rows to match Orbit web.
+    const tasks = (bootstrap?.tasks ?? []).filter((t) => !t.parentTaskId);
+    const byCategory = (t: Task) => !selectedCategoryId || t.categoryId === selectedCategoryId;
+
     if (taskView.startsWith("project:")) {
       const pid = taskView.slice("project:".length);
-      return tasks.filter((t) => !t.deletedAt && t.status !== "completed" && t.projectId === pid);
+      return tasks.filter((t) => !t.deletedAt && t.status !== "completed" && t.projectId === pid && byCategory(t));
     }
     switch (taskView) {
       case "my-work":
@@ -78,18 +106,19 @@ export default function MyWorkScreen() {
             !t.deletedAt &&
             t.status === "open" &&
             t.scheduledDate !== null &&
-            t.scheduledDate <= today
+            t.scheduledDate <= today &&
+            byCategory(t)
         );
       case "inbox":
         return tasks.filter(
-          (t) => !t.deletedAt && t.status === "open" && !t.projectId && !t.scheduledDate
+          (t) => !t.deletedAt && t.status === "open" && !t.projectId && !t.scheduledDate && byCategory(t)
         );
       case "upcoming":
         return tasks
-          .filter((t) => !t.deletedAt && t.status === "open" && t.scheduledDate && t.scheduledDate > today)
+          .filter((t) => !t.deletedAt && t.status === "open" && t.scheduledDate && t.scheduledDate > today && byCategory(t))
           .sort((a, b) => (a.scheduledDate ?? "").localeCompare(b.scheduledDate ?? ""));
       case "waiting":
-        return tasks.filter((t) => !t.deletedAt && t.status === "waiting");
+        return tasks.filter((t) => !t.deletedAt && t.status === "waiting" && byCategory(t));
       case "completed":
         return tasks
           .filter((t) => !t.deletedAt && t.status === "completed")
@@ -97,9 +126,25 @@ export default function MyWorkScreen() {
       case "trash":
         return tasks.filter((t) => Boolean(t.deletedAt));
       default:
-        return tasks.filter((t) => !t.deletedAt && t.status === "open");
+        return tasks.filter((t) => !t.deletedAt && t.status === "open" && byCategory(t));
     }
-  }, [bootstrap?.tasks, taskView, today]);
+  }, [bootstrap?.tasks, taskView, today, selectedCategoryId]);
+
+  const overdueTasks = useMemo(
+    () =>
+      taskView === "today" || taskView === "my-work"
+        ? filteredTasks.filter((t) => t.scheduledDate !== null && t.scheduledDate < today)
+        : [],
+    [filteredTasks, taskView, today]
+  );
+
+  const nonOverdueTasks = useMemo(
+    () =>
+      taskView === "today" || taskView === "my-work"
+        ? filteredTasks.filter((t) => t.scheduledDate === null || t.scheduledDate >= today)
+        : filteredTasks,
+    [filteredTasks, taskView, today]
+  );
 
   const headerTitle = useMemo(() => {
     if (taskView.startsWith("project:")) {
@@ -147,7 +192,12 @@ export default function MyWorkScreen() {
                 label: isCompleted ? "Reopen" : "Complete",
                 icon: isCompleted ? "arrow-undo" : "checkmark-circle",
                 color: isCompleted ? theme.palette.orange : theme.statusSuccess,
-                onTrigger: () => toggleCompleteTask.mutate({ id: task.id, completed: isCompleted }),
+                onTrigger: () => {
+                  toggleCompleteTask.mutate({ id: task.id, completed: isCompleted });
+                  showUndo(isCompleted ? "Reopened task" : "Completed task", () =>
+                    toggleCompleteTask.mutate({ id: task.id, completed: !isCompleted })
+                  );
+                },
               }
         }
         rightAction={
@@ -158,7 +208,10 @@ export default function MyWorkScreen() {
                   label: "Trash",
                   icon: "trash-outline",
                   color: theme.p1Urgent,
-                  onTrigger: () => deleteTask.mutate(task.id),
+                  onTrigger: () => {
+                    deleteTask.mutate(task.id);
+                    showUndo("Moved to Trash", () => restoreTask.mutate(task.id));
+                  },
                 }
               : {
                   label: "Tomorrow",
@@ -166,10 +219,17 @@ export default function MyWorkScreen() {
                   color: theme.focusRing,
                   onTrigger: () => {
                     haptics.light();
+                    const prevDate = task.scheduledDate;
                     updateTask.mutate({
                       id: task.id,
                       patch: { scheduledDate: tomorrow, version: task.version },
                     });
+                    showUndo("Rescheduled to Tomorrow", () =>
+                      updateTask.mutate({
+                        id: task.id,
+                        patch: { scheduledDate: prevDate },
+                      })
+                    );
                   },
                 }
         }
@@ -311,6 +371,46 @@ export default function MyWorkScreen() {
         </ScrollView>
       </View>
 
+      {categories.length > 0 && taskView !== "completed" && taskView !== "trash" ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.catRow}
+        >
+          <Pressable
+            onPress={() => setSelectedCategoryId(null)}
+            style={[
+              styles.catChip,
+              {
+                backgroundColor: !selectedCategoryId ? theme.bgActive : theme.bgSurface,
+                borderColor: theme.borderHairline,
+              },
+            ]}
+          >
+            <Text style={[styles.catText, { color: theme.textPrimary }]}>All</Text>
+          </Pressable>
+          {categories.map((cat) => {
+            const active = selectedCategoryId === cat.id;
+            return (
+              <Pressable
+                key={cat.id}
+                onPress={() => setSelectedCategoryId(active ? null : cat.id)}
+                style={[
+                  styles.catChip,
+                  {
+                    backgroundColor: active ? theme.bgActive : theme.bgSurface,
+                    borderColor: active ? cat.color : theme.borderHairline,
+                  },
+                ]}
+              >
+                <View style={[styles.dot, { backgroundColor: cat.color }]} />
+                <Text style={[styles.catText, { color: theme.textPrimary }]}>{cat.name}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+
       {isLoading && !bootstrap ? (
         <View style={styles.center}>
           <ActivityIndicator color={theme.textSecondary} />
@@ -336,6 +436,30 @@ export default function MyWorkScreen() {
               </Text>
               {assignedReports.map((r) => {
                 const nextStatus = r.status === "new" ? "in_progress" : "done";
+                const editable = canEditReport(
+                  reportsData?.viewer,
+                  r,
+                  reportProjectMap,
+                  reportsData?.teams?.length ?? 0
+                );
+                const row = (
+                  <Pressable
+                    onPress={() => router.push(`/report/${r.id}`)}
+                    style={[
+                      styles.reportRow,
+                      { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
+                    ]}
+                  >
+                    <Text style={[styles.reportNum, { color: theme.textTertiary }]}>#{r.number}</Text>
+                    <Text numberOfLines={1} style={[styles.reportTitle, { color: theme.textPrimary }]}>
+                      {r.title}
+                    </Text>
+                    <Text style={[styles.reportStatus, { color: statusColor(r.status, theme) }]}>
+                      {REPORT_STATUS_LABELS[r.status]}
+                    </Text>
+                  </Pressable>
+                );
+                if (!editable) return <View key={r.id}>{row}</View>;
                 return (
                   <SwipeableRow
                     key={r.id}
@@ -350,44 +474,59 @@ export default function MyWorkScreen() {
                       },
                     }}
                   >
-                    <Pressable
-                      onPress={() => router.push(`/report/${r.id}`)}
-                      style={[
-                        styles.reportRow,
-                        { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
-                      ]}
-                    >
-                      <Text style={[styles.reportNum, { color: theme.textTertiary }]}>#{r.number}</Text>
-                      <Text numberOfLines={1} style={[styles.reportTitle, { color: theme.textPrimary }]}>
-                        {r.title}
-                      </Text>
-                      <Text style={[styles.reportStatus, { color: statusColor(r.status, theme) }]}>
-                        {REPORT_STATUS_LABELS[r.status]}
-                      </Text>
-                    </Pressable>
+                    {row}
                   </SwipeableRow>
                 );
               })}
             </View>
           ) : null}
 
+          {overdueTasks.length > 0 ? (
+            <View style={styles.section}>
+              <Text style={[styles.sectionTitle, { color: theme.p1Urgent }]}>
+                Overdue ({overdueTasks.length})
+              </Text>
+              {overdueTasks.map(renderTaskRow)}
+            </View>
+          ) : null}
+
           <View style={styles.section}>
             <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
-              {taskView === "my-work" ? "Today's Tasks" : headerTitle}
+              {taskView === "my-work" || taskView === "today" ? "Today" : headerTitle}
             </Text>
-            {filteredTasks.length > 0 ? (
-              filteredTasks.map(renderTaskRow)
-            ) : (
+            {nonOverdueTasks.length > 0 ? (
+              nonOverdueTasks.map(renderTaskRow)
+            ) : overdueTasks.length === 0 ? (
               <View style={styles.emptyBox}>
                 <Ionicons name="sunny-outline" size={30} color={theme.textTertiary} />
                 <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-                  Nothing here right now. Tap + or use the Voice Orb to add a task.
+                  Nothing here right now. Tap + or hold the Voice Orb to add a task.
                 </Text>
               </View>
-            )}
+            ) : null}
           </View>
         </ScrollView>
       )}
+
+      {undoToast ? (
+        <View
+          style={[
+            styles.undoToast,
+            { backgroundColor: theme.bgElevated, borderColor: theme.borderStrong },
+          ]}
+        >
+          <Text style={[styles.undoLabel, { color: theme.textPrimary }]}>{undoToast.label}</Text>
+          <Pressable
+            onPress={() => {
+              undoToast.undo();
+              setUndoToast(null);
+            }}
+            hitSlop={8}
+          >
+            <Text style={{ color: theme.focusRing, fontWeight: "700", fontSize: 13 }}>Undo</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -406,6 +545,35 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   pillText: { fontSize: 12, fontWeight: "600" },
+  catRow: { paddingHorizontal: 14, paddingTop: 8, gap: 6 },
+  catChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  catText: { fontSize: 12, fontWeight: "500" },
+  undoToast: {
+    position: "absolute",
+    left: 16,
+    right: 16,
+    bottom: 94,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    height: 44,
+    borderRadius: 14,
+    borderWidth: 1,
+    shadowColor: "#000",
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  undoLabel: { fontSize: 13, fontWeight: "600" },
   content: { padding: 14, gap: 20, paddingBottom: 112 },
   section: { gap: 8 },
   sectionTitle: {

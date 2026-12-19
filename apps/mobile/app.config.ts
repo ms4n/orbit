@@ -12,7 +12,7 @@ const config: ExpoConfig = {
   version: "0.2.0",
   scheme: "orbit",
   orientation: "portrait",
-  userInterfaceStyle: "dark",
+  userInterfaceStyle: "automatic",
   backgroundColor: "#161616",
   icon: "./assets/icon.png",
   updates: {
@@ -121,7 +121,8 @@ const config: ExpoConfig = {
       "expo-widgets",
       {
         groupIdentifier: appGroupId,
-        enableAndroid: true,
+        // Android widget requires Jetpack Compose layout; keep iOS SwiftUI widget enabled cleanly.
+        enableAndroid: false,
         frequentUpdates: true,
         widgets: [
           {
@@ -129,11 +130,6 @@ const config: ExpoConfig = {
             displayName: "Orbit Today",
             description: "Today's open tasks and assigned team reports at a glance.",
             supportedFamilies: ["systemSmall", "systemMedium", "accessoryRectangular"],
-            android: {
-              targetCellWidth: 3,
-              targetCellHeight: 2,
-              resizeMode: "both",
-            },
           },
         ],
       },

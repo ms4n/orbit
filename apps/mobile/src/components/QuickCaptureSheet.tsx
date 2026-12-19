@@ -21,26 +21,35 @@ import { RADII } from "../theme/tokens";
 
 export function QuickCaptureSheet() {
   const { theme } = useOrbitTheme();
-  const { quickCaptureOpen, quickCaptureDraft, clearQuickCaptureDraft, setQuickCaptureOpen } =
-    useWorkspace();
+  const {
+    quickCaptureOpen,
+    quickCaptureDraft,
+    clearQuickCaptureDraft,
+    setQuickCaptureOpen,
+    taskView,
+  } = useWorkspace();
   const { data: bootstrap } = useBootstrap();
   const { createTask } = useOrbitMutations();
 
   const [raw, setRaw] = useState("");
   const [notes, setNotes] = useState("");
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
 
   useEffect(() => {
-    if (quickCaptureOpen && quickCaptureDraft) {
-      if (quickCaptureDraft.text) setRaw(quickCaptureDraft.text);
-      if (quickCaptureDraft.notes) setNotes(quickCaptureDraft.notes);
-      clearQuickCaptureDraft();
+    if (quickCaptureOpen) {
+      setDismissedIds([]);
+      if (quickCaptureDraft) {
+        if (quickCaptureDraft.text) setRaw(quickCaptureDraft.text);
+        if (quickCaptureDraft.notes) setNotes(quickCaptureDraft.notes);
+        clearQuickCaptureDraft();
+      }
     }
   }, [quickCaptureOpen, quickCaptureDraft, clearQuickCaptureDraft]);
 
   const parsed = useMemo(() => {
     if (!raw.trim()) return null;
-    return parseQuickCapture(raw);
-  }, [raw]);
+    return parseQuickCapture(raw, { dismissedTokenIds: new Set(dismissedIds) });
+  }, [raw, dismissedIds]);
 
   const matchedProject = useMemo(() => {
     if (!parsed?.projectQuery || !bootstrap?.projects) return null;
@@ -59,25 +68,27 @@ export function QuickCaptureSheet() {
   const handleSubmit = async () => {
     const text = raw.trim();
     if (!text) return;
-    const p = parseQuickCapture(text);
-    const labelIds = (bootstrap?.labels ?? [])
-      .filter((l) => p.labelNames.some((n) => n.toLowerCase() === l.name.toLowerCase()))
-      .map((l) => l.id);
+    const p = parseQuickCapture(text, { dismissedTokenIds: new Set(dismissedIds) });
+
+    // Only default to Today when capturing from Today/My Work; otherwise land in Inbox (null)!
+    const defaultDate = taskView === "today" || taskView === "my-work" ? getLocalToday() : null;
+    const defaultProjectId = taskView.startsWith("project:") ? taskView.slice("project:".length) : null;
 
     try {
       await createTask.mutateAsync({
         title: p.title || text,
         description: notes.trim() || null,
         priority: p.priority ?? 3,
-        scheduledDate: p.scheduledDate ?? getLocalToday(),
+        scheduledDate: p.scheduledDate ?? defaultDate,
         deadline: p.deadline,
         estimatedMinutes: p.estimatedMinutes,
         status: p.status,
-        projectId: matchedProject?.id ?? null,
-        labelIds,
+        projectId: matchedProject?.id ?? defaultProjectId,
+        labelNames: p.labelNames.length > 0 ? p.labelNames : undefined,
       });
       setRaw("");
       setNotes("");
+      setDismissedIds([]);
       close();
     } catch (err) {
       Alert.alert("Couldn't create task", err instanceof Error ? err.message : "Try again.");
@@ -146,8 +157,9 @@ export function QuickCaptureSheet() {
               contentContainerStyle={styles.chips}
             >
               {parsed.tokens.map((tok) => (
-                <View
+                <Pressable
                   key={tok.id}
+                  onPress={() => setDismissedIds((prev) => [...prev, tok.id])}
                   style={[
                     styles.chip,
                     { backgroundColor: theme.accentSoft, borderColor: theme.borderHairline },
@@ -156,9 +168,10 @@ export function QuickCaptureSheet() {
                   <Text style={[styles.chipText, { color: theme.textPrimary }]}>
                     {tok.kind === "project" && matchedProject
                       ? `# ${matchedProject.name}`
-                      : tok.label}
+                      : tok.label}{" "}
+                    ×
                   </Text>
-                </View>
+                </Pressable>
               ))}
             </ScrollView>
           ) : (

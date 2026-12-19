@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { BlurView } from "expo-blur";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
@@ -12,9 +12,15 @@ import { haptics } from "../lib/haptics";
 import { useOrbitTheme } from "../theme/ThemeProvider";
 import { RADII } from "../theme/tokens";
 
+/**
+ * Rendered inside a top-level Modal so it ALWAYS sits above every sheet
+ * (VoiceDock, Drawer, Search, QuickCapture, Share) and blurs on `inactive`
+ * to protect the iOS App Switcher preview.
+ */
 export function BiometricLockOverlay({ active }: { active: boolean }) {
   const { theme, mode } = useOrbitTheme();
   const [locked, setLocked] = useState(false);
+  const [privacyBlur, setPrivacyBlur] = useState(false);
   const [label, setLabel] = useState("Face ID");
   const backgroundedRef = useRef(false);
   const promptingRef = useRef(false);
@@ -27,6 +33,7 @@ export function BiometricLockOverlay({ active }: { active: boolean }) {
       if (ok) {
         haptics.success();
         setLocked(false);
+        setPrivacyBlur(false);
       }
     } finally {
       promptingRef.current = false;
@@ -36,6 +43,7 @@ export function BiometricLockOverlay({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) {
       setLocked(false);
+      setPrivacyBlur(false);
       return;
     }
     let mounted = true;
@@ -45,24 +53,29 @@ export function BiometricLockOverlay({ active }: { active: boolean }) {
         setLabel(cap.label);
         if (enabled && cap.available) {
           setLocked(true);
-          runPrompt();
+          void runPrompt();
         }
       })
       .catch(() => {});
 
     const sub = AppState.addEventListener("change", async (next) => {
-      if (next === "background") {
-        const enabled = await getBiometricLockEnabled();
-        if (enabled) {
-          backgroundedRef.current = true;
+      const enabled = await getBiometricLockEnabled();
+      if (!enabled) return;
+
+      if (next === "inactive") {
+        // Blur immediately for the iOS App Switcher snapshot.
+        setPrivacyBlur(true);
+      } else if (next === "background") {
+        backgroundedRef.current = true;
+        setLocked(true);
+        setPrivacyBlur(true);
+      } else if (next === "active") {
+        if (backgroundedRef.current) {
+          backgroundedRef.current = false;
           setLocked(true);
-        }
-      } else if (next === "active" && backgroundedRef.current) {
-        backgroundedRef.current = false;
-        const enabled = await getBiometricLockEnabled();
-        if (enabled) {
-          setLocked(true);
-          runPrompt();
+          void runPrompt();
+        } else if (!locked) {
+          setPrivacyBlur(false);
         }
       }
     });
@@ -71,54 +84,70 @@ export function BiometricLockOverlay({ active }: { active: boolean }) {
       mounted = false;
       sub.remove();
     };
-  }, [active, runPrompt]);
+  }, [active, locked, runPrompt]);
 
-  if (!locked) return null;
+  const visible = locked || privacyBlur;
+  if (!visible) return null;
 
   return (
-    <View style={styles.overlay}>
-      <BlurView
-        intensity={mode === "dark" ? 85 : 90}
-        tint={mode === "dark" ? "dark" : "light"}
-        style={StyleSheet.absoluteFill}
-      />
-      <View
-        style={[
-          StyleSheet.absoluteFill,
-          { backgroundColor: mode === "dark" ? "rgba(18,18,20,0.72)" : "rgba(245,245,247,0.78)" },
-        ]}
-      />
-      <View style={styles.content}>
-        <Image source={require("../../assets/icon.png")} style={styles.logo} contentFit="contain" />
-        <Text style={[styles.title, { color: theme.textPrimary }]}>Orbit is locked</Text>
-        <Text style={[styles.sub, { color: theme.textSecondary }]}>
-          Authenticate with {label} to view your workspace.
-        </Text>
-        <Pressable
-          onPress={() => {
-            haptics.light();
-            runPrompt();
-          }}
-          style={[styles.btn, { backgroundColor: theme.accentPrimary }]}
-        >
-          <Ionicons name="lock-open-outline" size={18} color={theme.accentContrast} />
-          <Text style={[styles.btnText, { color: theme.accentContrast }]}>
-            Unlock with {label}
-          </Text>
-        </Pressable>
+    <Modal
+      visible
+      transparent
+      presentationStyle="overFullScreen"
+      animationType="none"
+      statusBarTranslucent
+      onRequestClose={() => {}}
+    >
+      <View style={styles.overlay}>
+        <BlurView
+          intensity={mode === "dark" ? 88 : 92}
+          tint={mode === "dark" ? "dark" : "light"}
+          style={StyleSheet.absoluteFill}
+        />
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              backgroundColor:
+                mode === "dark" ? "rgba(18,18,20,0.74)" : "rgba(245,245,247,0.80)",
+            },
+          ]}
+        />
+        <View style={styles.content}>
+          <Image
+            source={require("../../assets/icon.png")}
+            style={styles.logo}
+            contentFit="contain"
+          />
+          <Text style={[styles.title, { color: theme.textPrimary }]}>Orbit is locked</Text>
+          {locked ? (
+            <>
+              <Text style={[styles.sub, { color: theme.textSecondary }]}>
+                Authenticate with {label} to view your workspace.
+              </Text>
+              <Pressable
+                onPress={() => {
+                  haptics.light();
+                  void runPrompt();
+                }}
+                style={[styles.btn, { backgroundColor: theme.accentPrimary }]}
+              >
+                <Ionicons name="lock-open-outline" size={18} color={theme.accentContrast} />
+                <Text style={[styles.btnText, { color: theme.accentContrast }]}>
+                  Unlock with {label}
+                </Text>
+              </Pressable>
+            </>
+          ) : null}
+        </View>
       </View>
-    </View>
+    </Modal>
   );
 }
 
 const styles = StyleSheet.create({
   overlay: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    zIndex: 999,
+    flex: 1,
     alignItems: "center",
     justifyContent: "center",
     padding: 24,

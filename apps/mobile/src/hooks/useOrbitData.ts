@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppState } from "react-native";
+import { Alert, AppState } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getLocalToday,
@@ -10,16 +10,17 @@ import {
   type CreateTaskInput,
   type CreateTaskPageInput,
   type ReportsPayload,
+  type TaskDetail,
   type UpdateReportInput,
   type UpdateReportPageInput,
   type UpdateReportProjectInput,
   type UpdateTaskInput,
   type UpdateTaskPageInput,
 } from "@orbit/shared";
-import { api } from "../lib/api";
+import { ConflictError, api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { haptics } from "../lib/haptics";
-import { flushOfflineMutations, listOfflineMutations } from "../lib/offlineQueue";
+import { flushOfflineMutations, subscribeOfflineQueue } from "../lib/offlineQueue";
 import {
   readCachedBootstrap,
   readCachedReports,
@@ -32,27 +33,28 @@ export const queryKeys = {
   bootstrap: (email?: string | null) => ["bootstrap", email ?? "anon"] as const,
   reports: (email?: string | null) => ["reports", email ?? "anon"] as const,
   task: (id: string, email?: string | null) => ["task", id, email ?? "anon"] as const,
+  report: (ref: string, email?: string | null) => ["report", ref, email ?? "anon"] as const,
   reportComments: (reportId: string, pageId?: string) =>
     ["reportComments", reportId, pageId ?? "overview"] as const,
   tokens: (email?: string | null) => ["tokens", email ?? "anon"] as const,
 };
 
-/**
- * Hydrates cached bootstrap & reports from disk on frame 1 for instant cold boot
- * (even offline) and flushes queued mutations whenever the app returns to foreground.
- */
 export function useInstantCacheAndSync() {
   const queryClient = useQueryClient();
-  const { token, user } = useAuth();
+  const { ready, token, user } = useAuth();
   const [pendingCount, setPendingCount] = useState(0);
 
   useEffect(() => {
+    return subscribeOfflineQueue(setPendingCount);
+  }, []);
+
+  useEffect(() => {
     const email = user?.email;
-    if (!token || !email) return;
+    if (!ready || !token || !email) return;
 
     let cancelled = false;
-    Promise.all([readCachedBootstrap(email), readCachedReports(email), listOfflineMutations()])
-      .then(([boot, reps, queued]) => {
+    Promise.all([readCachedBootstrap(email), readCachedReports(email)])
+      .then(([boot, reps]) => {
         if (cancelled) return;
         if (boot && !queryClient.getQueryData(queryKeys.bootstrap(email))) {
           queryClient.setQueryData(queryKeys.bootstrap(email), boot);
@@ -60,24 +62,22 @@ export function useInstantCacheAndSync() {
         if (reps && !queryClient.getQueryData(queryKeys.reports(email))) {
           queryClient.setQueryData(queryKeys.reports(email), reps);
         }
-        setPendingCount(queued.length);
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
     };
-  }, [queryClient, token, user?.email]);
+  }, [queryClient, ready, token, user?.email]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!ready || !token || !user?.email) return;
     const sync = () => {
       flushOfflineMutations()
-        .then(({ flushed, remaining }) => {
-          setPendingCount(remaining);
+        .then(({ flushed }) => {
           if (flushed > 0) {
-            queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap(user?.email) });
-            queryClient.invalidateQueries({ queryKey: queryKeys.reports(user?.email) });
+            queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap(user.email) });
+            queryClient.invalidateQueries({ queryKey: queryKeys.reports(user.email) });
           }
         })
         .catch(() => {});
@@ -88,13 +88,18 @@ export function useInstantCacheAndSync() {
       if (state === "active") sync();
     });
     return () => sub.remove();
-  }, [queryClient, token, user?.email]);
+  }, [queryClient, ready, token, user?.email]);
 
-  return { pendingCount, refreshPendingCount: () => listOfflineMutations().then((l) => setPendingCount(l.length)).catch(() => {}) };
+  return {
+    pendingCount,
+    refreshPendingCount: () => {
+      flushOfflineMutations().catch(() => {});
+    },
+  };
 }
 
 export function useBootstrap() {
-  const { token, user } = useAuth();
+  const { ready, token, user } = useAuth();
   return useQuery({
     queryKey: queryKeys.bootstrap(user?.email),
     queryFn: async () => {
@@ -102,14 +107,14 @@ export function useBootstrap() {
       if (user?.email) writeCachedBootstrap(user.email, data).catch(() => {});
       return data;
     },
-    enabled: Boolean(token),
+    enabled: Boolean(ready && token && user?.email),
     staleTime: 25_000,
     gcTime: 1000 * 60 * 60 * 24,
   });
 }
 
 export function useReports() {
-  const { token, user } = useAuth();
+  const { ready, token, user } = useAuth();
   return useQuery({
     queryKey: queryKeys.reports(user?.email),
     queryFn: async () => {
@@ -117,27 +122,36 @@ export function useReports() {
       if (user?.email) writeCachedReports(user.email, data).catch(() => {});
       return data;
     },
-    enabled: Boolean(token),
+    enabled: Boolean(ready && token && user?.email),
     staleTime: 20_000,
     gcTime: 1000 * 60 * 60 * 24,
   });
 }
 
+export function useReportByRef(ref: string | undefined, enabled = true) {
+  const { ready, token, user } = useAuth();
+  return useQuery({
+    queryKey: queryKeys.report(ref ?? "", user?.email),
+    queryFn: () => reportsApi.get(ref!),
+    enabled: Boolean(ready && token && user?.email && ref && enabled),
+  });
+}
+
 export function useTaskDetail(id: string | undefined) {
-  const { token, user } = useAuth();
+  const { ready, token, user } = useAuth();
   return useQuery({
     queryKey: queryKeys.task(id ?? "", user?.email),
     queryFn: () => api.getTask(id!),
-    enabled: Boolean(token && id),
+    enabled: Boolean(ready && token && user?.email && id),
   });
 }
 
 export function useReportComments(reportId: string | undefined, pageId?: string) {
-  const { token } = useAuth();
+  const { ready, token, user } = useAuth();
   return useQuery({
     queryKey: queryKeys.reportComments(reportId ?? "", pageId),
     queryFn: () => reportsApi.listComments(reportId!, pageId),
-    enabled: Boolean(token && reportId),
+    enabled: Boolean(ready && token && user?.email && reportId),
   });
 }
 
@@ -165,32 +179,79 @@ export function useOrbitMutations() {
   const updateTask = useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: UpdateTaskInput }) => api.updateTask(id, patch),
     onMutate: async ({ id, patch }) => {
-      await qc.cancelQueries({ queryKey: bootKey });
-      const prev = qc.getQueryData<BootstrapPayload>(bootKey);
-      if (prev) {
+      const taskKey = queryKeys.task(id, user?.email);
+      await Promise.all([
+        qc.cancelQueries({ queryKey: bootKey }),
+        qc.cancelQueries({ queryKey: taskKey }),
+      ]);
+      const prevBoot = qc.getQueryData<BootstrapPayload>(bootKey);
+      const prevTask = qc.getQueryData<{ task: TaskDetail }>(taskKey);
+      const now = new Date().toISOString();
+
+      const applyPatch = <T extends { version: number; updatedAt: string }>(t: T): T => ({
+        ...t,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.scheduledDate !== undefined ? { scheduledDate: patch.scheduledDate } : {}),
+        ...(patch.scheduledTime !== undefined ? { scheduledTime: patch.scheduledTime } : {}),
+        ...(patch.deadline !== undefined ? { deadline: patch.deadline } : {}),
+        ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
+        ...(patch.categoryId !== undefined ? { categoryId: patch.categoryId } : {}),
+        ...(patch.externalUrl !== undefined ? { externalUrl: patch.externalUrl } : {}),
+        // Bump optimistic version so rapid back-to-back edits stay in sync.
+        version: t.version + 1,
+        updatedAt: now,
+      });
+
+      if (prevBoot) {
         qc.setQueryData<BootstrapPayload>(bootKey, {
-          ...prev,
-          tasks: prev.tasks.map((t) =>
-            t.id === id
-              ? {
-                  ...t,
-                  ...(patch.title !== undefined ? { title: patch.title } : {}),
-                  ...(patch.description !== undefined ? { description: patch.description } : {}),
-                  ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-                  ...(patch.status !== undefined ? { status: patch.status } : {}),
-                  ...(patch.scheduledDate !== undefined ? { scheduledDate: patch.scheduledDate } : {}),
-                  ...(patch.deadline !== undefined ? { deadline: patch.deadline } : {}),
-                  ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
-                  updatedAt: new Date().toISOString(),
-                }
-              : t
-          ),
+          ...prevBoot,
+          tasks: prevBoot.tasks.map((t) => (t.id === id ? applyPatch(t) : t)),
         });
       }
-      return { prev };
+      if (prevTask) {
+        qc.setQueryData<{ task: TaskDetail }>(taskKey, {
+          task: applyPatch(prevTask.task),
+        });
+      }
+      return { prevBoot, prevTask, taskKey };
     },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) qc.setQueryData(bootKey, ctx.prev);
+    onError: (err, vars, ctx) => {
+      if (ctx?.prevBoot) qc.setQueryData(bootKey, ctx.prevBoot);
+      if (ctx?.prevTask && ctx.taskKey) qc.setQueryData(ctx.taskKey, ctx.prevTask);
+
+      if (err instanceof ConflictError) {
+        haptics.warning();
+        Alert.alert(
+          "Modified on another device",
+          "This task changed elsewhere while you were editing it.",
+          [
+            {
+              text: "Reload latest",
+              onPress: () => {
+                invalidateTasks();
+                qc.invalidateQueries({ queryKey: queryKeys.task(vars.id, user?.email) });
+              },
+            },
+            {
+              text: "Overwrite with mine",
+              style: "destructive",
+              onPress: () => {
+                const { version: _drop, ...withoutVersion } = vars.patch;
+                api
+                  .updateTask(vars.id, withoutVersion)
+                  .then(() => {
+                    invalidateTasks();
+                    qc.invalidateQueries({ queryKey: queryKeys.task(vars.id, user?.email) });
+                  })
+                  .catch(() => {});
+              },
+            },
+          ]
+        );
+      }
     },
     onSettled: (_data, _err, vars) => {
       invalidateTasks();
@@ -203,28 +264,47 @@ export function useOrbitMutations() {
       completed ? api.reopenTask(id) : api.completeTask(id, getLocalToday()),
     onMutate: async ({ id, completed }) => {
       haptics.success();
-      await qc.cancelQueries({ queryKey: bootKey });
-      const prev = qc.getQueryData<BootstrapPayload>(bootKey);
-      if (prev) {
-        const now = new Date().toISOString();
+      const taskKey = queryKeys.task(id, user?.email);
+      await Promise.all([
+        qc.cancelQueries({ queryKey: bootKey }),
+        qc.cancelQueries({ queryKey: taskKey }),
+      ]);
+      const prevBoot = qc.getQueryData<BootstrapPayload>(bootKey);
+      const prevTask = qc.getQueryData<{ task: TaskDetail }>(taskKey);
+      const now = new Date().toISOString();
+
+      if (prevBoot) {
         qc.setQueryData<BootstrapPayload>(bootKey, {
-          ...prev,
-          tasks: prev.tasks.map((t) =>
+          ...prevBoot,
+          tasks: prevBoot.tasks.map((t) =>
             t.id === id
               ? {
                   ...t,
                   status: completed ? "open" : "completed",
                   completedAt: completed ? null : now,
+                  version: t.version + 1,
                   updatedAt: now,
                 }
               : t
           ),
         });
       }
-      return { prev };
+      if (prevTask) {
+        qc.setQueryData<{ task: TaskDetail }>(taskKey, {
+          task: {
+            ...prevTask.task,
+            status: completed ? "open" : "completed",
+            completedAt: completed ? null : now,
+            version: prevTask.task.version + 1,
+            updatedAt: now,
+          },
+        });
+      }
+      return { prevBoot, prevTask, taskKey };
     },
     onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) qc.setQueryData(bootKey, ctx.prev);
+      if (ctx?.prevBoot) qc.setQueryData(bootKey, ctx.prevBoot);
+      if (ctx?.prevTask && ctx.taskKey) qc.setQueryData(ctx.taskKey, ctx.prevTask);
     },
     onSettled: (_data, _err, vars) => {
       invalidateTasks();
@@ -329,6 +409,8 @@ export function useOrbitMutations() {
                   ...(patch.needsInfo !== undefined ? { needsInfo: patch.needsInfo } : {}),
                   ...(patch.target !== undefined ? { target: patch.target } : {}),
                   ...(patch.hiddenFromPublic !== undefined ? { hiddenFromPublic: patch.hiddenFromPublic } : {}),
+                  ...(patch.owners !== undefined ? { owners: patch.owners } : {}),
+                  ...(patch.pinnedPageId !== undefined ? { pinnedPageId: patch.pinnedPageId } : {}),
                   updatedAt: now,
                 }
               : r
@@ -337,10 +419,15 @@ export function useOrbitMutations() {
       }
       return { prev };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
       if (ctx?.prev) qc.setQueryData(reportsKey, ctx.prev);
+      haptics.error();
+      Alert.alert("Update failed", err instanceof Error ? err.message : "You may not have edit access.");
     },
-    onSettled: () => invalidateReports(),
+    onSettled: (_data, _err, vars) => {
+      invalidateReports();
+      qc.invalidateQueries({ queryKey: queryKeys.report(vars.id, user?.email) });
+    },
   });
 
   const deleteReport = useMutation({
@@ -357,8 +444,9 @@ export function useOrbitMutations() {
       }
       return { prev };
     },
-    onError: (_err, _id, ctx) => {
+    onError: (err, _id, ctx) => {
       if (ctx?.prev) qc.setQueryData(reportsKey, ctx.prev);
+      Alert.alert("Couldn't delete", err instanceof Error ? err.message : "Try again.");
     },
     onSettled: () => invalidateReports(),
   });
@@ -366,19 +454,28 @@ export function useOrbitMutations() {
   const addReportPage = useMutation({
     mutationFn: ({ reportId, input }: { reportId: string; input: { title: string; body?: string } }) =>
       reportsApi.addPage(reportId, input),
-    onSuccess: () => invalidateReports(),
+    onSuccess: (_data, vars) => {
+      invalidateReports();
+      qc.invalidateQueries({ queryKey: queryKeys.report(vars.reportId, user?.email) });
+    },
   });
 
   const updateReportPage = useMutation({
     mutationFn: ({ reportId, pageId, input }: { reportId: string; pageId: string; input: UpdateReportPageInput }) =>
       reportsApi.updatePage(reportId, pageId, input),
-    onSuccess: () => invalidateReports(),
+    onSuccess: (_data, vars) => {
+      invalidateReports();
+      qc.invalidateQueries({ queryKey: queryKeys.report(vars.reportId, user?.email) });
+    },
   });
 
   const deleteReportPage = useMutation({
     mutationFn: ({ reportId, pageId }: { reportId: string; pageId: string }) =>
       reportsApi.deletePage(reportId, pageId),
-    onSuccess: () => invalidateReports(),
+    onSuccess: (_data, vars) => {
+      invalidateReports();
+      qc.invalidateQueries({ queryKey: queryKeys.report(vars.reportId, user?.email) });
+    },
   });
 
   const addReportComment = useMutation({
@@ -389,6 +486,14 @@ export function useOrbitMutations() {
         queryKey: queryKeys.reportComments(vars.reportId, vars.input.pageId ?? undefined),
       });
       invalidateReports();
+    },
+  });
+
+  const updateReportComment = useMutation({
+    mutationFn: ({ reportId, commentId, body, pageId }: { reportId: string; commentId: string; body: string; pageId?: string }) =>
+      reportsApi.updateComment(reportId, commentId, body),
+    onSuccess: (_data, vars) => {
+      qc.invalidateQueries({ queryKey: queryKeys.reportComments(vars.reportId, vars.pageId) });
     },
   });
 
@@ -434,8 +539,9 @@ export function useOrbitMutations() {
       }
       return { prev };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
       if (ctx?.prev) qc.setQueryData(reportsKey, ctx.prev);
+      Alert.alert("Couldn't update project", err instanceof Error ? err.message : "Try again.");
     },
     onSettled: () => invalidateReports(),
   });
@@ -460,6 +566,7 @@ export function useOrbitMutations() {
     updateReportPage,
     deleteReportPage,
     addReportComment,
+    updateReportComment,
     deleteReportComment,
     createReportProject,
     updateReportProject,

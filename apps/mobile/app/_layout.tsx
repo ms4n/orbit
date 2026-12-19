@@ -4,7 +4,7 @@ import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as Notifications from "expo-notifications";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BiometricLockOverlay } from "../src/components/BiometricLockOverlay";
 import { DrawerSheet } from "../src/components/DrawerSheet";
@@ -34,11 +34,13 @@ const queryClient = new QueryClient({
 function RootNavigator() {
   const router = useRouter();
   const segments = useSegments();
+  const insets = useSafeAreaInsets();
   const { theme, mode } = useOrbitTheme();
   const { ready, token, user } = useAuth();
   const { pendingCount, refreshPendingCount } = useInstantCacheAndSync();
   const { data: bootstrap } = useBootstrap();
   const { data: reportsData } = useReports();
+  const lastNotificationResponse = Notifications.useLastNotificationResponse();
 
   // Register Home Screen icon Quick Actions (Voice, Quick Capture, File Bug, Search)
   useOrbitQuickActions(Boolean(token));
@@ -54,7 +56,14 @@ function RootNavigator() {
     syncOrbitTodayWidget(bootstrap, reportsData, user?.email);
   }, [token, bootstrap, reportsData, user?.email]);
 
-  // Deep-link straight into the task when tapping a native Orbit reminder notification.
+  // Handle cold-start notification taps (when app was terminated) as well as foreground taps.
+  useEffect(() => {
+    const taskId = lastNotificationResponse?.notification.request.content.data?.taskId;
+    if (token && typeof taskId === "string" && taskId) {
+      router.push(`/task/${taskId}`);
+    }
+  }, [lastNotificationResponse, router, token]);
+
   useEffect(() => {
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
       const taskId = response.notification.request.content.data?.taskId;
@@ -105,7 +114,10 @@ function RootNavigator() {
       </Stack>
 
       {token && pendingCount > 0 ? (
-        <View pointerEvents="box-none" style={styles.offlineFloat}>
+        <View
+          pointerEvents="box-none"
+          style={[styles.offlineFloat, { bottom: Math.max(insets.bottom, 12) + 74 }]}
+        >
           <OfflineBanner count={pendingCount} onFlushed={refreshPendingCount} />
         </View>
       ) : null}

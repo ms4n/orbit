@@ -79,9 +79,12 @@ export const OrbitFocusActivity = createLiveActivity<OrbitFocusActivityProps>(
   }
 );
 
+let activePinnedTargetId: string | null = null;
+
 export async function startOrbitLiveActivity(
   props: OrbitFocusActivityProps,
-  deepLinkUrl?: string
+  deepLinkUrl?: string,
+  targetId?: string
 ): Promise<boolean> {
   if (Platform.OS !== "ios") return false;
   try {
@@ -89,14 +92,20 @@ export async function startOrbitLiveActivity(
       await existing.end("immediate").catch(() => {});
     }
     OrbitFocusActivity.start(props, deepLinkUrl);
+    activePinnedTargetId = targetId ?? null;
     return true;
   } catch {
     return false;
   }
 }
 
-export async function updateOrbitLiveActivity(props: OrbitFocusActivityProps): Promise<void> {
+export async function updateOrbitLiveActivity(
+  props: OrbitFocusActivityProps,
+  targetId?: string
+): Promise<void> {
   if (Platform.OS !== "ios") return;
+  if (targetId && activePinnedTargetId && targetId !== activePinnedTargetId) return;
+  if (targetId && !activePinnedTargetId) return;
   try {
     for (const existing of OrbitFocusActivity.getInstances()) {
       await existing.update(props).catch(() => {});
@@ -106,12 +115,14 @@ export async function updateOrbitLiveActivity(props: OrbitFocusActivityProps): P
   }
 }
 
-export async function stopOrbitLiveActivity(): Promise<void> {
+export async function stopOrbitLiveActivity(targetId?: string): Promise<void> {
   if (Platform.OS !== "ios") return;
+  if (targetId && activePinnedTargetId && targetId !== activePinnedTargetId) return;
   try {
     for (const existing of OrbitFocusActivity.getInstances()) {
       await existing.end("immediate").catch(() => {});
     }
+    activePinnedTargetId = null;
   } catch {
     // ignore
   }

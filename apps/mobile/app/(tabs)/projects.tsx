@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -13,7 +13,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { Link } from "expo-router";
+import { Link, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { reportProjectIds, type ReportProject } from "@orbit/shared";
@@ -33,9 +33,11 @@ export default function ProjectsScreen() {
   const [name, setName] = useState("");
   const [color, setColor] = useState<string>(PROJECT_SWATCHES[0]);
 
-  useEffect(() => {
-    setScreenContext({ activeTeam: activeTeamId ?? undefined });
-  }, [activeTeamId, setScreenContext]);
+  useFocusEffect(
+    useCallback(() => {
+      setScreenContext({ activeTeam: activeTeamId ?? undefined });
+    }, [activeTeamId, setScreenContext])
+  );
 
   const projects = useMemo(() => {
     const list = (data?.projects ?? []).filter((p) => !activeTeamId || p.teamId === activeTeamId);

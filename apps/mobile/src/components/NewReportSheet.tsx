@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -18,8 +19,9 @@ import * as ImagePicker from "expo-image-picker";
 import * as Haptics from "expo-haptics";
 import {
   REPORT_PRIORITIES,
-  REPORT_TYPES,
   REPORT_TYPE_LABELS,
+  boardTypes,
+  teamProjects,
   type ReportPriority,
   type ReportType,
 } from "@orbit/shared";
@@ -40,7 +42,7 @@ export function NewReportSheet() {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [priority, setPriority] = useState<ReportPriority | null>(null);
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
   const [composing, setComposing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -48,18 +50,41 @@ export function NewReportSheet() {
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
+  const activeTeam = useMemo(
+    () => (reportsData?.teams ?? []).find((t) => t.id === activeTeamId) ?? null,
+    [reportsData?.teams, activeTeamId]
+  );
+
+  const availableTypes = useMemo<ReportType[]>(
+    () => (activeTeam ? boardTypes(activeTeam.boardMode) : ["bug", "feature", "task"]),
+    [activeTeam]
+  );
+
+  const projects = useMemo(
+    () => teamProjects(reportsData?.projects ?? [], activeTeamId),
+    [reportsData?.projects, activeTeamId]
+  );
+
   useEffect(() => {
     if (newReportOpen) {
-      setSelectedProjectId(newReportProjectId);
+      setSelectedProjectIds(newReportProjectId ? [newReportProjectId] : []);
+      if (!availableTypes.includes(type)) setType(availableTypes[0] ?? "bug");
       if (newReportDraft) {
         if (newReportDraft.title) setTitle(newReportDraft.title);
         if (newReportDraft.body) setBody(newReportDraft.body);
         clearNewReportDraft();
       }
     }
-  }, [newReportOpen, newReportProjectId, newReportDraft, clearNewReportDraft]);
+  }, [newReportOpen, newReportProjectId, newReportDraft, clearNewReportDraft, availableTypes, type]);
 
-  const projects = reportsData?.projects ?? [];
+  const safeClose = async () => {
+    if (recording) {
+      setRecording(false);
+      await recorder.stop().catch(() => {});
+      await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+    }
+    closeNewReport();
+  };
 
   const handleToggleDictate = async () => {
     if (recording) {
@@ -67,6 +92,7 @@ export function NewReportSheet() {
       setTranscribing(true);
       try {
         await recorder.stop();
+        await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
         const uri = recorder.uri;
         if (uri) {
           const text = await reportsApi.transcribe(uri);
@@ -84,7 +110,10 @@ export function NewReportSheet() {
 
     const perm = await AudioModule.requestRecordingPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert("Microphone needed", "Allow microphone access in Settings to dictate reports.");
+      Alert.alert("Microphone needed", "Allow microphone access in Settings to dictate reports.", [
+        { text: "Cancel", style: "cancel" },
+        { text: "Open Settings", onPress: () => Linking.openSettings().catch(() => {}) },
+      ]);
       return;
     }
     try {
@@ -94,6 +123,7 @@ export function NewReportSheet() {
       setRecording(true);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     } catch (err) {
+      await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
       Alert.alert("Could not start recording", err instanceof Error ? err.message : "Try again.");
     }
   };
@@ -149,27 +179,28 @@ export function NewReportSheet() {
         title: title.trim(),
         body: body.trim(),
         priority,
-        projects: selectedProjectId ? [selectedProjectId] : undefined,
+        projects: selectedProjectIds.length > 0 ? selectedProjectIds : undefined,
         teams: activeTeamId ? [activeTeamId] : undefined,
       });
       setTitle("");
       setBody("");
       setPriority(null);
-      closeNewReport();
+      setSelectedProjectIds([]);
+      await safeClose();
     } catch (err) {
       Alert.alert("Couldn't file report", err instanceof Error ? err.message : "Try again.");
     }
   };
 
   return (
-    <Modal visible={newReportOpen} transparent animationType="slide" onRequestClose={closeNewReport}>
+    <Modal visible={newReportOpen} transparent animationType="slide" onRequestClose={() => { void safeClose(); }}>
       <KeyboardAvoidingView
         style={styles.overlay}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
         <Pressable
           style={[styles.scrim, { backgroundColor: theme.bgScrim }]}
-          onPress={closeNewReport}
+          onPress={() => { void safeClose(); }}
         />
         <View
           style={[
@@ -180,39 +211,41 @@ export function NewReportSheet() {
           <View style={styles.handle} />
           <View style={styles.header}>
             <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>New Item</Text>
-            <Pressable onPress={closeNewReport} hitSlop={10}>
+            <Pressable onPress={() => { void safeClose(); }} hitSlop={10}>
               <Ionicons name="close" size={20} color={theme.textSecondary} />
             </Pressable>
           </View>
 
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollBody}>
-            <View style={styles.typeRow}>
-              {REPORT_TYPES.map((t) => {
-                const active = type === t;
-                return (
-                  <Pressable
-                    key={t}
-                    onPress={() => setType(t)}
-                    style={[
-                      styles.pill,
-                      {
-                        backgroundColor: active ? theme.accentPrimary : theme.bgCanvas,
-                        borderColor: theme.borderHairline,
-                      },
-                    ]}
-                  >
-                    <Text
+            {availableTypes.length > 1 ? (
+              <View style={styles.typeRow}>
+                {availableTypes.map((t) => {
+                  const active = type === t;
+                  return (
+                    <Pressable
+                      key={t}
+                      onPress={() => setType(t)}
                       style={[
-                        styles.pillText,
-                        { color: active ? theme.accentContrast : theme.textSecondary },
+                        styles.pill,
+                        {
+                          backgroundColor: active ? theme.accentPrimary : theme.bgCanvas,
+                          borderColor: theme.borderHairline,
+                        },
                       ]}
                     >
-                      {REPORT_TYPE_LABELS[t].one}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+                      <Text
+                        style={[
+                          styles.pillText,
+                          { color: active ? theme.accentContrast : theme.textSecondary },
+                        ]}
+                      >
+                        {REPORT_TYPE_LABELS[t].one}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
 
             <TextInput
               value={title}
@@ -352,30 +385,24 @@ export function NewReportSheet() {
 
             {projects.length > 0 ? (
               <>
-                <Text style={[styles.sectionLabel, { color: theme.textSecondary }]}>Project</Text>
+                <Text style={[styles.sectionLabel, { color: theme.textSecondary }]}>Projects</Text>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.projRow}
                 >
-                  <Pressable
-                    onPress={() => setSelectedProjectId(null)}
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: selectedProjectId === null ? theme.bgActive : theme.bgCanvas,
-                        borderColor: theme.borderHairline,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.chipText, { color: theme.textSecondary }]}>None</Text>
-                  </Pressable>
                   {projects.map((proj) => {
-                    const active = selectedProjectId === proj.id;
+                    const active = selectedProjectIds.includes(proj.id);
                     return (
                       <Pressable
                         key={proj.id}
-                        onPress={() => setSelectedProjectId(proj.id)}
+                        onPress={() =>
+                          setSelectedProjectIds((prev) =>
+                            prev.includes(proj.id)
+                              ? prev.filter((id) => id !== proj.id)
+                              : [...prev, proj.id]
+                          )
+                        }
                         style={[
                           styles.chip,
                           {
@@ -398,7 +425,7 @@ export function NewReportSheet() {
 
           <View style={styles.footer}>
             <Pressable
-              onPress={closeNewReport}
+              onPress={() => { void safeClose(); }}
               style={[styles.secondaryBtn, { borderColor: theme.borderHairline }]}
             >
               <Text style={[styles.secondaryText, { color: theme.textSecondary }]}>Cancel</Text>

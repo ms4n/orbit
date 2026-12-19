@@ -4,11 +4,13 @@ import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
 import type { AccountProfile } from "@orbit/shared";
+import { clearAccountCache } from "./queryCache";
 
 WebBrowser.maybeCompleteAuthSession();
 
 const TOKEN_KEY = "orbit_mobile_session_token";
 const ACCOUNT_KEY = "orbit_mobile_active_account";
+const PROFILE_KEY = "orbit_mobile_session_profiles";
 const SERVER_URL_KEY = "orbit_mobile_server_url";
 
 export const DEFAULT_ORBIT_URL =
@@ -25,7 +27,6 @@ export interface SessionState {
   serverUrl: string;
 }
 
-// Module-level store so API modules and image components can read auth synchronously.
 let currentToken: string | null = null;
 let currentActiveEmail: string | null = null;
 let currentServerUrl: string = DEFAULT_ORBIT_URL;
@@ -72,11 +73,14 @@ export async function applyRenewedSessionToken(nextToken: string | null | undefi
 }
 
 export async function clearStoredSession(): Promise<void> {
+  const prevEmail = currentActiveEmail;
   currentToken = null;
   currentActiveEmail = null;
   await Promise.all([
     SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => {}),
     SecureStore.deleteItemAsync(ACCOUNT_KEY).catch(() => {}),
+    SecureStore.deleteItemAsync(PROFILE_KEY).catch(() => {}),
+    prevEmail ? clearAccountCache(prevEmail).catch(() => {}) : Promise.resolve(),
   ]);
   notifyListeners();
 }
@@ -131,24 +135,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [accounts, setAccounts] = useState<AccountProfile[]>([]);
   const [serverUrl, setServerUrlState] = useState<string>(DEFAULT_ORBIT_URL);
 
-  const persistSession = useCallback(async (nextToken: string | null, nextUser: AccountProfile | null, nextAccounts: AccountProfile[]) => {
-    currentToken = nextToken;
-    currentActiveEmail = nextUser?.email ?? null;
-    setToken(nextToken);
-    setUser(nextUser);
-    setAccounts(nextAccounts);
-    if (nextToken) {
-      await SecureStore.setItemAsync(TOKEN_KEY, nextToken).catch(() => {});
-    } else {
-      await SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => {});
-    }
-    if (nextUser?.email) {
-      await SecureStore.setItemAsync(ACCOUNT_KEY, nextUser.email).catch(() => {});
-    } else {
-      await SecureStore.deleteItemAsync(ACCOUNT_KEY).catch(() => {});
-    }
-    notifyListeners();
-  }, []);
+  const persistSession = useCallback(
+    async (
+      nextToken: string | null,
+      nextUser: AccountProfile | null,
+      nextAccounts: AccountProfile[]
+    ) => {
+      currentToken = nextToken;
+      currentActiveEmail = nextUser?.email ?? null;
+      setToken(nextToken);
+      setUser(nextUser);
+      setAccounts(nextAccounts);
+
+      if (nextToken) {
+        await SecureStore.setItemAsync(TOKEN_KEY, nextToken).catch(() => {});
+      } else {
+        await SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => {});
+      }
+      if (nextUser?.email) {
+        await SecureStore.setItemAsync(ACCOUNT_KEY, nextUser.email).catch(() => {});
+        await SecureStore.setItemAsync(
+          PROFILE_KEY,
+          JSON.stringify({ user: nextUser, accounts: nextAccounts })
+        ).catch(() => {});
+      } else {
+        await SecureStore.deleteItemAsync(ACCOUNT_KEY).catch(() => {});
+        await SecureStore.deleteItemAsync(PROFILE_KEY).catch(() => {});
+      }
+      notifyListeners();
+    },
+    []
+  );
 
   const refreshSession = useCallback(async () => {
     if (!currentToken) {
@@ -156,21 +173,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAccounts([]);
       return;
     }
-    const res = await fetch(`${currentServerUrl}/auth/me`, {
-      headers: getAuthHeaders(null),
-    });
-    const renewed = res.headers.get(SESSION_RENEW_HEADER);
-    if (renewed) await applyRenewedSessionToken(renewed);
-    if (res.status === 401 || res.status === 403) {
-      await persistSession(null, null, []);
-      return;
+    try {
+      const res = await fetch(`${currentServerUrl}/auth/me`, {
+        headers: getAuthHeaders(null),
+      });
+      const renewed = res.headers.get(SESSION_RENEW_HEADER);
+      if (renewed) await applyRenewedSessionToken(renewed);
+      if (res.status === 401 || res.status === 403) {
+        await persistSession(null, null, []);
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as { user: AccountProfile; accounts: AccountProfile[] };
+      await persistSession(currentToken, data.user, data.accounts);
+    } catch {
+      // Offline or transient network error: keep stored session & profiles intact for offline boot.
     }
-    if (!res.ok) return;
-    const data = (await res.json()) as { user: AccountProfile; accounts: AccountProfile[] };
-    currentActiveEmail = data.user.email;
-    setUser(data.user);
-    setAccounts(data.accounts);
-    await SecureStore.setItemAsync(ACCOUNT_KEY, data.user.email).catch(() => {});
   }, [persistSession]);
 
   useEffect(() => {
@@ -191,23 +209,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     (async () => {
       try {
-        const [savedUrl, savedToken, savedAccount] = await Promise.all([
+        const [savedUrl, savedToken, savedAccount, savedProfilesRaw] = await Promise.all([
           SecureStore.getItemAsync(SERVER_URL_KEY).catch(() => null),
           SecureStore.getItemAsync(TOKEN_KEY).catch(() => null),
           SecureStore.getItemAsync(ACCOUNT_KEY).catch(() => null),
+          SecureStore.getItemAsync(PROFILE_KEY).catch(() => null),
         ]);
         if (!active) return;
+
         const resolvedUrl = normalizeServerUrl(savedUrl || DEFAULT_ORBIT_URL);
         currentServerUrl = resolvedUrl;
         setServerUrlState(resolvedUrl);
+
         if (savedToken) {
           currentToken = savedToken;
           currentActiveEmail = savedAccount;
           setToken(savedToken);
-          await refreshSession();
+
+          // Hydrate cached AccountProfile before setReady(true) so cold offline boot
+          // immediately renders cached Board & Tasks with zero network wait.
+          if (savedProfilesRaw) {
+            try {
+              const parsed = JSON.parse(savedProfilesRaw) as {
+                user?: AccountProfile;
+                accounts?: AccountProfile[];
+              };
+              if (parsed.user?.email) {
+                currentActiveEmail = parsed.user.email;
+                setUser(parsed.user);
+                setAccounts(parsed.accounts?.length ? parsed.accounts : [parsed.user]);
+              }
+            } catch {
+              // ignore malformed profile cache
+            }
+          } else if (savedAccount) {
+            const fallbackUser: AccountProfile = { email: savedAccount };
+            setUser(fallbackUser);
+            setAccounts([fallbackUser]);
+          }
         }
       } finally {
         if (active) setReady(true);
+      }
+
+      // Revalidate session in the background without blocking cold start.
+      if (active && currentToken) {
+        void refreshSession();
       }
     })();
     return () => {
@@ -217,13 +264,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const setServerUrl = useCallback(
     async (raw: string) => {
+      const prevAccounts = accounts;
       const normalized = normalizeServerUrl(raw);
       currentServerUrl = normalized;
       setServerUrlState(normalized);
       await SecureStore.setItemAsync(SERVER_URL_KEY, normalized).catch(() => {});
+      await Promise.all(prevAccounts.map((a) => clearAccountCache(a.email).catch(() => {})));
       await persistSession(null, null, []);
     },
-    [persistSession]
+    [accounts, persistSession]
   );
 
   const signInWithGoogle = useCallback(
@@ -318,6 +367,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(
     async (all = false) => {
+      const departingEmails = all
+        ? accounts.map((a) => a.email)
+        : user?.email
+          ? [user.email]
+          : [];
+      await Promise.all(departingEmails.map((email) => clearAccountCache(email).catch(() => {})));
+
       try {
         const res = await fetch(`${currentServerUrl}/auth/logout`, {
           method: "POST",
@@ -343,7 +399,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       await persistSession(null, null, []);
     },
-    [persistSession]
+    [accounts, persistSession, user?.email]
   );
 
   const value = useMemo<AuthContextValue>(

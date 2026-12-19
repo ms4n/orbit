@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -13,6 +14,7 @@ import {
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
+import * as Crypto from "expo-crypto";
 import { Ionicons } from "@expo/vector-icons";
 import { AudioModule, RecordingPresets, useAudioRecorder } from "expo-audio";
 import * as Haptics from "expo-haptics";
@@ -29,6 +31,12 @@ import {
   type AssistantResult,
 } from "../lib/assistantApi";
 import { reportsApi } from "../lib/reportsApi";
+import {
+  listVoiceBackups,
+  removeVoiceBackup,
+  saveVoiceBackup,
+  type VoiceBackupClip,
+} from "../lib/voiceBackup";
 import { useWorkspace } from "../lib/workspaceContext";
 import { useOrbitTheme } from "../theme/ThemeProvider";
 import { RADII } from "../theme/tokens";
@@ -53,16 +61,26 @@ export function VoiceDockSheet() {
   const [recording, setRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [undoingId, setUndoingId] = useState<string | null>(null);
+  const [backups, setBackups] = useState<VoiceBackupClip[]>([]);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
+  const refreshBackups = () => {
+    listVoiceBackups()
+      .then(setBackups)
+      .catch(() => {});
+  };
+
   useEffect(() => {
-    if (voiceOpen && voiceDraft) {
-      if (voiceDraft.text) setText(voiceDraft.text);
-      if (voiceDraft.attachments?.length) setAttachments(voiceDraft.attachments);
-      clearVoiceDraft();
+    if (voiceOpen) {
+      refreshBackups();
+      if (voiceDraft) {
+        if (voiceDraft.text) setText(voiceDraft.text);
+        if (voiceDraft.attachments?.length) setAttachments(voiceDraft.attachments);
+        clearVoiceDraft();
+      }
     }
   }, [voiceOpen, voiceDraft, clearVoiceDraft]);
 
@@ -83,6 +101,7 @@ export function VoiceDockSheet() {
     if (recording) {
       setRecording(false);
       await recorder.stop().catch(() => {});
+      await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
     }
     setVoiceOpen(false);
   };
@@ -118,14 +137,35 @@ export function VoiceDockSheet() {
     if (recording) {
       setRecording(false);
       setBusy(true);
+      let capturedUri: string | null = null;
+      const idemKey = Crypto.randomUUID();
       try {
         await recorder.stop();
-        const uri = recorder.uri;
-        if (!uri) throw new Error("No audio captured.");
-        const result = await sendAssistantVoice(uri, screenContext);
+        await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+        capturedUri = recorder.uri ?? null;
+        if (!capturedUri) throw new Error("No audio captured.");
+        const result = await sendAssistantVoice(capturedUri, screenContext, "audio/m4a", idemKey);
         pushResult(result);
       } catch (err) {
-        Alert.alert("Voice command failed", err instanceof Error ? err.message : "Try again.");
+        if (capturedUri) {
+          await saveVoiceBackup({
+            id: idemKey,
+            uri: capturedUri,
+            idempotencyKey: idemKey,
+            screenContext,
+            createdAt: new Date().toISOString(),
+            error: err instanceof Error ? err.message : "Upload failed",
+          });
+          refreshBackups();
+        }
+        Alert.alert(
+          "Voice command failed",
+          capturedUri
+            ? "Saved your recording locally so you can retry it."
+            : err instanceof Error
+              ? err.message
+              : "Try again."
+        );
       } finally {
         setBusy(false);
       }
@@ -134,7 +174,10 @@ export function VoiceDockSheet() {
 
     const perm = await AudioModule.requestRecordingPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert("Microphone needed", "Allow microphone access in Settings to speak to Orbit.");
+      Alert.alert("Microphone needed", "Allow microphone access in Settings to speak to Orbit.", [
+        { text: "Cancel", style: "cancel" },
+        { text: "Open Settings", onPress: () => Linking.openSettings().catch(() => {}) },
+      ]);
       return;
     }
     try {
@@ -144,7 +187,28 @@ export function VoiceDockSheet() {
       setRecording(true);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
     } catch (err) {
+      await AudioModule.setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
       Alert.alert("Couldn't start mic", err instanceof Error ? err.message : "Try again.");
+    }
+  };
+
+  const handleRetryBackup = async (clip: VoiceBackupClip) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await sendAssistantVoice(
+        clip.uri,
+        clip.screenContext,
+        "audio/m4a",
+        clip.idempotencyKey
+      );
+      await removeVoiceBackup(clip.id);
+      refreshBackups();
+      pushResult(result);
+    } catch (err) {
+      Alert.alert("Retry failed", err instanceof Error ? err.message : "Still offline.");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -255,6 +319,38 @@ export function VoiceDockSheet() {
             contentContainerStyle={styles.historyContent}
             keyboardShouldPersistTaps="handled"
           >
+            {backups.map((clip) => (
+              <View
+                key={clip.id}
+                style={[
+                  styles.backupCard,
+                  { backgroundColor: "rgba(255,159,10,0.14)", borderColor: theme.p2High },
+                ]}
+              >
+                <View style={styles.backupMeta}>
+                  <Ionicons name="mic-outline" size={16} color={theme.p2High} />
+                  <Text numberOfLines={1} style={[styles.backupText, { color: theme.textPrimary }]}>
+                    Unsent voice clip · {new Date(clip.createdAt).toLocaleTimeString()}
+                  </Text>
+                </View>
+                <View style={styles.backupActions}>
+                  <Pressable
+                    onPress={() => {
+                      void removeVoiceBackup(clip.id).then(refreshBackups);
+                    }}
+                  >
+                    <Text style={{ color: theme.textSecondary, fontSize: 12, fontWeight: "600" }}>
+                      Discard
+                    </Text>
+                  </Pressable>
+                  <Pressable onPress={() => { void handleRetryBackup(clip); }}>
+                    <Text style={{ color: theme.focusRing, fontSize: 12, fontWeight: "700" }}>
+                      Retry
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))}
             {turns.length === 0 ? (
               <View style={styles.empty}>
                 <Text style={[styles.emptyTitle, { color: theme.textPrimary }]}>
@@ -554,6 +650,15 @@ const styles = StyleSheet.create({
   recDot: { width: 10, height: 10, borderRadius: 5 },
   recText: { flex: 1, fontSize: 14, fontWeight: "600", fontVariant: ["tabular-nums"] },
   recCancel: { paddingHorizontal: 8 },
+  backupCard: {
+    borderRadius: RADII.row,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 10,
+    gap: 6,
+  },
+  backupMeta: { flexDirection: "row", alignItems: "center", gap: 6 },
+  backupText: { flex: 1, fontSize: 12, fontWeight: "600" },
+  backupActions: { flexDirection: "row", justifyContent: "flex-end", gap: 16 },
   recSend: {
     flexDirection: "row",
     alignItems: "center",

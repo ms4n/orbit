@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
-import { Dimensions, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useEffect, useMemo, useState } from "react";
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { BlurView } from "expo-blur";
 import { Ionicons } from "@expo/vector-icons";
+import { resolveSidebarTeams } from "@orbit/shared";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import Animated, {
   interpolate,
@@ -20,8 +21,6 @@ import { PANEL_SPRING } from "../lib/motion";
 import { useWorkspace, type PersonalTaskView } from "../lib/workspaceContext";
 import { useOrbitTheme } from "../theme/ThemeProvider";
 import { RADII } from "../theme/tokens";
-
-const DRAWER_WIDTH = Math.min(330, Math.round(Dimensions.get("window").width * 0.84));
 
 const PERSONAL_VIEWS: Array<{
   key: PersonalTaskView;
@@ -40,6 +39,8 @@ const PERSONAL_VIEWS: Array<{
 export function DrawerSheet() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { width: windowWidth } = useWindowDimensions();
+  const drawerWidth = Math.min(340, Math.round(windowWidth * 0.84));
   const { theme, mode } = useOrbitTheme();
   const { user, accounts, switchAccount } = useAuth();
   const {
@@ -54,28 +55,38 @@ export function DrawerSheet() {
   const { data: reportsData } = useReports();
 
   const [mounted, setMounted] = useState(drawerOpen);
-  const translateX = useSharedValue(-DRAWER_WIDTH);
+  const translateX = useSharedValue(-drawerWidth);
 
   useEffect(() => {
     if (drawerOpen) {
       setMounted(true);
       translateX.value = withSpring(0, PANEL_SPRING);
     } else if (mounted) {
-      translateX.value = withTiming(-DRAWER_WIDTH, { duration: 180 }, (finished) => {
+      translateX.value = withTiming(-drawerWidth, { duration: 180 }, (finished) => {
         if (finished) runOnJS(setMounted)(false);
       });
     }
-  }, [drawerOpen, mounted, translateX]);
+  }, [drawerOpen, mounted, drawerWidth, translateX]);
 
-  const teams = reportsData?.teams ?? [];
+  const viewer = reportsData?.viewer;
+  const sidebarTeams = useMemo(() => {
+    const raw = reportsData?.teams ?? [];
+    const viewerTeamIds = viewer?.teamIds ?? [];
+    const annotated = raw.map((t) => ({
+      ...t,
+      mine: Boolean(viewer?.isSuperAdmin || viewerTeamIds.includes(t.id)),
+    }));
+    return resolveSidebarTeams(annotated, Boolean(viewer?.isSuperAdmin));
+  }, [reportsData?.teams, viewer]);
   const personalProjects = (bootstrap?.projects ?? []).filter((p) => !p.archivedAt);
 
   const close = () => setDrawerOpen(false);
 
   const swipeClose = Gesture.Pan()
-    .activeOffsetX([-12, 12])
+    .activeOffsetX([-14, 14])
+    .failOffsetY([-12, 12])
     .onUpdate((e) => {
-      translateX.value = Math.min(0, Math.max(-DRAWER_WIDTH, e.translationX));
+      translateX.value = Math.min(0, Math.max(-drawerWidth, e.translationX));
     })
     .onEnd((e) => {
       if (e.translationX < -70 || e.velocityX < -500) {
@@ -91,7 +102,7 @@ export function DrawerSheet() {
   }));
 
   const scrimStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(translateX.value, [-DRAWER_WIDTH, 0], [0, 1], "clamp"),
+    opacity: interpolate(translateX.value, [-drawerWidth, 0], [0, 1], "clamp"),
   }));
 
   const selectTeam = (id: string | null) => {
@@ -130,7 +141,7 @@ export function DrawerSheet() {
             style={[
               styles.panel,
               {
-                width: DRAWER_WIDTH,
+                width: drawerWidth,
                 backgroundColor: theme.bgSurface,
                 borderRightColor: theme.borderStrong,
                 paddingTop: insets.top + 12,
@@ -161,20 +172,28 @@ export function DrawerSheet() {
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
-              {teams.length > 0 ? (
+              {sidebarTeams.primary.length > 0 || sidebarTeams.showAllWorkRow ? (
                 <View style={styles.section}>
-                  <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>Teams</Text>
-                  <Pressable
-                    onPress={() => selectTeam(null)}
-                    style={[
-                      styles.item,
-                      activeTeamId === null && { backgroundColor: theme.bgActive },
-                    ]}
-                  >
-                    <Ionicons name="layers-outline" size={17} color={theme.textSecondary} />
-                    <Text style={[styles.itemLabel, { color: theme.textPrimary }]}>All Teams</Text>
-                  </Pressable>
-                  {teams.map((t) => {
+                  {sidebarTeams.showTeamsHeading ? (
+                    <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
+                      {sidebarTeams.teamsHeading}
+                    </Text>
+                  ) : null}
+                  {sidebarTeams.showAllTeamsRow || sidebarTeams.showAllWorkRow ? (
+                    <Pressable
+                      onPress={() => selectTeam(null)}
+                      style={[
+                        styles.item,
+                        activeTeamId === null && { backgroundColor: theme.bgActive },
+                      ]}
+                    >
+                      <Ionicons name="layers-outline" size={17} color={theme.textSecondary} />
+                      <Text style={[styles.itemLabel, { color: theme.textPrimary }]}>
+                        {sidebarTeams.showAllWorkRow ? "All Work" : "All Teams"}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {sidebarTeams.primary.map((t) => {
                     const active = activeTeamId === t.id;
                     return (
                       <Pressable
@@ -194,6 +213,33 @@ export function DrawerSheet() {
                           size={14}
                           color={t.isPublic ? theme.statusSuccess : theme.p1Urgent}
                         />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {sidebarTeams.publicOthers.length > 0 ? (
+                <View style={styles.section}>
+                  <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
+                    Public Teams · View Only
+                  </Text>
+                  {sidebarTeams.publicOthers.map((t) => {
+                    const active = activeTeamId === t.id;
+                    return (
+                      <Pressable
+                        key={t.id}
+                        onPress={() => selectTeam(t.id)}
+                        style={[styles.item, active && { backgroundColor: theme.bgActive }]}
+                      >
+                        <View style={[styles.dot, { backgroundColor: t.color }]} />
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.itemLabel, { color: theme.textSecondary }]}
+                        >
+                          {t.name}
+                        </Text>
+                        <Ionicons name="eye-outline" size={14} color={theme.textTertiary} />
                       </Pressable>
                     );
                   })}
@@ -265,8 +311,14 @@ export function DrawerSheet() {
                         disabled={isCurrent}
                         onPress={() => {
                           haptics.light();
-                          switchAccount(acc.email).catch(() => {});
-                          close();
+                          switchAccount(acc.email)
+                            .then(close)
+                            .catch((err) =>
+                              Alert.alert(
+                                "Couldn't switch account",
+                                err instanceof Error ? err.message : "Try again."
+                              )
+                            );
                         }}
                         style={[styles.item, isCurrent && { backgroundColor: theme.bgActive }]}
                       >
