@@ -14,7 +14,6 @@ import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BlurView } from "expo-blur";
 import { GlassContainer, GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
-import { Ionicons } from "@expo/vector-icons";
 import { AudioModule, RecordingPresets, useAudioRecorder, useAudioRecorderState } from "expo-audio";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
@@ -49,6 +48,7 @@ import {
   saveLastVoiceActionState,
   summarizeAssistantResult,
 } from "../widgets/voiceWidgetTypes";
+import { Icon as LineIcon } from "./icons/Icon";
 import { BoardDockIcon, MyWorkDockIcon, ProjectsDockIcon } from "./OrbitIcons";
 import { OrbitOrb, VoiceGlow, VoiceThinkBars, type OrbPhase } from "./OrbitOrb";
 
@@ -620,7 +620,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             style={[
               StyleSheet.absoluteFill,
               {
-                backgroundColor: isDark ? "rgba(24,24,26,0.56)" : "rgba(255,255,255,0.68)",
+                backgroundColor: theme.bgDock,
               },
             ]}
           />
@@ -629,7 +629,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             style={[
               styles.specularRim,
               {
-                borderTopColor: isDark ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.85)",
+                borderTopColor: theme.borderHighlight,
               },
             ]}
           />
@@ -643,8 +643,8 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             styles.indicator,
             {
               width: slotWidth,
-              backgroundColor: isDark ? "rgba(255,255,255,0.11)" : "rgba(0,0,0,0.06)",
-              borderColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.045)",
+              backgroundColor: theme.tabActive,
+              borderColor: theme.tabActiveBorder,
             },
             indicatorStyle,
           ]}
@@ -664,13 +664,12 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
               accessibilityState={{ selected: active }}
               style={styles.tabSlot}
             >
-              <Icon active={active} size={23} />
+              <Icon active={active} size={24} />
               <Text
                 numberOfLines={1}
                 style={[
                   styles.tabLabel,
                   { color: active ? theme.textPrimary : theme.textSecondary },
-                  active && styles.tabLabelActive,
                 ]}
               >
                 {tab.label}
@@ -714,6 +713,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             onLayout={onPillLayout}
             glassEffectStyle="regular"
             colorScheme={mode}
+            tintColor={theme.bgDock}
             isInteractive
             style={[styles.pillOuter, { borderColor: "transparent" }]}
           >
@@ -760,7 +760,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
                 },
               ]}
             >
-              <Ionicons name="lock-closed" size={11} color={voiceGreen} />
+              <LineIcon name="Lock" size={11} color={voiceGreen} strokeWidth={2} />
             </View>
           ) : null}
         </Animated.View>
@@ -774,7 +774,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
       style={[
         styles.outer,
         {
-          paddingBottom: Math.max(insets.bottom, 12),
+          paddingBottom: Math.max(insets.bottom - 12, 14),
         },
       ]}
     >
@@ -789,9 +789,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             {
               backgroundColor: cancellingVoice
                 ? "rgba(255,69,58,0.92)"
-                : isDark
-                  ? "rgba(30,30,30,0.94)"
-                  : "rgba(255,255,255,0.96)",
+                : theme.bgElevatedSolid,
               borderColor: cancellingVoice ? theme.p1Urgent : theme.borderStrong,
             },
           ]}
@@ -800,12 +798,12 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
             <>
               <VoiceThinkBars dark={isDark} />
               <Text style={[styles.hudText, { color: theme.textPrimary }]}>
-                Working on it...
+                Working on it
               </Text>
             </>
           ) : isHandsFree ? (
             <>
-              <Ionicons name="lock-closed" size={13} color={voiceGreen} />
+              <LineIcon name="Lock" size={13} color={voiceGreen} strokeWidth={2} />
               <Text style={[styles.hudTime, { color: theme.textPrimary }]}>
                 {formatMmSs(recSec)}
               </Text>
@@ -819,7 +817,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
                 hitSlop={10}
                 style={[styles.hudCancelBtn, { backgroundColor: theme.bgActive }]}
               >
-                <Ionicons name="close" size={14} color={theme.textSecondary} />
+                <LineIcon name="X" size={14} color={theme.textSecondary} />
               </Pressable>
             </>
           ) : (
@@ -848,14 +846,14 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
           style={[
             styles.toastCard,
             {
-              backgroundColor: theme.bgElevated,
+              backgroundColor: theme.bgElevatedSolid,
               borderColor: theme.borderStrong,
             },
           ]}
         >
           <View style={styles.toastTop}>
             <View style={[styles.toastCheck, { backgroundColor: voiceGreenTint }]}>
-              <Ionicons name="checkmark" size={17} color={voiceGreen} />
+              <LineIcon name="Check" size={17} color={voiceGreen} strokeWidth={2} />
             </View>
             <View style={styles.toastBody}>
               <Text numberOfLines={2} style={[styles.toastTitle, { color: theme.textPrimary }]}>
@@ -870,7 +868,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
               ) : null}
             </View>
             <Pressable onPress={() => setQuickToast(null)} hitSlop={8}>
-              <Ionicons name="close" size={16} color={theme.textTertiary} />
+              <LineIcon name="X" size={16} color={theme.textTertiary} />
             </Pressable>
           </View>
 
@@ -882,7 +880,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
                   style={[styles.toastBtn, { backgroundColor: theme.textPrimary }]}
                 >
                   <Text style={[styles.toastBtnText, { color: theme.bgCanvas }]}>Open</Text>
-                  <Ionicons name="arrow-up-outline" size={13} color={theme.bgCanvas} style={styles.openArrow} />
+                  <LineIcon name="ArrowUp" size={13} color={theme.bgCanvas} strokeWidth={2} style={styles.openArrow} />
                 </Pressable>
               ) : null}
               {canUndoActions(quickToast.actions) ? (
@@ -893,7 +891,7 @@ export function OrbitDock({ state }: OrbitTabBarProps) {
                   }}
                   style={[styles.toastBtn, { backgroundColor: theme.bgActive }]}
                 >
-                  <Ionicons name="arrow-undo-outline" size={13} color={theme.textPrimary} />
+                  <LineIcon name="Undo" size={13} color={theme.textPrimary} />
                   <Text style={[styles.toastBtnText, { color: theme.textPrimary }]}>
                     {undoingToast ? "Undoing..." : "Undo"}
                   </Text>
@@ -976,12 +974,10 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   tabLabel: {
-    fontSize: 10.5,
+    fontSize: 10,
+    lineHeight: 12,
     fontWeight: "500",
-    letterSpacing: -0.1,
-  },
-  tabLabelActive: {
-    fontWeight: "600",
+    letterSpacing: 0.1,
   },
   orbWrap: {
     width: 60,
@@ -1036,8 +1032,8 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   hudText: {
-    fontSize: 13,
-    fontWeight: "600",
+    fontSize: 13.5,
+    fontWeight: "500",
     fontVariant: ["tabular-nums"],
   },
   hudTime: {

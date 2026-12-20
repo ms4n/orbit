@@ -5,6 +5,8 @@ import type { AssistantAttachment, AssistantScreenContext } from "./assistantApi
 export interface ReportDraftPrefill {
   title?: string;
   body?: string;
+  /** Pre-picked item type, e.g. "New Bug Report" from the command palette. */
+  type?: "bug" | "feature" | "task";
 }
 
 export interface VoiceDraftPrefill {
@@ -22,6 +24,8 @@ export interface QuickVoiceCommand {
 export interface QuickCaptureDraftPrefill {
   text?: string;
   notes?: string;
+  /** Pre-picked scheduled date (ISO), e.g. from a calendar day. */
+  scheduledDate?: string;
 }
 
 const TEAM_STORAGE_KEY = "orbit.mobile.active_team";
@@ -29,6 +33,7 @@ const PINNED_PROJECTS_KEY = "orbit.mobile.pinned_projects";
 
 export type PersonalTaskView =
   | "my-work"
+  | "all"
   | "today"
   | "inbox"
   | "upcoming"

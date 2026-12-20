@@ -1,315 +1,316 @@
-import React, { useEffect, useMemo, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import { getLocalToday, parseQuickCapture } from "@orbit/shared";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { getLocalToday, parseLocalDate, parseQuickCapture } from "@orbit/shared";
 import { useBootstrap, useOrbitMutations } from "../hooks/useOrbitData";
+import { haptics } from "../lib/haptics";
 import { useWorkspace } from "../lib/workspaceContext";
 import { useOrbitTheme } from "../theme/ThemeProvider";
-import { RADII } from "../theme/tokens";
+import { TYPE } from "../theme/tokens";
+import { Icon } from "./icons/Icon";
+import { Badge, BottomSheet, OptionRow, Popover, ProjectDot, usePopover } from "./ui";
 
+/** Quick Capture: web `QuickCaptureModal` in its phone sheet. */
 export function QuickCaptureSheet() {
   const { theme } = useOrbitTheme();
-  const {
-    quickCaptureOpen,
-    quickCaptureDraft,
-    clearQuickCaptureDraft,
-    setQuickCaptureOpen,
-    taskView,
-  } = useWorkspace();
+  const { quickCaptureOpen, quickCaptureDraft, clearQuickCaptureDraft, setQuickCaptureOpen, taskView } = useWorkspace();
   const { data: bootstrap } = useBootstrap();
   const { createTask } = useOrbitMutations();
 
   const [raw, setRaw] = useState("");
   const [notes, setNotes] = useState("");
-  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
+  const [pickedProjectId, setPickedProjectId] = useState<string | null>(null);
+  const [pickedDate, setPickedDate] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const picker = usePopover();
+  const todayIso = getLocalToday();
 
   useEffect(() => {
-    if (quickCaptureOpen) {
-      setDismissedIds([]);
-      if (quickCaptureDraft) {
-        if (quickCaptureDraft.text) setRaw(quickCaptureDraft.text);
-        if (quickCaptureDraft.notes) setNotes(quickCaptureDraft.notes);
-        clearQuickCaptureDraft();
-      }
-    }
-  }, [quickCaptureOpen, quickCaptureDraft, clearQuickCaptureDraft]);
+    if (!quickCaptureOpen) return;
+    setRaw(quickCaptureDraft?.text ?? "");
+    setNotes(quickCaptureDraft?.notes ?? "");
+    setPickedDate(quickCaptureDraft?.scheduledDate ?? null);
+    setDismissedIds(new Set());
+    setError(null);
+    setPickedProjectId(taskView.startsWith("project:") ? taskView.slice("project:".length) : null);
+    if (quickCaptureDraft) clearQuickCaptureDraft();
+    // Runs once per open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickCaptureOpen]);
 
-  const parsed = useMemo(() => {
-    if (!raw.trim()) return null;
-    return parseQuickCapture(raw, { dismissedTokenIds: new Set(dismissedIds) });
-  }, [raw, dismissedIds]);
+  const projects = useMemo(() => (bootstrap?.projects ?? []).filter((p) => !p.archivedAt), [bootstrap?.projects]);
+  const labels = bootstrap?.labels ?? [];
+
+  const parsed = useMemo(
+    () => parseQuickCapture(raw, { todayIso, dismissedTokenIds: dismissedIds }),
+    [raw, todayIso, dismissedIds]
+  );
 
   const matchedProject = useMemo(() => {
-    if (!parsed?.projectQuery || !bootstrap?.projects) return null;
-    const q = parsed.projectQuery.toLowerCase();
-    return (
-      bootstrap.projects.find((p) => !p.archivedAt && p.name.toLowerCase() === q) ??
-      bootstrap.projects.find((p) => !p.archivedAt && p.name.toLowerCase().includes(q)) ??
-      null
-    );
-  }, [parsed?.projectQuery, bootstrap?.projects]);
+    if (!parsed.projectQuery) return null;
+    // Autocomplete inserts "My Project" as "#My-Project", so compare with hyphens.
+    const norm = (v: string) => v.toLowerCase().replace(/[\s_]+/g, "-");
+    const q = norm(parsed.projectQuery);
+    return projects.find((p) => norm(p.name) === q) ?? projects.find((p) => norm(p.name).startsWith(q)) ?? null;
+  }, [parsed.projectQuery, projects]);
 
-  const close = () => {
-    setQuickCaptureOpen(false);
+  // A typed #project wins over the picker; otherwise the picker (defaults to the current project).
+  const effectiveProject =
+    matchedProject ?? (pickedProjectId ? (projects.find((p) => p.id === pickedProjectId) ?? null) : null);
+  // Captured from Today or My Work, a task lands on today; a calendar day wins over that.
+  const defaultDate = pickedDate ?? (taskView === "today" || taskView === "my-work" ? todayIso : null);
+
+  const pickProject = (id: string | null) => {
+    haptics.light();
+    setPickedProjectId(id);
+    picker.hide();
+    // Drop a typed #project token so the pick isn't overridden by it.
+    const tok = parsed.tokens.find((t) => t.kind === "project");
+    if (tok && matchedProject) {
+      setRaw(`${raw.slice(0, tok.start)}${raw.slice(tok.end)}`.replace(/\s{2,}/g, " ").trimStart());
+    }
+    inputRef.current?.focus();
   };
 
-  const handleSubmit = async () => {
-    const text = raw.trim();
-    if (!text) return;
-    const p = parseQuickCapture(text, { dismissedTokenIds: new Set(dismissedIds) });
+  // Quiet autocomplete for a trailing #project or @label token.
+  const autocomplete = useMemo(() => {
+    const projMatch = raw.match(/(?:^|\s)#([a-zA-Z0-9_-]*)$/);
+    if (projMatch) {
+      const q = (projMatch[1] ?? "").toLowerCase();
+      const items = projects
+        .filter((p) => p.name.toLowerCase().includes(q))
+        .slice(0, 4)
+        .map((p) => ({ label: p.name, insert: `#${p.name.replace(/\s+/g, "-")}`, color: p.color }));
+      return items.length > 0 ? { prefix: `#${projMatch[1] ?? ""}`, items } : null;
+    }
+    const lblMatch = raw.match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/);
+    if (lblMatch) {
+      const q = (lblMatch[1] ?? "").toLowerCase();
+      const items = labels
+        .filter((l) => l.name.toLowerCase().includes(q))
+        .slice(0, 4)
+        .map((l) => ({ label: l.name, insert: `@${l.name}`, color: l.color }));
+      return items.length > 0 ? { prefix: `@${lblMatch[1] ?? ""}`, items } : null;
+    }
+    return null;
+  }, [raw, projects, labels]);
 
-    // Only default to Today when capturing from Today/My Work; otherwise land in Inbox (null)!
-    const defaultDate = taskView === "today" || taskView === "my-work" ? getLocalToday() : null;
-    const defaultProjectId = taskView.startsWith("project:") ? taskView.slice("project:".length) : null;
+  const applyAutocomplete = (insert: string) => {
+    if (!autocomplete) return;
+    const idx = raw.lastIndexOf(autocomplete.prefix);
+    if (idx === -1) return;
+    haptics.select();
+    setRaw(`${raw.slice(0, idx)}${insert} `);
+    inputRef.current?.focus();
+  };
 
+  const close = () => setQuickCaptureOpen(false);
+
+  const submit = async () => {
+    const title = parsed.title.trim();
+    if (!title) return;
+    setError(null);
     try {
       await createTask.mutateAsync({
-        title: p.title || text,
+        title,
         description: notes.trim() || null,
-        priority: p.priority ?? 3,
-        scheduledDate: p.scheduledDate ?? defaultDate,
-        deadline: p.deadline,
-        estimatedMinutes: p.estimatedMinutes,
-        status: p.status,
-        projectId: matchedProject?.id ?? defaultProjectId,
-        labelNames: p.labelNames.length > 0 ? p.labelNames : undefined,
+        status: parsed.status,
+        priority: parsed.priority ?? 3,
+        projectId: effectiveProject?.id ?? null,
+        scheduledDate: parsed.scheduledDate ?? defaultDate,
+        deadline: parsed.deadline ?? null,
+        estimatedMinutes: parsed.estimatedMinutes ?? null,
+        labelNames: parsed.labelNames.length > 0 ? parsed.labelNames : undefined,
       });
-      setRaw("");
-      setNotes("");
-      setDismissedIds([]);
+      haptics.success();
       close();
     } catch (err) {
-      Alert.alert("Couldn't create task", err instanceof Error ? err.message : "Try again.");
+      setError(err instanceof Error ? err.message : "Couldn't create the task. Try again.");
     }
   };
 
-  return (
-    <Modal visible={quickCaptureOpen} transparent animationType="slide" onRequestClose={close}>
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-      >
-        <Pressable style={[styles.scrim, { backgroundColor: theme.bgScrim }]} onPress={close} />
-        <View
-          style={[
-            styles.sheet,
-            { backgroundColor: theme.bgSurface, borderColor: theme.borderStrong },
-          ]}
+  const footer = (
+    <View style={[styles.footer, { borderTopColor: theme.borderHairline }]}>
+      <View style={styles.footerLeft}>
+        <Pressable
+          ref={picker.anchor}
+          accessibilityRole="button"
+          accessibilityLabel={`Project, ${effectiveProject?.name ?? "Inbox"}`}
+          onPress={() => {
+            haptics.light();
+            picker.show();
+          }}
+          style={({ pressed }) => [styles.pill, { backgroundColor: pressed ? theme.bgActive : theme.bgHover }]}
         >
-          <View style={styles.handle} />
-          <View style={styles.header}>
-            <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>Quick Capture</Text>
-            <Pressable onPress={close} hitSlop={10}>
-              <Ionicons name="close" size={20} color={theme.textSecondary} />
-            </Pressable>
-          </View>
+          {effectiveProject ? (
+            <ProjectDot color={effectiveProject.color} />
+          ) : (
+            <Icon name="Inbox" size={14} color={theme.palette.blue} />
+          )}
+          <Text numberOfLines={1} style={[styles.pillText, { color: theme.textPrimary }]}>
+            {effectiveProject?.name ?? "Inbox"}
+          </Text>
+          <Icon name="ChevronDown" size={14} color={theme.textTertiary} />
+        </Pressable>
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        disabled={!parsed.title.trim() || createTask.isPending}
+        onPress={() => void submit()}
+        style={({ pressed }) => [
+          styles.save,
+          {
+            backgroundColor: theme.accentPrimary,
+            opacity: !parsed.title.trim() || createTask.isPending ? 0.4 : pressed ? 0.85 : 1,
+          },
+        ]}
+      >
+        <Text style={[styles.saveText, { color: theme.accentContrast }]}>Add Task</Text>
+      </Pressable>
+    </View>
+  );
 
-          <TextInput
-            autoFocus
-            value={raw}
-            onChangeText={setRaw}
-            placeholder="Ship mobile app tomorrow p1 #work @ios 30m"
-            placeholderTextColor={theme.textTertiary}
-            returnKeyType="done"
-            onSubmitEditing={handleSubmit}
-            style={[
-              styles.input,
-              {
-                color: theme.textPrimary,
-                backgroundColor: theme.bgCanvas,
-                borderColor: theme.borderHairline,
-              },
-            ]}
-          />
+  return (
+    <BottomSheet open={quickCaptureOpen} onClose={close} label="Quick Capture" footer={footer}>
+      <View style={styles.body}>
+        <TextInput
+          ref={inputRef}
+          autoFocus
+          value={raw}
+          onChangeText={setRaw}
+          onSubmitEditing={() => void submit()}
+          blurOnSubmit={false}
+          returnKeyType="done"
+          placeholder="New task…  #project  @label  p1  tom"
+          placeholderTextColor={theme.textTertiary}
+          selectionColor={theme.focusRing}
+          style={[styles.input, { color: theme.textPrimary }]}
+        />
 
+        {notes ? (
           <TextInput
             value={notes}
             onChangeText={setNotes}
-            placeholder="Optional notes (Markdown supported)..."
-            placeholderTextColor={theme.textTertiary}
             multiline
-            style={[
-              styles.notesInput,
-              {
-                color: theme.textPrimary,
-                backgroundColor: theme.bgCanvas,
-                borderColor: theme.borderHairline,
-              },
-            ]}
+            textAlignVertical="top"
+            placeholder="Notes"
+            placeholderTextColor={theme.textTertiary}
+            selectionColor={theme.focusRing}
+            style={[styles.notes, { color: theme.textSecondary }]}
           />
+        ) : null}
 
-          {parsed && parsed.tokens.length > 0 ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chips}
-            >
-              {parsed.tokens.map((tok) => (
-                <Pressable
-                  key={tok.id}
-                  onPress={() => setDismissedIds((prev) => [...prev, tok.id])}
-                  style={[
-                    styles.chip,
-                    { backgroundColor: theme.accentSoft, borderColor: theme.borderHairline },
-                  ]}
-                >
-                  <Text style={[styles.chipText, { color: theme.textPrimary }]}>
-                    {tok.kind === "project" && matchedProject
-                      ? `# ${matchedProject.name}`
-                      : tok.label}{" "}
-                    ×
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          ) : (
-            <Text style={[styles.hint, { color: theme.textTertiary }]}>
-              Supports: tomorrow, fri, p1-p4, #project, @label, 30m, waiting
+        {/* Date picked from the calendar (typed dates like "fri" take over). */}
+        {pickedDate && !parsed.scheduledDate && pickedDate !== todayIso ? (
+          <View style={styles.dateRow}>
+            <Icon name="CalendarDays" size={14} color={theme.textTertiary} strokeWidth={1.5} />
+            <Text style={[TYPE.meta, { color: theme.textSecondary }]}>
+              {parseLocalDate(pickedDate).toLocaleDateString(undefined, {
+                weekday: "short",
+                month: "short",
+                day: "numeric",
+              })}
             </Text>
-          )}
-
-          <View style={styles.footer}>
-            <Pressable
-              onPress={close}
-              style={[styles.secondaryBtn, { borderColor: theme.borderHairline }]}
-            >
-              <Text style={[styles.secondaryText, { color: theme.textSecondary }]}>Cancel</Text>
-            </Pressable>
-            <Pressable
-              disabled={!raw.trim() || createTask.isPending}
-              onPress={handleSubmit}
-              style={[
-                styles.primaryBtn,
-                {
-                  backgroundColor: theme.accentPrimary,
-                  opacity: !raw.trim() || createTask.isPending ? 0.45 : 1,
-                },
-              ]}
-            >
-              {createTask.isPending ? (
-                <ActivityIndicator color={theme.accentContrast} size="small" />
-              ) : (
-                <Text style={[styles.primaryText, { color: theme.accentContrast }]}>Add Task</Text>
-              )}
-            </Pressable>
           </View>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+        ) : null}
+
+        {autocomplete ? (
+          <View style={styles.chips}>
+            {autocomplete.items.map((item) => (
+              <Pressable
+                key={item.insert}
+                accessibilityRole="button"
+                onPress={() => applyAutocomplete(item.insert)}
+                style={({ pressed }) => [styles.suggest, { backgroundColor: pressed ? theme.bgActive : theme.bgHover }]}
+              >
+                <ProjectDot color={item.color} />
+                <Text style={[styles.suggestText, { color: theme.textPrimary }]}>{item.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+
+        {/* Parsed inline chips: tap any chip to keep it as plain text. */}
+        {parsed.tokens.length > 0 ? (
+          <View style={styles.chips}>
+            {parsed.tokens.map((tok) => (
+              <Pressable
+                key={tok.id}
+                accessibilityRole="button"
+                accessibilityLabel={`${tok.label}. Keep as plain text`}
+                hitSlop={4}
+                onPress={() => {
+                  haptics.select();
+                  setDismissedIds((prev) => new Set([...prev, tok.id]));
+                }}
+              >
+                <Badge
+                  tone={tok.kind === "waiting" ? "waiting" : tok.kind === "deadline" ? "urgent" : "accent"}
+                  label={tok.kind === "project" && matchedProject ? `#${matchedProject.name}` : tok.label}
+                />
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+
+        {error ? (
+          <Text accessibilityRole="alert" style={[TYPE.meta, { color: theme.p1Urgent }]}>
+            {error}
+          </Text>
+        ) : null}
+      </View>
+
+      <Popover open={picker.open} onClose={picker.hide} anchor={picker.anchor} width={230}>
+        {[{ id: null as string | null, name: "Inbox", color: null as string | null }, ...projects].map((p) => (
+          <OptionRow
+            key={p.id ?? "inbox"}
+            label={p.name}
+            selected={(effectiveProject?.id ?? null) === p.id}
+            left={p.color ? <ProjectDot color={p.color} /> : <Icon name="Inbox" size={14} color={theme.palette.blue} />}
+            onPress={() => pickProject(p.id)}
+          />
+        ))}
+      </Popover>
+    </BottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: "flex-end",
+  body: { paddingHorizontal: 20, paddingTop: 4, paddingBottom: 12, gap: 10 },
+  input: { fontSize: 15, lineHeight: 22, paddingVertical: 4 },
+  notes: { fontSize: 14, lineHeight: 20, maxHeight: 120, padding: 0 },
+  dateRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  chips: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
+  suggest: {
+    height: 28,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 9,
+    borderRadius: 6,
   },
-  scrim: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-  },
-  sheet: {
-    borderTopLeftRadius: RADII.sheet,
-    borderTopRightRadius: RADII.sheet,
-    borderTopWidth: 1,
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 28,
-    gap: 12,
-  },
-  handle: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: "rgba(142,142,147,0.4)",
-    alignSelf: "center",
-    marginBottom: 4,
-  },
-  header: {
+  suggestText: { fontSize: 12.5 },
+  footer: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-  },
-  headerTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: RADII.row,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 15,
-  },
-  notesInput: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: RADII.row,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 14,
-    minHeight: 72,
-    textAlignVertical: "top",
-  },
-  chips: {
-    gap: 6,
-    paddingVertical: 2,
-  },
-  chip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: RADII.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  chipText: {
-    fontSize: 12,
-    fontWeight: "500",
-  },
-  hint: {
-    fontSize: 12,
-  },
-  footer: {
-    flexDirection: "row",
-    justifyContent: "flex-end",
-    gap: 10,
-    marginTop: 4,
-  },
-  secondaryBtn: {
+    gap: 12,
     paddingHorizontal: 16,
-    height: 40,
-    borderRadius: RADII.control,
-    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 12,
+    borderTopWidth: 1,
+  },
+  footerLeft: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12 },
+  pill: {
+    height: 36,
+    maxWidth: 180,
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    borderRadius: 18,
   },
-  secondaryText: {
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  primaryBtn: {
-    paddingHorizontal: 20,
-    height: 40,
-    borderRadius: RADII.control,
-    alignItems: "center",
-    justifyContent: "center",
-    minWidth: 100,
-  },
-  primaryText: {
-    fontSize: 14,
-    fontWeight: "600",
-  },
+  pillText: { fontSize: 13.5, fontWeight: "500", flexShrink: 1 },
+  save: { height: 36, paddingHorizontal: 16, borderRadius: 18, alignItems: "center", justifyContent: "center" },
+  saveText: { fontSize: 13.5, fontWeight: "600" },
 });
