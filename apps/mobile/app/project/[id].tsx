@@ -1,52 +1,64 @@
-import React, { useCallback, useMemo } from "react";
-import { ActivityIndicator, Alert, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
-import { FlashList } from "@shopify/flash-list";
+import React, { useCallback, useMemo, useState } from "react";
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
 import {
-  REPORT_STATUS_LABELS,
+  boardTypes,
   canEditReport,
   isReadOnlyTeamBoard,
   reportProjectIds,
+  type Report,
   type ReportStatus,
+  type ReportType,
 } from "@orbit/shared";
-import { SwipeableRow } from "../../src/components/SwipeableRow";
+import { Icon } from "../../src/components/icons/Icon";
+import {
+  ActiveFilterRow,
+  BoardFilterSheet,
+  FilterButton,
+  KanbanBoard,
+  ViewOnlyBadge,
+  applyBoardFilter,
+  useBoardFilter,
+} from "../../src/components/ReportBoard";
+import {
+  Button,
+  IconButton,
+  MobileHeader,
+  PrimaryIconButton,
+  ProjectDot,
+  VisibilityIcon,
+} from "../../src/components/ui";
 import { useOrbitMutations, useReports } from "../../src/hooks/useOrbitData";
+import { useAuth } from "../../src/lib/auth";
 import { haptics } from "../../src/lib/haptics";
 import { useWorkspace } from "../../src/lib/workspaceContext";
 import { useOrbitTheme } from "../../src/theme/ThemeProvider";
-import { RADII, statusColor } from "../../src/theme/tokens";
+import { TYPE, tint } from "../../src/theme/tokens";
 
+const ALL_TYPES: ReportType[] = ["bug", "feature", "task"];
+
+/** Project workspace: the board locked to one project (web `ReportProjectWorkspaceView`). */
 export default function ProjectWorkspaceScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const { theme } = useOrbitTheme();
-  const { openNewReport, setScreenContext, pinnedProjectIds, togglePinProject } = useWorkspace();
+  const { user } = useAuth();
+  const { openNewReport, setScreenContext, setSearchOpen, pinnedProjectIds, togglePinProject } = useWorkspace();
   const { data, isLoading, isRefetching, refetch } = useReports();
   const { updateReport, updateReportProject } = useOrbitMutations();
+  const [filterOpen, setFilterOpen] = useState(false);
+  const { filter, setFilter, activeCount, reset } = useBoardFilter(`project:${id}`);
 
   const teams = data?.teams ?? [];
+  const projects = data?.projects ?? [];
+  const users = data?.users ?? [];
   const viewer = data?.viewer;
-
-  const projectMap = useMemo(() => {
-    const map = new Map<string, { teamId?: string | null }>();
-    for (const p of data?.projects ?? []) map.set(p.id, p);
-    return map;
-  }, [data?.projects]);
-
-  const project = useMemo(
-    () => (data?.projects ?? []).find((p) => p.id === id) ?? null,
-    [data?.projects, id]
-  );
-
-  const owningTeam = useMemo(
-    () => (project?.teamId ? teams.find((t) => t.id === project.teamId) ?? null : null),
-    [project?.teamId, teams]
-  );
-
+  const myEmail = (viewer?.email ?? user?.email ?? "").toLowerCase();
+  const project = projects.find((p) => p.id === id) ?? null;
+  const owningTeam = project?.teamId ? (teams.find((t) => t.id === project.teamId) ?? null) : null;
   const readOnly = isReadOnlyTeamBoard(viewer, owningTeam);
+  const types = owningTeam ? boardTypes(owningTeam.boardMode) : ALL_TYPES;
+  const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
   useFocusEffect(
     useCallback(() => {
@@ -54,30 +66,25 @@ export default function ProjectWorkspaceScreen() {
     }, [project, setScreenContext])
   );
 
-  const items = useMemo(
-    () => (data?.reports ?? []).filter((r) => id && reportProjectIds(r).includes(id)),
+  const scoped = useMemo(
+    () => (data?.reports ?? []).filter((r) => Boolean(id) && reportProjectIds(r).includes(id)),
     [data?.reports, id]
   );
+  const shown = useMemo(() => applyBoardFilter(scoped, filter, myEmail), [scoped, filter, myEmail]);
+  const presentTypes = types.filter((t) => scoped.some((r) => r.type === t));
 
   if (!project) {
     return (
-      <View style={[styles.screen, { backgroundColor: theme.bgCanvas }]}>
-        <View
-          style={[
-            styles.header,
-            { paddingTop: insets.top + 8, borderBottomColor: theme.borderHairline },
-          ]}
-        >
-          <Pressable onPress={() => router.back()} hitSlop={10} style={styles.backBtn}>
-            <Ionicons name="chevron-back" size={22} color={theme.textPrimary} />
-          </Pressable>
-          <Text style={[styles.title, { color: theme.textPrimary }]}>Project</Text>
-        </View>
+      <View style={[styles.screen, { backgroundColor: theme.bgSurface }]}>
+        <MobileHeader title="Project" onBack={() => router.back()} />
         <View style={styles.center}>
           {isLoading ? (
             <ActivityIndicator color={theme.textSecondary} />
           ) : (
-            <Text style={{ color: theme.textSecondary }}>Project not found.</Text>
+            <>
+              <Text style={[TYPE.meta, { color: theme.textTertiary }]}>This project no longer exists.</Text>
+              <Button label="All projects" onPress={() => router.replace("/(tabs)/projects")} />
+            </>
           )}
         </View>
       </View>
@@ -86,130 +93,113 @@ export default function ProjectWorkspaceScreen() {
 
   const pinned = pinnedProjectIds.includes(project.id);
 
-  const handleTogglePublic = () => {
+  const togglePublic = () => {
     if (readOnly) return;
-    if (!project.isPublic) {
-      Alert.alert(
-        "Make project public?",
-        `Reports in "${project.name}" (unless individually hidden) will become visible on the public notice board.`,
-        [
-          { text: "Cancel", style: "cancel" },
-          {
-            text: "Make Public",
-            onPress: () =>
-              updateReportProject.mutate({ id: project.id, patch: { isPublic: true } }),
-          },
-        ]
-      );
-    } else {
+    if (project.isPublic) {
       updateReportProject.mutate({ id: project.id, patch: { isPublic: false } });
+      return;
     }
+    Alert.alert(
+      "Make project public?",
+      `Reports in "${project.name}" (unless individually hidden) will become visible on the public notice board.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Make Public",
+          onPress: () => updateReportProject.mutate({ id: project.id, patch: { isPublic: true } }),
+        },
+      ]
+    );
+  };
+
+  const moveReport = (report: Report, status: ReportStatus) => {
+    haptics.success();
+    updateReport.mutate({ id: report.id, patch: { status } });
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: theme.bgCanvas }]}>
-      <View
-        style={[
-          styles.header,
-          { paddingTop: insets.top + 8, borderBottomColor: theme.borderHairline },
-        ]}
-      >
-        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.backBtn}>
-          <Ionicons name="chevron-back" size={22} color={theme.textPrimary} />
-        </Pressable>
-        <View style={[styles.dot, { backgroundColor: project.color }]} />
-        <Text numberOfLines={1} style={[styles.title, { color: theme.textPrimary }]}>
-          {project.name}
-        </Text>
-        {!readOnly ? (
-          <Pressable hitSlop={8} onPress={handleTogglePublic} style={styles.iconBtn}>
-            <Ionicons
-              name="globe-outline"
-              size={18}
-              color={project.isPublic ? theme.statusSuccess : theme.p1Urgent}
-            />
-          </Pressable>
-        ) : null}
-        <Pressable hitSlop={8} onPress={() => togglePinProject(project.id)} style={styles.iconBtn}>
-          <Ionicons
-            name={pinned ? "pin" : "pin-outline"}
-            size={18}
-            color={pinned ? theme.textPrimary : theme.textTertiary}
-          />
-        </Pressable>
-        {!readOnly ? (
-          <Pressable
-            onPress={() => openNewReport(project.id)}
-            style={[styles.addBtn, { backgroundColor: theme.accentSoft }]}
-          >
-            <Ionicons name="add" size={20} color={theme.textPrimary} />
-          </Pressable>
-        ) : null}
-      </View>
-
-      <FlashList
-        data={items}
-        keyExtractor={(r) => r.id}
-        contentContainerStyle={styles.list}
-        refreshControl={
-          <RefreshControl
-            refreshing={isRefetching}
-            onRefresh={() => {
-              void refetch();
-            }}
-            tintColor={theme.textSecondary}
-          />
-        }
-        renderItem={({ item }) => {
-          const nextStatus: ReportStatus =
-            item.status === "new" ? "in_progress" : item.status === "in_progress" ? "done" : "new";
-          const editable = canEditReport(viewer, item, projectMap, teams.length);
-          const rowContent = (
-            <Pressable
-              onPress={() => router.push(`/report/${item.id}`)}
-              style={[
-                styles.row,
-                { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
-              ]}
-            >
-              <Text style={[styles.num, { color: theme.textTertiary }]}>#{item.number}</Text>
-              <Text numberOfLines={2} style={[styles.rowTitle, { color: theme.textPrimary }]}>
-                {item.title}
-              </Text>
-              <Text style={[styles.status, { color: statusColor(item.status, theme) }]}>
-                {REPORT_STATUS_LABELS[item.status]}
-              </Text>
-            </Pressable>
-          );
-
-          if (!editable) return <View style={styles.rowSlot}>{rowContent}</View>;
-
-          return (
-            <View style={styles.rowSlot}>
-              <SwipeableRow
-                borderRadius={RADII.row}
-                leftAction={{
-                  label: REPORT_STATUS_LABELS[nextStatus],
-                  icon: nextStatus === "done" ? "checkmark-circle" : "arrow-forward-circle",
-                  color: statusColor(nextStatus, theme),
-                  onTrigger: () => {
-                    haptics.success();
-                    updateReport.mutate({ id: item.id, patch: { status: nextStatus } });
-                  },
-                }}
-              >
-                {rowContent}
-              </SwipeableRow>
-            </View>
-          );
-        }}
-        ListEmptyComponent={
-          <View style={styles.center}>
-            <Text style={{ color: theme.textSecondary }}>
-              No reports in {project.name} yet.
+    <View style={[styles.screen, { backgroundColor: theme.bgSurface }]}>
+      <MobileHeader
+        onBack={() => router.back()}
+        titleNode={
+          <View style={styles.title}>
+            <ProjectDot color={project.color} />
+            <Text numberOfLines={1} style={[TYPE.headerTitle, styles.shrink, { color: theme.textPrimary }]}>
+              {project.name}
             </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={project.isPublic ? "Public project. Make private" : "Private project. Make public"}
+              disabled={readOnly}
+              hitSlop={12}
+              onPress={togglePublic}
+            >
+              <VisibilityIcon isPublic={project.isPublic} size={14} />
+            </Pressable>
           </View>
         }
+        right={
+          <>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={pinned ? "Unpin project" : "Pin project"}
+              accessibilityState={{ selected: pinned }}
+              onPress={() => {
+                haptics.light();
+                togglePinProject(project.id);
+              }}
+              style={[styles.pin, pinned && { backgroundColor: tint(theme.textPrimary, 0.14) }]}
+            >
+              <Icon
+                name="Pin"
+                size={18}
+                color={pinned ? theme.accentPrimary : theme.textSecondary}
+                strokeWidth={pinned ? 2.1 : 1.75}
+              />
+            </Pressable>
+            <FilterButton count={activeCount} onPress={() => setFilterOpen(true)} />
+            <IconButton icon="Search" label="Search" onPress={() => setSearchOpen(true)} />
+            {readOnly ? (
+              <ViewOnlyBadge />
+            ) : (
+              <PrimaryIconButton label="New item" onPress={() => openNewReport(project.id)} />
+            )}
+          </>
+        }
+      />
+
+      <KanbanBoard
+        reports={shown}
+        projects={projects}
+        teams={teams}
+        users={users}
+        showType={presentTypes.length > 1 || types.length > 1}
+        showTeam={false}
+        singleType={types.length === 1 ? types[0]! : null}
+        filtered={activeCount > 0}
+        grouped={false}
+        refreshing={isRefetching}
+        onRefresh={() => void refetch()}
+        canMove={(r) => !readOnly && canEditReport(viewer, r, projectMap, teams.length)}
+        onMove={moveReport}
+        top={
+          <ActiveFilterRow filter={filter} setFilter={setFilter} reset={reset} projects={projects} users={users} />
+        }
+      />
+
+      <BoardFilterSheet
+        open={filterOpen}
+        onClose={() => setFilterOpen(false)}
+        filter={filter}
+        setFilter={setFilter}
+        reset={reset}
+        reports={scoped}
+        projects={projects}
+        users={users}
+        types={types}
+        myEmail={myEmail}
+        myName={user?.name}
+        hideProjects
       />
     </View>
   );
@@ -217,37 +207,8 @@ export default function ProjectWorkspaceScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingBottom: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  backBtn: { width: 34, height: 34, alignItems: "center", justifyContent: "center" },
-  iconBtn: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
-  addBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: RADII.control,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  dot: { width: 10, height: 10, borderRadius: 5 },
-  title: { flex: 1, fontSize: 17, fontWeight: "600" },
-  list: { padding: 14 },
-  rowSlot: { marginBottom: 9 },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    padding: 13,
-    borderRadius: RADII.row,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  num: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  rowTitle: { flex: 1, fontSize: 14, fontWeight: "500" },
-  status: { fontSize: 11, fontWeight: "600" },
-  center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 32 },
+  center: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12 },
+  shrink: { flexShrink: 1 },
+  title: { flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 },
+  pin: { width: 36, height: 36, borderRadius: 8, alignItems: "center", justifyContent: "center" },
 });

@@ -12,7 +12,7 @@ import {
   rotationEffect,
   strokeBorder,
 } from "@expo/ui/swift-ui/modifiers";
-import type { OrbitVoiceWidgetStatus } from "./voiceWidgetTypes";
+import type { OrbitVoiceWidgetStatus } from "./voiceWidgetSchema";
 
 export interface OrbitVoiceActivityProps {
   status: OrbitVoiceWidgetStatus;
@@ -22,17 +22,17 @@ export interface OrbitVoiceActivityProps {
   subtitle: string;
 }
 
-const ORBIT_GREEN_GRADIENT = {
-  type: "linearGradient" as const,
-  colors: ["#A8F294", "#97CD45", "#659B22", "#497E0D"],
-  startPoint: { x: 0.1, y: 0.1 },
-  endPoint: { x: 0.72, y: 0.89 },
-};
-
 export const OrbitVoiceActivity = createLiveActivity<OrbitVoiceActivityProps>(
   "OrbitVoiceActivity",
   (props) => {
     "widget";
+
+    const orbitGreenGradient = {
+      type: "linearGradient" as const,
+      colors: ["#A8F294", "#97CD45", "#659B22", "#497E0D"],
+      startPoint: { x: 0.1, y: 0.1 },
+      endPoint: { x: 0.72, y: 0.89 },
+    };
 
     const isListening = props.status === "listening";
     const isProcessing = props.status === "processing";
@@ -43,7 +43,7 @@ export const OrbitVoiceActivity = createLiveActivity<OrbitVoiceActivityProps>(
       <ZStack modifiers={[frame({ width: size, height: size })]}>
         <Circle
           modifiers={[
-            foregroundStyle(ORBIT_GREEN_GRADIENT),
+            foregroundStyle(orbitGreenGradient),
             frame({ width: size, height: size }),
           ]}
         />

@@ -1,8 +1,7 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
   Linking,
   Platform,
   Pressable,
@@ -13,29 +12,109 @@ import {
   View,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
-import { addDays, getLocalToday, type TaskPriority } from "@orbit/shared";
-import { MarkdownView } from "../../src/components/MarkdownView";
+import {
+  addDays,
+  formatFriendlyDate,
+  formatRecurrenceLabel,
+  getLocalToday,
+  parseRecurrenceRule,
+  type Task,
+  type TaskPriority,
+} from "@orbit/shared";
+import { Icon } from "../../src/components/icons/Icon";
+import { NotesEditor, PageTabs, type PageTab } from "../../src/components/NotesEditor";
+import { SubtaskItem } from "../../src/components/TaskRow";
+import {
+  Button,
+  Checkbox,
+  Divider,
+  IconButton,
+  OptionRow,
+  Popover,
+  ProjectDot,
+  SheetFrame,
+  usePopover,
+} from "../../src/components/ui";
 import { useBootstrap, useOrbitMutations, useTaskDetail } from "../../src/hooks/useOrbitData";
 import { api } from "../../src/lib/api";
 import { haptics } from "../../src/lib/haptics";
 import { useOrbitTheme } from "../../src/theme/ThemeProvider";
-import { RADII, priorityColor } from "../../src/theme/tokens";
+import { TYPE, priorityColor, themedColor, tint } from "../../src/theme/tokens";
 import { startOrbitLiveActivity, stopOrbitLiveActivity } from "../../src/widgets/OrbitFocusActivity";
 
-const PRIORITIES: TaskPriority[] = [1, 2, 3, 4];
+const PRIORITY_LABELS: Record<TaskPriority, string> = {
+  1: "P1 · Urgent",
+  2: "P2 · High",
+  3: "P3 · Normal",
+  4: "P4 · Low",
+};
+const RECURRENCE: { value: string; label: string }[] = [
+  { value: "", label: "Does not repeat" },
+  { value: "daily", label: "Daily" },
+  { value: "weekdays", label: "Weekdays" },
+  { value: "weekly", label: "Weekly" },
+  { value: "monthly", label: "Monthly" },
+];
 
+/** Task detail: web `TaskInspector` (sheet variant), presented over the list. */
 export default function TaskDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const { theme } = useOrbitTheme();
   const { data: bootstrap } = useBootstrap();
-  const { data: detailData, isLoading } = useTaskDetail(id);
+  const { data: detail, isLoading } = useTaskDetail(id);
+  const [open, setOpen] = useState(true);
+  const close = () => setOpen(false);
+
+  const fallback = (bootstrap?.tasks ?? []).find((t) => t.id === id) ?? null;
+  const shown = detail?.task ?? fallback;
+
+  return (
+    <SheetFrame
+      open={open}
+      onClose={close}
+      onExited={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/my-work"))}
+      label={shown?.title ?? "Task"}
+      full
+      scroll={false}
+    >
+      {shown ? (
+        <TaskPanel
+          task={shown}
+          pageBodies={new Map((detail?.task.pages ?? []).map((p) => [p.id, p.body]))}
+          onClose={close}
+        />
+      ) : (
+        <View style={styles.missing}>
+          {isLoading ? (
+            <ActivityIndicator color={theme.textSecondary} />
+          ) : (
+            <>
+              <Text style={[TYPE.meta, { color: theme.textTertiary }]}>This task no longer exists.</Text>
+              <Button label="Close" onPress={close} />
+            </>
+          )}
+        </View>
+      )}
+    </SheetFrame>
+  );
+}
+
+function TaskPanel({
+  task,
+  pageBodies,
+  onClose,
+}: {
+  task: Omit<Task, "pages"> & { pages: { id: string; title: string }[] };
+  pageBodies: Map<string, string>;
+  onClose: () => void;
+}) {
+  const { theme } = useOrbitTheme();
+  const { data: bootstrap } = useBootstrap();
   const {
     invalidateAll,
+    createTask,
     updateTask,
     toggleCompleteTask,
     deleteTask,
@@ -45,903 +124,716 @@ export default function TaskDetailScreen() {
     deleteTaskPage,
   } = useOrbitMutations();
 
-  const task = detailData?.task ?? null;
-  const fallbackTask = useMemo(
-    () => (bootstrap?.tasks ?? []).find((t) => t.id === id) ?? null,
-    [bootstrap?.tasks, id]
-  );
-  const shown = task ?? fallbackTask;
-
-  const [titleDraft, setTitleDraft] = useState("");
-  const [activeTab, setActiveTab] = useState<string>("notes");
-  const [editing, setEditing] = useState(false);
-  const [draftBody, setDraftBody] = useState("");
-  const [addingTab, setAddingTab] = useState(false);
-  const [newTabTitle, setNewTabTitle] = useState("");
-  const [uploading, setUploading] = useState(false);
-  const [showMeta, setShowMeta] = useState(false);
-  const [newLabelName, setNewLabelName] = useState("");
+  const [titleDraft, setTitleDraft] = useState(task.title);
+  const [activeTab, setActiveTab] = useState("notes");
+  const [newPageId, setNewPageId] = useState<string | null>(null);
+  const [details, setDetails] = useState(false);
+  const [subtaskTitle, setSubtaskTitle] = useState("");
+  const [urlDraft, setUrlDraft] = useState(task.externalUrl ?? "");
+  const [estimateDraft, setEstimateDraft] = useState(task.estimatedMinutes ? String(task.estimatedMinutes) : "");
+  const [labelName, setLabelName] = useState("");
+  const labelPop = usePopover();
+  const projectPop = usePopover();
 
   useEffect(() => {
-    if (shown) setTitleDraft(shown.title);
-  }, [shown?.id, shown?.title]);
-
-  const activePage = useMemo(() => {
-    if (!task || activeTab === "notes") return null;
-    return task.pages.find((p) => p.id === activeTab) ?? null;
-  }, [task, activeTab]);
-
-  if (!shown) {
-    return (
-      <View style={[styles.screen, { backgroundColor: theme.bgCanvas }]}>
-        <View
-          style={[
-            styles.header,
-            { paddingTop: insets.top + 6, borderBottomColor: theme.borderHairline },
-          ]}
-        >
-          <Pressable onPress={() => router.back()} hitSlop={10} style={styles.iconBtn}>
-            <Ionicons name="chevron-back" size={22} color={theme.textPrimary} />
-          </Pressable>
-          <Text style={[styles.headerTitle, { color: theme.textSecondary }]}>Task</Text>
-        </View>
-        <View style={styles.center}>
-          {isLoading ? (
-            <ActivityIndicator color={theme.textSecondary} />
-          ) : (
-            <Text style={{ color: theme.textSecondary }}>Task not found.</Text>
-          )}
-        </View>
-      </View>
-    );
-  }
+    setTitleDraft(task.title);
+  }, [task.id, task.title]);
 
   const today = getLocalToday();
-  const tomorrow = addDays(today, 1);
-  const nextWeek = addDays(today, 7);
-  const isCompleted = shown.status === "completed";
-  const currentMarkdown = activePage ? activePage.body : (shown.description ?? "");
+  const completed = task.status === "completed";
   const projects = (bootstrap?.projects ?? []).filter((p) => !p.archivedAt);
+  const project = task.projectId ? projects.find((p) => p.id === task.projectId) : undefined;
   const labels = bootstrap?.labels ?? [];
-  const taskReminders = (bootstrap?.reminders ?? []).filter(
-    (r) => r.taskId === shown.id && !r.sentAt
-  );
+  const categories = bootstrap?.categories ?? [];
+  const category = task.categoryId ? categories.find((c) => c.id === task.categoryId) : undefined;
+  const reminders = (bootstrap?.reminders ?? []).filter((r) => r.taskId === task.id && !r.sentAt);
+  const subtasks = (bootstrap?.tasks ?? []).filter((t) => t.parentTaskId === task.id && !t.deletedAt);
+  const taskPages = task.pages ?? [];
+  const taskLabels = task.labels ?? [];
+  const activePage = activeTab === "notes" ? null : (taskPages.find((p) => p.id === activeTab) ?? null);
+  const tabs: PageTab[] = [{ id: "notes", title: "Notes" }, ...taskPages.map((p) => ({ id: p.id, title: p.title }))];
+  const markdown = activePage ? (pageBodies.get(activePage.id) ?? "") : (task.description ?? "");
+  const rule = parseRecurrenceRule(task.recurrenceRule);
 
-  const handlePinTaskLiveActivity = async () => {
-    const ok = await startOrbitLiveActivity(
-      {
-        kind: "task",
-        badge: `P${shown.priority}`,
-        title: shown.title,
-        subtitle: shown.scheduledDate ? `Scheduled ${shown.scheduledDate}` : "Focus session in Orbit",
-        statusLabel: shown.status === "completed" ? "Done" : "Focusing",
-        accentHex: priorityColor(shown.priority, theme),
-      },
-      `orbit://task/${shown.id}`,
-      shown.id
-    );
-    if (ok) {
-      haptics.success();
-      Alert.alert(
-        "Pinned to Dynamic Island",
-        "This task is now live on your Lock Screen & Dynamic Island."
-      );
-    } else {
-      Alert.alert(
-        "Dynamic Island unavailable",
-        "Live Activities require an iOS build with Live Activities enabled."
-      );
-    }
-  };
+  const patch = (p: Parameters<typeof updateTask.mutate>[0]["patch"]) =>
+    updateTask.mutate({ id: task.id, patch: { ...p, version: task.version } });
 
   const saveTitle = () => {
     const trimmed = titleDraft.trim();
-    if (!trimmed || trimmed === shown.title) return;
-    updateTask.mutate({ id: shown.id, patch: { title: trimmed, version: shown.version } });
+    if (!trimmed || trimmed === task.title) return;
+    patch({ title: trimmed });
   };
 
-  const saveNotes = async () => {
+  const saveNotes = async (next: string) => {
     try {
       if (activePage) {
-        await updateTaskPage.mutateAsync({
-          taskId: shown.id,
-          pageId: activePage.id,
-          input: { body: draftBody },
-        });
+        await updateTaskPage.mutateAsync({ taskId: task.id, pageId: activePage.id, input: { body: next } });
       } else {
-        await updateTask.mutateAsync({
-          id: shown.id,
-          patch: { description: draftBody, version: shown.version },
-        });
+        await updateTask.mutateAsync({ id: task.id, patch: { description: next, version: task.version } });
       }
-      setEditing(false);
     } catch (err) {
       Alert.alert("Save failed", err instanceof Error ? err.message : "Try again.");
+      throw err;
     }
   };
 
-  const handleAddTab = async () => {
-    const trimmed = newTabTitle.trim();
-    if (!trimmed) return;
-    try {
-      const res = await addTaskPage.mutateAsync({
-        taskId: shown.id,
-        input: { title: trimmed, body: "" },
-      });
-      setNewTabTitle("");
-      setAddingTab(false);
-      setActiveTab(res.page.id);
-      setDraftBody("");
-      setEditing(true);
-    } catch (err) {
-      Alert.alert("Couldn't add tab", err instanceof Error ? err.message : "Try again.");
-    }
-  };
-
-  const handleUploadImage = async () => {
-    const picked = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      quality: 0.82,
-    });
-    if (picked.canceled || !picked.assets[0]) return;
+  const uploadImage = async (): Promise<string | null> => {
+    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.82 });
+    if (picked.canceled || !picked.assets[0]) return null;
     const asset = picked.assets[0];
-    setUploading(true);
     try {
       const uploaded = await api.uploadAttachment(
         asset.uri,
         asset.fileName ?? `attachment-${Date.now()}.jpg`,
         asset.mimeType ?? "image/jpeg"
       );
-      const md = `![${uploaded.name}](${uploaded.url})`;
-      if (editing) {
-        setDraftBody((prev) => (prev.trim() ? `${prev.trim()}\n\n${md}` : md));
-      } else {
-        const next = currentMarkdown.trim() ? `${currentMarkdown.trim()}\n\n${md}` : md;
-        if (activePage) {
-          await updateTaskPage.mutateAsync({
-            taskId: shown.id,
-            pageId: activePage.id,
-            input: { body: next },
-          });
-        } else {
-          await updateTask.mutateAsync({
-            id: shown.id,
-            patch: { description: next, version: shown.version },
-          });
-        }
-      }
+      return `![${uploaded.name}](${uploaded.url})`;
     } catch (err) {
       Alert.alert("Upload failed", err instanceof Error ? err.message : "Try again.");
-    } finally {
-      setUploading(false);
+      return null;
+    }
+  };
+
+  const addTab = async (title: string) => {
+    try {
+      const res = await addTaskPage.mutateAsync({ taskId: task.id, input: { title, body: "" } });
+      setNewPageId(res.page.id);
+      setActiveTab(res.page.id);
+    } catch (err) {
+      Alert.alert("Couldn't add tab", err instanceof Error ? err.message : "Try again.");
     }
   };
 
   const toggleLabel = (labelId: string) => {
-    const current = shown.labels.map((l) => l.id);
-    const next = current.includes(labelId)
-      ? current.filter((x) => x !== labelId)
-      : [...current, labelId];
-    updateTask.mutate({ id: shown.id, patch: { labelIds: next, version: shown.version } });
+    const current = taskLabels.map((l) => l.id);
+    patch({ labelIds: current.includes(labelId) ? current.filter((x) => x !== labelId) : [...current, labelId] });
   };
 
-  const handleAddLabel = async () => {
-    const trimmed = newLabelName.trim();
+  const addLabel = async () => {
+    const trimmed = labelName.trim();
     if (!trimmed) return;
     try {
       const created = await api.createLabel(trimmed);
-      setNewLabelName("");
-      const next = [...shown.labels.map((l) => l.id), created.label.id];
-      updateTask.mutate({ id: shown.id, patch: { labelIds: next, version: shown.version } });
+      setLabelName("");
+      patch({ labelIds: [...taskLabels.map((l) => l.id), created.label.id] });
+      invalidateAll();
     } catch (err) {
       Alert.alert("Couldn't create label", err instanceof Error ? err.message : "Try again.");
     }
   };
 
-  const handleAddQuickReminder = async (hoursFromNow: number) => {
-    const remindAt = new Date(Date.now() + hoursFromNow * 60 * 60 * 1000).toISOString();
+  const addSubtask = () => {
+    const trimmed = subtaskTitle.trim();
+    if (!trimmed) return;
+    createTask.mutate({
+      title: trimmed,
+      priority: 3,
+      status: "open",
+      parentTaskId: task.id,
+      projectId: task.projectId,
+    });
+    setSubtaskTitle("");
+  };
+
+  const addReminder = async (hours: number) => {
     try {
-      await api.createReminder(shown.id, remindAt);
+      await api.createReminder(task.id, new Date(Date.now() + hours * 3600000).toISOString());
       invalidateAll();
       haptics.success();
-      Alert.alert("Reminder set", `You'll be reminded in ${hoursFromNow}h.`);
     } catch (err) {
       Alert.alert("Couldn't set reminder", err instanceof Error ? err.message : "Try again.");
     }
   };
 
+  const pinLive = async () => {
+    const ok = await startOrbitLiveActivity(
+      {
+        kind: "task",
+        badge: `P${task.priority}`,
+        title: task.title,
+        subtitle: task.scheduledDate ? `Scheduled ${task.scheduledDate}` : "Focus session in Orbit",
+        statusLabel: completed ? "Done" : "Focusing",
+        accentHex: priorityColor(task.priority, theme),
+      },
+      `orbit://task/${task.id}`,
+      task.id
+    );
+    if (ok) {
+      haptics.success();
+      Alert.alert("Pinned to Dynamic Island", "This task is now live on your Lock Screen & Dynamic Island.");
+    } else {
+      Alert.alert("Dynamic Island unavailable", "Live Activities require an iOS build with Live Activities enabled.");
+    }
+  };
+
+  const trash = () =>
+    Alert.alert("Move to trash?", `Trash "${task.title}"?`, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Trash",
+        style: "destructive",
+        onPress: async () => {
+          await deleteTask.mutateAsync(task.id).catch(() => {});
+          onClose();
+        },
+      },
+    ]);
+
+  const summary = [
+    project?.name,
+    task.scheduledDate ? formatFriendlyDate(task.scheduledDate, today) : null,
+    task.deadline ? `Due ${formatFriendlyDate(task.deadline, today)}` : null,
+    `P${task.priority}`,
+    task.status === "waiting" ? "Waiting" : null,
+    task.recurrenceRule ? formatRecurrenceLabel(task.recurrenceRule) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const inputStyle = [
+    styles.fieldInput,
+    { color: theme.textPrimary, backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
+  ];
+
   return (
-    <KeyboardAvoidingView
-      style={[styles.screen, { backgroundColor: theme.bgCanvas }]}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
-      <View
-        style={[
-          styles.header,
-          { paddingTop: insets.top + 6, borderBottomColor: theme.borderHairline },
-        ]}
-      >
-        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.iconBtn}>
-          <Ionicons name="chevron-back" size={22} color={theme.textPrimary} />
-        </Pressable>
-        <Text style={[styles.headerTitle, { color: theme.textSecondary }]}>Task</Text>
+    <View style={styles.panel}>
+      <View style={styles.topBar}>
+        {project ? <ProjectDot color={project.color} /> : null}
+        <Text numberOfLines={1} style={[styles.crumb, { color: theme.textTertiary }]}>
+          {project?.name ?? "Inbox"}
+        </Text>
         <View style={styles.flex1} />
-        {Platform.OS === "ios" && !shown.deletedAt ? (
-          <Pressable
-            accessibilityLabel="Pin task to Dynamic Island"
-            onPress={handlePinTaskLiveActivity}
-            style={styles.iconBtn}
-          >
-            <Ionicons name="radio-outline" size={19} color={theme.statusSuccess} />
-          </Pressable>
+        {Platform.OS === "ios" && !task.deletedAt ? (
+          <IconButton
+            round
+            size={40}
+            icon="Live"
+            label="Pin task to Dynamic Island"
+            color={theme.statusSuccess}
+            onPress={() => void pinLive()}
+          />
         ) : null}
-        {shown.deletedAt ? (
-          <Pressable
+        {task.deletedAt ? (
+          <IconButton
+            round
+            size={40}
+            icon="RotateCcw"
+            label="Restore task"
+            color={theme.statusSuccess}
             onPress={async () => {
-              await restoreTask.mutateAsync(shown.id);
-              router.back();
+              await restoreTask.mutateAsync(task.id).catch(() => {});
+              onClose();
             }}
-            style={styles.iconBtn}
-          >
-            <Ionicons name="refresh" size={19} color={theme.statusSuccess} />
-          </Pressable>
+          />
         ) : (
-          <Pressable
-            onPress={() => {
-              Alert.alert("Move to trash?", `Trash "${shown.title}"?`, [
-                { text: "Cancel", style: "cancel" },
-                {
-                  text: "Trash",
-                  style: "destructive",
-                  onPress: async () => {
-                    await deleteTask.mutateAsync(shown.id).catch(() => {});
-                    router.back();
-                  },
-                },
-              ]);
-            }}
-            style={styles.iconBtn}
-          >
-            <Ionicons name="trash-outline" size={18} color={theme.p1Urgent} />
-          </Pressable>
+          <IconButton round size={40} icon="Trash2" label="Move to trash" onPress={trash} />
         )}
+        <IconButton round size={40} icon="X" label="Close" onPress={onClose} />
       </View>
 
       <ScrollView
-        contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 36 }]}
+        style={styles.flex1}
         keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.body}
       >
         <View style={styles.titleRow}>
-          <Pressable
-            onPress={() => {
-              toggleCompleteTask.mutate({ id: shown.id, completed: isCompleted });
-              if (!isCompleted) stopOrbitLiveActivity(shown.id).catch(() => {});
-            }}
-            style={[
-              styles.checkbox,
-              {
-                borderColor: isCompleted
-                  ? theme.statusSuccess
-                  : priorityColor(shown.priority, theme),
-                backgroundColor: isCompleted ? theme.statusSuccess : "transparent",
-              },
-            ]}
-          >
-            {isCompleted ? <Ionicons name="checkmark" size={15} color="#FFFFFF" /> : null}
-          </Pressable>
+          <View style={styles.titleCheck}>
+            <Checkbox
+              checked={completed}
+              priority={task.priority}
+              onPress={() => {
+                haptics.light();
+                toggleCompleteTask.mutate({ id: task.id, completed });
+                if (!completed) stopOrbitLiveActivity(task.id).catch(() => {});
+              }}
+            />
+          </View>
           <TextInput
             value={titleDraft}
             onChangeText={setTitleDraft}
             onBlur={saveTitle}
             multiline
-            style={[styles.titleInput, { color: theme.textPrimary }]}
+            scrollEnabled={false}
+            placeholder="Task title"
+            placeholderTextColor={theme.textTertiary}
+            selectionColor={theme.focusRing}
+            style={[styles.title, { color: theme.textPrimary }, completed && styles.strike]}
           />
         </View>
 
-        {shown.externalUrl ? (
-          <Pressable
-            onPress={() => Linking.openURL(shown.externalUrl!).catch(() => {})}
-            style={[
-              styles.linkPill,
-              { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
-            ]}
-          >
-            <Ionicons name="link-outline" size={14} color={theme.focusRing} />
-            <Text numberOfLines={1} style={[styles.linkText, { color: theme.focusRing }]}>
-              {shown.externalUrl}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        {/* Schedule controls */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
-          {[
-            { label: "Today", date: today },
-            { label: "Tomorrow", date: tomorrow },
-            { label: "Next week", date: nextWeek },
-            { label: "Inbox", date: null },
-          ].map((preset) => {
-            const active = shown.scheduledDate === preset.date;
-            return (
-              <Pressable
-                key={preset.label}
-                onPress={() =>
-                  updateTask.mutate({
-                    id: shown.id,
-                    patch: { scheduledDate: preset.date, version: shown.version },
-                  })
-                }
-                style={[
-                  styles.chip,
-                  {
-                    backgroundColor: active ? theme.focusRingSoft : theme.bgSurface,
-                    borderColor: active ? theme.focusRing : theme.borderHairline,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.chipText,
-                    { color: active ? theme.focusRing : theme.textSecondary },
-                  ]}
-                >
-                  {preset.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        {/* Priority, Waiting & Details toggle */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
-          {PRIORITIES.map((p) => {
-            const active = shown.priority === p;
-            return (
-              <Pressable
-                key={p}
-                onPress={() =>
-                  updateTask.mutate({
-                    id: shown.id,
-                    patch: { priority: p, version: shown.version },
-                  })
-                }
-                style={[
-                  styles.chip,
-                  {
-                    backgroundColor: active ? theme.bgActive : theme.bgSurface,
-                    borderColor: active ? priorityColor(p, theme) : theme.borderHairline,
-                  },
-                ]}
-              >
-                <View style={[styles.dot, { backgroundColor: priorityColor(p, theme) }]} />
-                <Text style={[styles.chipText, { color: theme.textPrimary }]}>P{p}</Text>
-              </Pressable>
-            );
-          })}
-          <Pressable
-            onPress={() =>
-              updateTask.mutate({
-                id: shown.id,
-                patch: {
-                  status: shown.status === "waiting" ? "open" : "waiting",
-                  version: shown.version,
-                },
-              })
-            }
-            style={[
-              styles.chip,
-              {
-                backgroundColor:
-                  shown.status === "waiting" ? "rgba(191,90,242,0.2)" : theme.bgSurface,
-                borderColor:
-                  shown.status === "waiting" ? theme.statusWaiting : theme.borderHairline,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.chipText,
-                { color: shown.status === "waiting" ? theme.statusWaiting : theme.textSecondary },
-              ]}
-            >
-              Waiting
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => setShowMeta((v) => !v)}
-            style={[
-              styles.chip,
-              {
-                backgroundColor: showMeta ? theme.bgActive : theme.bgSurface,
-                borderColor: theme.borderHairline,
-              },
-            ]}
-          >
-            <Ionicons name="options-outline" size={14} color={theme.textSecondary} />
-            <Text style={[styles.chipText, { color: theme.textPrimary }]}>
-              Details{shown.deadline ? ` · Due ${shown.deadline}` : ""}
-            </Text>
-          </Pressable>
-        </ScrollView>
-
-        {/* Expandable Deadline, Project, Labels, Reminders panel */}
-        {showMeta ? (
-          <View
-            style={[
-              styles.card,
-              { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
-            ]}
-          >
-            <View style={styles.metaGroup}>
-              <Text style={[styles.cardHeaderTitle, { color: theme.textSecondary }]}>Deadline</Text>
-              <View style={styles.wrapRow}>
-                {[
-                  { label: "Today", value: today },
-                  { label: "Tomorrow", value: tomorrow },
-                  { label: "+3d", value: addDays(today, 3) },
-                  { label: "+7d", value: nextWeek },
-                  { label: "None", value: null },
-                ].map((opt) => {
-                  const active = shown.deadline === opt.value;
-                  return (
-                    <Pressable
-                      key={opt.label}
-                      onPress={() =>
-                        updateTask.mutate({
-                          id: shown.id,
-                          patch: { deadline: opt.value, version: shown.version },
-                        })
-                      }
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: active ? "rgba(255,69,58,0.18)" : theme.bgCanvas,
-                          borderColor: active ? theme.p1Urgent : theme.borderHairline,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          { color: active ? theme.p1Urgent : theme.textSecondary },
-                        ]}
-                      >
-                        {opt.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            {projects.length > 0 ? (
-              <View style={styles.metaGroup}>
-                <Text style={[styles.cardHeaderTitle, { color: theme.textSecondary }]}>List</Text>
-                <View style={styles.wrapRow}>
-                  <Pressable
-                    onPress={() =>
-                      updateTask.mutate({
-                        id: shown.id,
-                        patch: { projectId: null, version: shown.version },
-                      })
-                    }
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: shown.projectId === null ? theme.bgActive : theme.bgCanvas,
-                        borderColor: theme.borderHairline,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.chipText, { color: theme.textSecondary }]}>Inbox</Text>
-                  </Pressable>
-                  {projects.map((p) => {
-                    const active = shown.projectId === p.id;
-                    return (
-                      <Pressable
-                        key={p.id}
-                        onPress={() =>
-                          updateTask.mutate({
-                            id: shown.id,
-                            patch: { projectId: p.id, version: shown.version },
-                          })
-                        }
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.bgActive : theme.bgCanvas,
-                            borderColor: active ? p.color : theme.borderHairline,
-                          },
-                        ]}
-                      >
-                        <View style={[styles.dot, { backgroundColor: p.color }]} />
-                        <Text style={[styles.chipText, { color: theme.textPrimary }]}>{p.name}</Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            ) : null}
-
-            <View style={styles.metaGroup}>
-              <Text style={[styles.cardHeaderTitle, { color: theme.textSecondary }]}>Labels</Text>
-              <View style={styles.wrapRow}>
-                {labels.map((l) => {
-                  const active = shown.labels.some((x) => x.id === l.id);
-                  return (
-                    <Pressable
-                      key={l.id}
-                      onPress={() => toggleLabel(l.id)}
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: active ? theme.focusRingSoft : theme.bgCanvas,
-                          borderColor: active ? theme.focusRing : theme.borderHairline,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          { color: active ? theme.focusRing : theme.textSecondary },
-                        ]}
-                      >
-                        @{l.name}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-              <View style={styles.inlineRow}>
-                <TextInput
-                  value={newLabelName}
-                  onChangeText={setNewLabelName}
-                  placeholder="New label..."
-                  placeholderTextColor={theme.textTertiary}
-                  onSubmitEditing={handleAddLabel}
-                  style={[
-                    styles.inlineInput,
-                    {
-                      color: theme.textPrimary,
-                      backgroundColor: theme.bgCanvas,
-                      borderColor: theme.borderHairline,
-                    },
-                  ]}
-                />
-                <Pressable
-                  onPress={handleAddLabel}
-                  style={[styles.smallBtn, { backgroundColor: theme.accentPrimary }]}
-                >
-                  <Text style={{ color: theme.accentContrast, fontWeight: "600", fontSize: 12 }}>
-                    Add
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
-
-            <View style={styles.metaGroup}>
-              <Text style={[styles.cardHeaderTitle, { color: theme.textSecondary }]}>
-                Reminders ({taskReminders.length})
-              </Text>
-              <View style={styles.wrapRow}>
-                {[
-                  { label: "In 1 hour", hours: 1 },
-                  { label: "In 3 hours", hours: 3 },
-                  { label: "Tomorrow", hours: 24 },
-                ].map((r) => (
-                  <Pressable
-                    key={r.label}
-                    onPress={() => handleAddQuickReminder(r.hours)}
-                    style={[
-                      styles.chip,
-                      { backgroundColor: theme.bgCanvas, borderColor: theme.borderHairline },
-                    ]}
-                  >
-                    <Ionicons name="alarm-outline" size={13} color={theme.textSecondary} />
-                    <Text style={[styles.chipText, { color: theme.textPrimary }]}>{r.label}</Text>
-                  </Pressable>
-                ))}
-              </View>
-              {taskReminders.map((rem) => (
-                <View key={rem.id} style={styles.remRow}>
-                  <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
-                    {new Date(rem.remindAt).toLocaleString()}
-                  </Text>
-                  <Pressable
-                    onPress={() => api.deleteReminder(rem.id).then(invalidateAll).catch(() => {})}
-                    hitSlop={8}
-                  >
-                    <Ionicons name="close-circle" size={16} color={theme.textTertiary} />
-                  </Pressable>
-                </View>
-              ))}
-            </View>
-          </View>
-        ) : null}
-
-        {/* Task Markdown Tabs */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
-          <Pressable
-            onPress={() => {
-              setEditing(false);
-              setActiveTab("notes");
+        <View style={styles.tabRow}>
+          <PageTabs
+            tabs={tabs}
+            activeId={activeTab}
+            onSelect={(tab) => {
+              setActiveTab(tab);
+              setNewPageId(null);
             }}
-            style={[
-              styles.tabPill,
-              {
-                backgroundColor: activeTab === "notes" ? theme.accentPrimary : theme.bgSurface,
-                borderColor: theme.borderHairline,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.tabText,
-                { color: activeTab === "notes" ? theme.accentContrast : theme.textSecondary },
-              ]}
-            >
-              Notes
-            </Text>
-          </Pressable>
-          {(task?.pages ?? shown.pages).map((p) => {
-            const active = activeTab === p.id;
-            return (
-              <Pressable
-                key={p.id}
-                onPress={() => {
-                  setEditing(false);
-                  setActiveTab(p.id);
-                }}
-                style={[
-                  styles.tabPill,
-                  {
-                    backgroundColor: active ? theme.accentPrimary : theme.bgSurface,
-                    borderColor: theme.borderHairline,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.tabText,
-                    { color: active ? theme.accentContrast : theme.textSecondary },
-                  ]}
-                >
-                  {p.title}
-                </Text>
-              </Pressable>
-            );
-          })}
-          <Pressable
-            onPress={() => setAddingTab((v) => !v)}
-            style={[
-              styles.tabPill,
-              { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
-            ]}
-          >
-            <Ionicons name="add" size={14} color={theme.textSecondary} />
-            <Text style={[styles.tabText, { color: theme.textSecondary }]}>Tab</Text>
-          </Pressable>
-        </ScrollView>
+            editable
+            onAdd={(title) => void addTab(title)}
+            suggestions={["Checklist", "Spec", "Links"]}
+            onDelete={
+              activePage
+                ? () => {
+                    deleteTaskPage.mutate({ taskId: task.id, pageId: activePage.id });
+                    setActiveTab("notes");
+                  }
+                : undefined
+            }
+          />
+        </View>
 
-        {addingTab ? (
-          <View
-            style={[
-              styles.addTabRow,
-              { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
-            ]}
-          >
-            <TextInput
-              autoFocus
-              value={newTabTitle}
-              onChangeText={setNewTabTitle}
-              placeholder="Tab title (e.g. Checklist, Spec)"
-              placeholderTextColor={theme.textTertiary}
-              style={[styles.addTabInput, { color: theme.textPrimary }]}
-              onSubmitEditing={handleAddTab}
-            />
+        <NotesEditor
+          docKey={`${task.id}:${activeTab}`}
+          value={markdown}
+          editable
+          placeholder="Write notes…"
+          startEditing={Boolean(activePage && newPageId === activePage.id)}
+          onSave={saveNotes}
+          onUpload={uploadImage}
+        />
+
+        <View style={styles.chipsRow}>
+          <View style={styles.labels}>
+            {taskLabels.map((l) => {
+              const c = themedColor(l.color, theme);
+              return (
+                <Pressable
+                  key={l.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove label ${l.name}`}
+                  onPress={() => toggleLabel(l.id)}
+                  style={[styles.label, { backgroundColor: tint(c, 0.16) }]}
+                >
+                  <Text style={[styles.labelText, { color: c }]}>{l.name}</Text>
+                  <Icon name="X" size={10} color={c} />
+                </Pressable>
+              );
+            })}
             <Pressable
-              onPress={handleAddTab}
-              style={[styles.smallBtn, { backgroundColor: theme.accentPrimary }]}
+              ref={labelPop.anchor}
+              accessibilityRole="button"
+              accessibilityLabel="Add label"
+              hitSlop={8}
+              onPress={labelPop.show}
+              style={[styles.addLabel, { borderColor: theme.borderStrong }]}
             >
-              <Text style={{ color: theme.accentContrast, fontWeight: "600", fontSize: 13 }}>
-                Add
-              </Text>
+              <Icon name="Plus" size={12} color={theme.textSecondary} />
             </Pressable>
           </View>
-        ) : null}
-
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline },
-          ]}
-        >
-          <View style={styles.cardHeader}>
-            <Text style={[styles.cardHeaderTitle, { color: theme.textSecondary }]}>
-              {activePage ? activePage.title : "Notes"}
+          <Pressable
+            ref={projectPop.anchor}
+            accessibilityRole="button"
+            accessibilityLabel={`Project, ${project?.name ?? "Inbox"}`}
+            onPress={projectPop.show}
+            style={[styles.projectPill, { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline }]}
+          >
+            {project ? (
+              <ProjectDot color={project.color} />
+            ) : (
+              <Icon name="Inbox" size={14} color={theme.textSecondary} />
+            )}
+            <Text numberOfLines={1} style={[styles.projectPillText, { color: theme.textSecondary }]}>
+              {project?.name ?? "Inbox"}
             </Text>
-            <View style={styles.cardTools}>
-              <Pressable onPress={handleUploadImage} disabled={uploading} hitSlop={8}>
-                {uploading ? (
-                  <ActivityIndicator size="small" color={theme.textSecondary} />
-                ) : (
-                  <Ionicons name="image-outline" size={17} color={theme.textSecondary} />
-                )}
-              </Pressable>
-              {editing ? (
-                <>
-                  <Pressable onPress={() => setEditing(false)} hitSlop={8}>
-                    <Text style={{ color: theme.textSecondary, fontSize: 13 }}>Cancel</Text>
-                  </Pressable>
-                  <Pressable onPress={saveNotes} hitSlop={8}>
-                    <Text style={{ color: theme.focusRing, fontWeight: "600", fontSize: 13 }}>
-                      Save
-                    </Text>
-                  </Pressable>
-                </>
-              ) : (
-                <>
-                  <Pressable
-                    onPress={() => {
-                      setDraftBody(currentMarkdown);
-                      setEditing(true);
-                    }}
-                    hitSlop={8}
-                  >
-                    <Ionicons name="create-outline" size={17} color={theme.textPrimary} />
-                  </Pressable>
-                  {activePage ? (
-                    <Pressable
-                      onPress={() =>
-                        deleteTaskPage.mutate({ taskId: shown.id, pageId: activePage.id })
-                      }
-                      hitSlop={8}
-                    >
-                      <Ionicons name="trash-outline" size={16} color={theme.p1Urgent} />
-                    </Pressable>
-                  ) : null}
-                </>
-              )}
-            </View>
-          </View>
+            <Icon name="ChevronDown" size={14} color={theme.textTertiary} />
+          </Pressable>
+        </View>
 
-          {editing ? (
-            <TextInput
-              value={draftBody}
-              onChangeText={setDraftBody}
-              multiline
-              autoFocus
-              placeholder="Write Markdown notes..."
-              placeholderTextColor={theme.textTertiary}
-              style={[
-                styles.editor,
-                {
-                  color: theme.textPrimary,
-                  backgroundColor: theme.bgCanvas,
-                  borderColor: theme.borderHairline,
-                },
-              ]}
+        <View>
+          <View style={styles.subHead}>
+            <Icon name="GitBranch" size={12} color={theme.textTertiary} />
+            <Text style={[TYPE.sectionHeader, { color: theme.textTertiary }]}>Subtasks</Text>
+            {subtasks.length > 0 ? (
+              <Text style={[TYPE.meta, styles.tabular, { color: theme.textTertiary }]}>
+                {subtasks.filter((s) => s.status === "completed").length}/{subtasks.length}
+              </Text>
+            ) : null}
+          </View>
+          {subtasks.map((s) => (
+            <SubtaskItem
+              key={s.id}
+              task={s}
+              onToggle={() => toggleCompleteTask.mutate({ id: s.id, completed: s.status === "completed" })}
             />
-          ) : (
-            <MarkdownView markdown={currentMarkdown} emptyPlaceholder="Tap the pencil to add notes." />
-          )}
+          ))}
+          <View style={styles.subAdd}>
+            <Icon name="Plus" size={14} color={theme.textTertiary} />
+            <TextInput
+              value={subtaskTitle}
+              onChangeText={setSubtaskTitle}
+              onSubmitEditing={addSubtask}
+              blurOnSubmit={false}
+              placeholder="Add subtask"
+              placeholderTextColor={theme.textTertiary}
+              returnKeyType="done"
+              style={[styles.subAddInput, { color: theme.textPrimary }]}
+            />
+          </View>
+        </View>
+
+        <View style={[styles.details, { borderTopColor: theme.borderHairline }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: details }}
+            onPress={() => setDetails((v) => !v)}
+            style={styles.detailsToggle}
+          >
+            <View style={{ transform: [{ rotate: details ? "90deg" : "0deg" }] }}>
+              <Icon name="ChevronRight" size={14} color={theme.textSecondary} />
+            </View>
+            <Text style={[TYPE.sectionHeader, { color: theme.textSecondary }]}>Details</Text>
+            <Text numberOfLines={1} style={[styles.summary, { color: theme.textTertiary }]}>
+              {summary}
+            </Text>
+          </Pressable>
+
+          {details ? (
+            <View style={styles.fields}>
+              <Field label="External / Linear URL" wide>
+                <View style={styles.urlRow}>
+                  <TextInput
+                    value={urlDraft}
+                    onChangeText={setUrlDraft}
+                    onBlur={() => {
+                      const next = urlDraft.trim() || null;
+                      if (next !== (task.externalUrl ?? null)) patch({ externalUrl: next });
+                    }}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    placeholder="https://"
+                    placeholderTextColor={theme.textTertiary}
+                    style={[inputStyle, styles.flex1]}
+                  />
+                  {task.externalUrl ? (
+                    <IconButton
+                      icon="ExternalLink"
+                      label="Open link"
+                      iconSize={16}
+                      onPress={() => Linking.openURL(task.externalUrl!).catch(() => {})}
+                    />
+                  ) : null}
+                </View>
+              </Field>
+
+              <SelectField
+                label="Scheduled"
+                value={task.scheduledDate ? formatFriendlyDate(task.scheduledDate, today) : "No date"}
+                options={[
+                  { key: today, label: "Today" },
+                  { key: addDays(today, 1), label: "Tomorrow" },
+                  { key: addDays(today, 7), label: "Next week" },
+                  { key: "", label: "No date" },
+                ]}
+                selected={task.scheduledDate ?? ""}
+                onPick={(k) => patch({ scheduledDate: k || null })}
+              />
+              <SelectField
+                label="Hard Deadline"
+                value={task.deadline ? formatFriendlyDate(task.deadline, today) : "None"}
+                options={[
+                  { key: today, label: "Today" },
+                  { key: addDays(today, 1), label: "Tomorrow" },
+                  { key: addDays(today, 3), label: "In 3 days" },
+                  { key: addDays(today, 7), label: "In a week" },
+                  { key: "", label: "None" },
+                ]}
+                selected={task.deadline ?? ""}
+                onPick={(k) => patch({ deadline: k || null })}
+              />
+              <SelectField
+                label="Status"
+                value={task.status === "waiting" ? "Waiting" : completed ? "Completed" : "Open"}
+                options={[
+                  { key: "open", label: "Open" },
+                  { key: "waiting", label: "Waiting" },
+                  { key: "completed", label: "Completed" },
+                ]}
+                selected={task.status}
+                onPick={(k) => {
+                  if (k === "completed" || completed) {
+                    toggleCompleteTask.mutate({ id: task.id, completed });
+                    if (k === "waiting") patch({ status: "waiting" });
+                  } else {
+                    patch({ status: k as "open" | "waiting" });
+                  }
+                }}
+              />
+              <SelectField
+                label="Priority"
+                value={PRIORITY_LABELS[task.priority]}
+                options={([1, 2, 3, 4] as TaskPriority[]).map((p) => ({ key: String(p), label: PRIORITY_LABELS[p] }))}
+                selected={String(task.priority)}
+                onPick={(k) => patch({ priority: Number(k) as TaskPriority })}
+              />
+              <SelectField
+                label="Recurrence"
+                value={RECURRENCE.find((r) => r.value === (rule?.freq ?? ""))?.label ?? "Does not repeat"}
+                options={RECURRENCE.map((r) => ({ key: r.value, label: r.label }))}
+                selected={rule?.freq ?? ""}
+                onPick={(k) =>
+                  patch({ recurrenceRule: k ? JSON.stringify({ freq: k, interval: 1, mode: "scheduled" }) : null })
+                }
+              />
+              <SelectField
+                label="Category"
+                value={category?.name ?? "None"}
+                options={[...categories.map((c) => ({ key: c.id, label: c.name })), { key: "", label: "None" }]}
+                selected={task.categoryId ?? ""}
+                onPick={(k) => patch({ categoryId: k || null })}
+              />
+              <Field label="Estimate (min)">
+                <TextInput
+                  value={estimateDraft}
+                  onChangeText={(v) => setEstimateDraft(v.replace(/[^0-9]/g, ""))}
+                  onBlur={() => {
+                    const n = estimateDraft ? Math.min(1440, Math.max(1, Number(estimateDraft))) : null;
+                    if (n !== (task.estimatedMinutes ?? null)) patch({ estimatedMinutes: n });
+                  }}
+                  keyboardType="number-pad"
+                  placeholder="30"
+                  placeholderTextColor={theme.textTertiary}
+                  style={inputStyle}
+                />
+              </Field>
+
+              <Field label={`Reminders${reminders.length > 0 ? ` (${reminders.length})` : ""}`} wide>
+                {reminders.map((rem) => (
+                  <View key={rem.id} style={styles.reminder}>
+                    <Icon name="Bell" size={13} color={theme.textTertiary} />
+                    <Text style={[styles.reminderText, { color: theme.textSecondary }]}>
+                      {new Date(rem.remindAt).toLocaleString(undefined, {
+                        day: "numeric",
+                        month: "short",
+                        hour: "numeric",
+                        minute: "2-digit",
+                      })}
+                    </Text>
+                    <Pressable
+                      accessibilityLabel="Remove reminder"
+                      hitSlop={10}
+                      onPress={() => api.deleteReminder(rem.id).then(invalidateAll).catch(() => {})}
+                    >
+                      <Icon name="X" size={13} color={theme.textTertiary} />
+                    </Pressable>
+                  </View>
+                ))}
+                <View style={styles.reminderAdd}>
+                  {[
+                    { label: "In 1 hour", hours: 1 },
+                    { label: "In 3 hours", hours: 3 },
+                    { label: "Tomorrow", hours: 24 },
+                  ].map((r) => (
+                    <Button
+                      key={r.label}
+                      label={r.label}
+                      icon="Bell"
+                      height={32}
+                      onPress={() => void addReminder(r.hours)}
+                    />
+                  ))}
+                </View>
+              </Field>
+            </View>
+          ) : null}
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+
+      <Popover open={labelPop.open} onClose={labelPop.hide} anchor={labelPop.anchor} width={240}>
+        {labels.map((l) => (
+          <OptionRow
+            key={l.id}
+            label={l.name}
+            selected={task.labels.some((x) => x.id === l.id)}
+            left={<ProjectDot color={l.color} />}
+            onPress={() => toggleLabel(l.id)}
+          />
+        ))}
+        {labels.length > 0 ? <Divider inset={6} /> : null}
+        <View style={styles.newLabel}>
+          <Icon name="Plus" size={14} color={theme.textTertiary} />
+          <TextInput
+            value={labelName}
+            onChangeText={setLabelName}
+            onSubmitEditing={() => void addLabel()}
+            placeholder="New label"
+            placeholderTextColor={theme.textTertiary}
+            returnKeyType="done"
+            style={[styles.newLabelInput, { color: theme.textPrimary }]}
+          />
+        </View>
+      </Popover>
+
+      <Popover open={projectPop.open} onClose={projectPop.hide} anchor={projectPop.anchor} width={240} align="end">
+        <OptionRow
+          label="Inbox"
+          selected={!task.projectId}
+          left={<Icon name="Inbox" size={14} color={theme.palette.blue} />}
+          onPress={() => {
+            projectPop.hide();
+            patch({ projectId: null });
+          }}
+        />
+        {projects.map((p) => (
+          <OptionRow
+            key={p.id}
+            label={p.name}
+            selected={task.projectId === p.id}
+            left={<ProjectDot color={p.color} />}
+            onPress={() => {
+              projectPop.hide();
+              patch({ projectId: p.id });
+            }}
+          />
+        ))}
+      </Popover>
+    </View>
+  );
+}
+
+/** Web `FieldLabel`: 12px tertiary label over its control. */
+function Field({ label, wide, children }: { label: string; wide?: boolean; children: React.ReactNode }) {
+  const { theme } = useOrbitTheme();
+  return (
+    <View style={[styles.field, wide && styles.fieldWide]}>
+      <Text style={[styles.fieldLabel, { color: theme.textTertiary }]}>{label}</Text>
+      {children}
+    </View>
+  );
+}
+
+function SelectField({
+  label,
+  value,
+  options,
+  selected,
+  onPick,
+}: {
+  label: string;
+  value: string;
+  options: { key: string; label: string }[];
+  selected: string;
+  onPick: (key: string) => void;
+}) {
+  const { theme } = useOrbitTheme();
+  const pop = usePopover();
+  return (
+    <Field label={label}>
+      <Pressable
+        ref={pop.anchor}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}, ${value}`}
+        onPress={pop.show}
+        style={[styles.select, { backgroundColor: theme.bgSurface, borderColor: theme.borderHairline }]}
+      >
+        <Text numberOfLines={1} style={[styles.selectText, { color: theme.textPrimary }]}>
+          {value}
+        </Text>
+        <Icon name="ChevronDown" size={13} color={theme.textTertiary} />
+      </Pressable>
+      <Popover open={pop.open} onClose={pop.hide} anchor={pop.anchor} width={220}>
+        {options.map((o) => (
+          <OptionRow
+            key={o.key || "none"}
+            label={o.label}
+            selected={o.key === selected}
+            onPress={() => {
+              pop.hide();
+              if (o.key !== selected) onPick(o.key);
+            }}
+          />
+        ))}
+      </Popover>
+    </Field>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 10,
-    paddingBottom: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  iconBtn: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
-  headerTitle: { fontSize: 15, fontWeight: "600" },
-  flex1: { flex: 1 },
-  body: { padding: 14, gap: 14 },
-  titleRow: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  checkbox: {
-    width: 24,
-    height: 24,
-    borderRadius: RADII.checkbox,
-    borderWidth: 2,
-    alignItems: "center",
-    justifyContent: "center",
-    marginTop: 4,
-  },
-  titleInput: { flex: 1, fontSize: 20, fontWeight: "700", lineHeight: 26 },
-  linkPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 12,
-    height: 36,
-    borderRadius: RADII.control,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  linkText: { flex: 1, fontSize: 13 },
-  rowGap: { flexDirection: "row", alignItems: "center", gap: 7 },
-  wrapRow: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
-  metaGroup: { gap: 8 },
-  inlineRow: { flexDirection: "row", gap: 8 },
-  inlineInput: {
-    flex: 1,
-    height: 34,
-    borderRadius: RADII.control,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 10,
-    fontSize: 13,
-  },
-  remRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: 2,
-  },
-  chip: {
+  flex1: { flex: 1, minWidth: 0 },
+  tabular: { fontVariant: ["tabular-nums"] },
+  missing: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, minHeight: 220 },
+  panel: { flex: 1 },
+  topBar: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    height: 31,
-    paddingHorizontal: 11,
-    borderRadius: RADII.pill,
-    borderWidth: 1,
+    paddingLeft: 20,
+    paddingRight: 10,
+    paddingBottom: 4,
   },
-  chipText: { fontSize: 12, fontWeight: "600" },
-  dot: { width: 7, height: 7, borderRadius: 3.5 },
-  tabPill: {
+  crumb: { fontSize: 13, flexShrink: 1 },
+  body: { paddingHorizontal: 20, paddingBottom: 28, gap: 14 },
+  titleRow: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
+  titleCheck: { height: 26, justifyContent: "center" },
+  title: { flex: 1, fontSize: 19, lineHeight: 26, fontWeight: "600", letterSpacing: -0.28, padding: 0 },
+  strike: { textDecorationLine: "line-through", opacity: 0.6 },
+  tabRow: { flexDirection: "row" },
+  chipsRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  labels: { flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
+  label: {
+    height: 24,
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    height: 32,
-    paddingHorizontal: 13,
-    borderRadius: RADII.pill,
-    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 8,
+    borderRadius: 12,
   },
-  tabText: { fontSize: 13, fontWeight: "600" },
-  addTabRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    padding: 8,
-    borderRadius: RADII.row,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  addTabInput: { flex: 1, fontSize: 14, paddingHorizontal: 6 },
-  smallBtn: {
-    paddingHorizontal: 14,
-    height: 34,
-    borderRadius: 8,
+  labelText: { fontSize: 12, fontWeight: "500" },
+  addLabel: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderStyle: "dashed",
     alignItems: "center",
     justifyContent: "center",
   },
-  card: {
-    borderRadius: RADII.card,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 14,
-    gap: 12,
+  projectPill: {
+    height: 36,
+    maxWidth: 170,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingLeft: 12,
+    paddingRight: 10,
+    borderRadius: 18,
+    borderWidth: 1,
   },
-  cardHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  cardHeaderTitle: {
-    fontSize: 12,
-    fontWeight: "600",
-    textTransform: "uppercase",
-    letterSpacing: 0.4,
+  projectPillText: { fontSize: 13.5, fontWeight: "500", flexShrink: 1 },
+  subHead: { flexDirection: "row", alignItems: "center", gap: 6, paddingBottom: 4 },
+  subAdd: { height: 40, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 6 },
+  subAddInput: { flex: 1, fontSize: 14, paddingVertical: 8 },
+  details: { borderTopWidth: 1, paddingTop: 4 },
+  detailsToggle: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 },
+  summary: { flex: 1, fontSize: 12, textAlign: "right" },
+  fields: { flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 12, paddingTop: 4 },
+  field: { flexBasis: "46%", flexGrow: 1, gap: 4 },
+  fieldWide: { flexBasis: "100%" },
+  fieldLabel: { fontSize: 12, fontWeight: "500" },
+  fieldInput: {
+    minHeight: 36,
+    borderRadius: 7,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 13.5,
   },
-  cardTools: { flexDirection: "row", alignItems: "center", gap: 14 },
-  editor: {
-    minHeight: 160,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: RADII.control,
-    padding: 12,
-    fontSize: 14,
-    lineHeight: 20,
-    textAlignVertical: "top",
+  urlRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  select: {
+    minHeight: 36,
+    borderRadius: 7,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
-  center: { flex: 1, alignItems: "center", justifyContent: "center" },
+  selectText: { flex: 1, fontSize: 13.5 },
+  reminder: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30 },
+  reminderText: { flex: 1, fontSize: 13 },
+  reminderAdd: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  newLabel: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 42, paddingHorizontal: 12 },
+  newLabelInput: { flex: 1, fontSize: 14.5, paddingVertical: 8 },
 });

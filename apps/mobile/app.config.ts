@@ -22,6 +22,7 @@ const config: ExpoConfig = {
   ios: {
     supportsTablet: true,
     bundleIdentifier: bundleId,
+    appleTeamId: process.env.EXPO_APPLE_TEAM_ID ?? "28769G39KF",
     entitlements: {
       "com.apple.security.application-groups": [appGroupId],
     },
@@ -51,6 +52,8 @@ const config: ExpoConfig = {
     ],
   },
   plugins: [
+    // Must stay first: its Xcode changes run after every other plugin's.
+    "./plugins/withXcodeTargetFixes",
     "expo-router",
     "expo-asset",
     "expo-font",
@@ -128,26 +131,34 @@ const config: ExpoConfig = {
             name: "OrbitVoiceWidget",
             displayName: "Orbit Quick Voice",
             description: "Tap the Orbit orb to add tasks, bugs, or updates by voice with instant confirmation and undo.",
-            supportedFamilies: ["systemSmall", "systemMedium", "accessoryCircular"],
+            ios: {
+              supportedFamilies: ["systemSmall", "systemMedium", "accessoryCircular"],
+              initialLayout: "./src/widgets/OrbitVoiceWidget.tsx",
+            },
             android: {
               minWidth: 160,
               minHeight: 110,
               targetCellWidth: 4,
               targetCellHeight: 2,
               resizeMode: "both",
+              initialLayout: "./src/widgets/OrbitVoiceWidget.android.tsx",
             },
           },
           {
             name: "OrbitTodayWidget",
             displayName: "Orbit Today",
             description: "Today's open tasks and assigned team reports at a glance.",
-            supportedFamilies: ["systemSmall", "systemMedium", "accessoryRectangular"],
+            ios: {
+              supportedFamilies: ["systemSmall", "systemMedium", "accessoryRectangular"],
+              initialLayout: "./src/widgets/OrbitTodayWidget.tsx",
+            },
             android: {
               minWidth: 180,
               minHeight: 110,
               targetCellWidth: 4,
               targetCellHeight: 2,
               resizeMode: "both",
+              initialLayout: "./src/widgets/OrbitTodayWidget.android.tsx",
             },
           },
         ],

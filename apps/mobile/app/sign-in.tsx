@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -11,12 +10,14 @@ import {
   View,
 } from "react-native";
 import { Image } from "expo-image";
-import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Icon } from "../src/components/icons/Icon";
+import { Glass } from "../src/components/ui";
 import { checkMobileAuth, useAuth } from "../src/lib/auth";
+import { haptics } from "../src/lib/haptics";
 import { useOrbitTheme } from "../src/theme/ThemeProvider";
-import { RADII } from "../src/theme/tokens";
 
+/** Sign-in: web `SignInScreen` (a centred 360 glass card), plus the server row native needs. */
 export default function SignInScreen() {
   const insets = useSafeAreaInsets();
   const { theme } = useOrbitTheme();
@@ -25,6 +26,7 @@ export default function SignInScreen() {
   const [editingServer, setEditingServer] = useState(false);
   const [serverDraft, setServerDraft] = useState(serverUrl);
   const [devBypassAvailable, setDevBypassAvailable] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setServerDraft(serverUrl);
@@ -34,18 +36,21 @@ export default function SignInScreen() {
   }, [serverUrl]);
 
   const handleGoogle = async () => {
+    setError(null);
+    haptics.light();
     try {
       await signInWithGoogle(false);
     } catch (err) {
-      Alert.alert("Sign-in failed", err instanceof Error ? err.message : "Try again.");
+      setError(err instanceof Error ? err.message : "Couldn't sign in. Try again.");
     }
   };
 
   const handleDev = async () => {
+    setError(null);
     try {
       await signInDevBypass();
     } catch (err) {
-      Alert.alert("Dev sign-in failed", err instanceof Error ? err.message : "Try again.");
+      setError(err instanceof Error ? err.message : "Dev sign-in failed. Try again.");
     }
   };
 
@@ -58,163 +63,127 @@ export default function SignInScreen() {
     <KeyboardAvoidingView
       style={[
         styles.container,
-        {
-          backgroundColor: theme.bgCanvas,
-          paddingTop: insets.top + 24,
-          paddingBottom: insets.bottom + 24,
-        },
+        { backgroundColor: theme.bgSurface, paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 },
       ]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: theme.bgSurface, borderColor: theme.borderStrong },
-        ]}
-      >
-        <Image
-          source={require("../assets/icon.png")}
-          style={styles.logo}
-          contentFit="contain"
-        />
-        <Text style={[styles.title, { color: theme.textPrimary }]}>Orbit</Text>
-        <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-          Personal Task OS, Team Reports, and Voice Assistant.
-        </Text>
+      <Glass radius={16} style={styles.card}>
+        <Image source={require("../assets/orbit-logo-128.png")} style={styles.logo} contentFit="contain" />
+        <View style={styles.copy}>
+          <Text style={[styles.title, { color: theme.textPrimary }]}>Orbit</Text>
+          <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
+            Personal Task OS. Sign in with your allowlisted Google account to continue.
+          </Text>
+        </View>
 
-        <Pressable
-          disabled={signingIn}
-          onPress={handleGoogle}
-          style={({ pressed }) => [
-            styles.primaryBtn,
-            {
-              backgroundColor: theme.accentPrimary,
-              opacity: pressed || signingIn ? 0.75 : 1,
-            },
-          ]}
-        >
-          {signingIn ? (
-            <ActivityIndicator color={theme.accentContrast} size="small" />
-          ) : (
-            <>
-              <Ionicons name="logo-google" size={18} color={theme.accentContrast} />
-              <Text style={[styles.primaryText, { color: theme.accentContrast }]}>
-                Continue with Google
-              </Text>
-            </>
-          )}
-        </Pressable>
-
-        {devBypassAvailable ? (
-          <Pressable
-            disabled={signingIn}
-            onPress={handleDev}
-            style={[
-              styles.secondaryBtn,
-              { borderColor: theme.borderStrong, backgroundColor: theme.bgCanvas },
-            ]}
-          >
-            <Text style={[styles.secondaryText, { color: theme.textPrimary }]}>
-              Local Dev Sign-In
-            </Text>
-          </Pressable>
+        {error ? (
+          <Text accessibilityRole="alert" style={[styles.error, { color: theme.p1Urgent }]}>
+            {error}
+          </Text>
         ) : null}
 
-        <View style={styles.serverWrap}>
-          {editingServer ? (
-            <View style={styles.serverEditor}>
-              <TextInput
-                value={serverDraft}
-                onChangeText={setServerDraft}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
-                placeholder="https://orbit.liwip.com"
-                placeholderTextColor={theme.textTertiary}
-                style={[
-                  styles.serverInput,
-                  {
-                    color: theme.textPrimary,
-                    backgroundColor: theme.bgCanvas,
-                    borderColor: theme.borderHairline,
-                  },
-                ]}
-              />
-              <View style={styles.serverActions}>
-                <Pressable onPress={() => setEditingServer(false)}>
-                  <Text style={[styles.linkText, { color: theme.textSecondary }]}>Cancel</Text>
-                </Pressable>
-                <Pressable onPress={handleSaveServer}>
-                  <Text style={[styles.linkText, { color: theme.focusRing }]}>Save server</Text>
-                </Pressable>
-              </View>
-            </View>
-          ) : (
-            <Pressable onPress={() => setEditingServer(true)} style={styles.serverPill}>
-              <Ionicons name="server-outline" size={13} color={theme.textTertiary} />
-              <Text numberOfLines={1} style={[styles.serverText, { color: theme.textSecondary }]}>
-                {serverUrl}
-              </Text>
-              <Text style={[styles.changeText, { color: theme.focusRing }]}>Change</Text>
+        <View style={styles.buttons}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={signingIn}
+            onPress={() => void handleGoogle()}
+            style={({ pressed }) => [
+              styles.primaryBtn,
+              { backgroundColor: theme.accentPrimary, opacity: pressed || signingIn ? 0.85 : 1 },
+            ]}
+          >
+            {signingIn ? (
+              <ActivityIndicator color={theme.accentContrast} size="small" />
+            ) : (
+              <Text style={[styles.primaryText, { color: theme.accentContrast }]}>Continue with Google</Text>
+            )}
+          </Pressable>
+
+          {devBypassAvailable ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={signingIn}
+              onPress={() => void handleDev()}
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                {
+                  backgroundColor: pressed ? theme.bgActive : theme.bgHover,
+                  borderWidth: 1,
+                  borderColor: theme.borderHairline,
+                },
+              ]}
+            >
+              <Text style={[styles.primaryText, { color: theme.textPrimary }]}>Local dev sign-in</Text>
             </Pressable>
-          )}
+          ) : null}
         </View>
+      </Glass>
+
+      <View style={styles.serverWrap}>
+        {editingServer ? (
+          <View style={styles.serverEditor}>
+            <TextInput
+              value={serverDraft}
+              onChangeText={setServerDraft}
+              onSubmitEditing={() => void handleSaveServer()}
+              autoFocus
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              returnKeyType="done"
+              placeholder="https://orbit.liwip.com"
+              placeholderTextColor={theme.textTertiary}
+              selectionColor={theme.focusRing}
+              style={[
+                styles.serverInput,
+                { color: theme.textPrimary, backgroundColor: theme.bgHover, borderColor: theme.borderHairline },
+              ]}
+            />
+            <Pressable accessibilityRole="button" hitSlop={8} onPress={() => void handleSaveServer()}>
+              <Text style={[styles.serverSave, { color: theme.textPrimary }]}>Save</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Server, ${serverUrl}. Change`}
+            hitSlop={10}
+            onPress={() => setEditingServer(true)}
+            style={styles.serverRow}
+          >
+            <Icon name="Server" size={12} color={theme.textTertiary} />
+            <Text numberOfLines={1} style={[styles.serverText, { color: theme.textTertiary }]}>
+              {serverUrl.replace(/^https?:\/\//, "")}
+            </Text>
+          </Pressable>
+        )}
       </View>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 20 },
-  card: {
-    width: "100%",
-    maxWidth: 370,
-    borderRadius: RADII.sheet,
-    borderWidth: 1,
-    padding: 26,
-    alignItems: "center",
-    gap: 14,
-  },
-  logo: { width: 64, height: 64, borderRadius: 16, marginBottom: 4 },
-  title: { fontSize: 24, fontWeight: "700", letterSpacing: -0.5 },
-  subtitle: { fontSize: 14, textAlign: "center", lineHeight: 20, marginBottom: 8 },
-  primaryBtn: {
-    width: "100%",
-    height: 48,
-    borderRadius: RADII.row,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-  },
-  primaryText: { fontSize: 15, fontWeight: "600" },
-  secondaryBtn: {
-    width: "100%",
-    height: 44,
-    borderRadius: RADII.row,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  secondaryText: { fontSize: 14, fontWeight: "600" },
-  serverWrap: { width: "100%", marginTop: 8 },
-  serverPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    paddingVertical: 6,
-  },
-  serverText: { fontSize: 12, maxWidth: 210 },
-  changeText: { fontSize: 12, fontWeight: "600" },
-  serverEditor: { gap: 8 },
+  container: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 16 },
+  card: { width: "100%", maxWidth: 360, padding: 28, alignItems: "center", gap: 20 },
+  logo: { width: 44, height: 44 },
+  copy: { alignItems: "center", gap: 6 },
+  title: { fontSize: 22, lineHeight: 28, fontWeight: "600", letterSpacing: -0.4 },
+  subtitle: { fontSize: 13.5, lineHeight: 19, textAlign: "center" },
+  error: { fontSize: 12.5, lineHeight: 17, textAlign: "center" },
+  buttons: { alignSelf: "stretch", gap: 8 },
+  primaryBtn: { height: 41, borderRadius: 9, alignItems: "center", justifyContent: "center" },
+  primaryText: { fontSize: 14, fontWeight: "500" },
+  serverWrap: { marginTop: 18, width: "100%", maxWidth: 360, alignItems: "center", minHeight: 36 },
+  serverRow: { flexDirection: "row", alignItems: "center", gap: 6, height: 28 },
+  serverText: { fontSize: 12, maxWidth: 260 },
+  serverEditor: { flexDirection: "row", alignItems: "center", gap: 12, alignSelf: "stretch" },
   serverInput: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: RADII.control,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 13,
+    flex: 1,
+    height: 36,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    fontSize: 13.5,
   },
-  serverActions: { flexDirection: "row", justifyContent: "flex-end", gap: 16 },
-  linkText: { fontSize: 13, fontWeight: "600" },
+  serverSave: { fontSize: 13.5, fontWeight: "600" },
 });

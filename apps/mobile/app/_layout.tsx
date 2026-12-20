@@ -36,6 +36,17 @@ const queryClient = new QueryClient({
   },
 });
 
+/**
+ * Report, task and settings are bottom sheets over the page beneath, as on the
+ * web PWA: a transparent modal route that draws its own sheet and scrim.
+ */
+const SHEET_ROUTE = {
+  presentation: "transparentModal",
+  animation: "none",
+  gestureEnabled: false,
+  contentStyle: { backgroundColor: "transparent" },
+} as const;
+
 function RootNavigator() {
   const router = useRouter();
   const segments = useSegments();
@@ -105,7 +116,7 @@ function RootNavigator() {
 
   if (!ready) {
     return (
-      <View style={[styles.boot, { backgroundColor: theme.bgCanvas }]}>
+      <View style={[styles.boot, { backgroundColor: theme.bgSurface }]}>
         <StatusBar style={mode === "dark" ? "light" : "dark"} />
         <ActivityIndicator color={theme.textSecondary} />
       </View>
@@ -118,7 +129,7 @@ function RootNavigator() {
       <Stack
         screenOptions={{
           headerShown: false,
-          contentStyle: { backgroundColor: theme.bgCanvas },
+          contentStyle: { backgroundColor: theme.bgSurface },
           animation: "slide_from_right",
           gestureEnabled: true,
           fullScreenGestureEnabled: true,
@@ -127,16 +138,16 @@ function RootNavigator() {
         <Stack.Screen name="(tabs)" options={{ animation: "fade" }} />
         <Stack.Screen name="voice" options={{ animation: "none" }} />
         <Stack.Screen name="sign-in" options={{ animation: "fade", gestureEnabled: false }} />
-        <Stack.Screen name="report/[id]" />
+        <Stack.Screen name="report/[id]" options={SHEET_ROUTE} />
         <Stack.Screen name="project/[id]" />
-        <Stack.Screen name="task/[id]" />
-        <Stack.Screen name="settings" />
+        <Stack.Screen name="task/[id]" options={SHEET_ROUTE} />
+        <Stack.Screen name="settings" options={SHEET_ROUTE} />
       </Stack>
 
       {token && pendingCount > 0 ? (
         <View
           pointerEvents="box-none"
-          style={[styles.offlineFloat, { bottom: Math.max(insets.bottom, 12) + 74 }]}
+          style={[styles.offlineFloat, { bottom: Math.max(insets.bottom - 12, 14) + 70 }]}
         >
           <OfflineBanner count={pendingCount} onFlushed={refreshPendingCount} />
         </View>
